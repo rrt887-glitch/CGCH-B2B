@@ -85,8 +85,22 @@ onMounted(load);
         </Tag>
         <div v-else-if="column.key === 'action'" class="flex gap-3">
           <template v-if="canEdit(record as any)">
-            <a @click="edit(record as any)">编辑</a>
-            <Popconfirm title="删除这条快捷回复？" @confirm="remove(record as any)"><a class="text-red-500">删除</a></Popconfirm>
+            <!-- 原来是裸 <a>（无 href / tabindex），Tab 到不了；按钮才在键盘序列里 -->
+            <button
+              type="button"
+              class="cursor-pointer border-0 bg-transparent p-0 text-sm text-[#0071E3] hover:underline"
+              @click="edit(record as any)"
+            >
+              编辑
+            </button>
+            <Popconfirm title="删除这条快捷回复？" @confirm="remove(record as any)">
+              <button
+                type="button"
+                class="cursor-pointer border-0 bg-transparent p-0 text-sm text-red-500 hover:underline"
+              >
+                删除
+              </button>
+            </Popconfirm>
           </template>
           <span v-else class="text-xs text-gray-400">管理员维护</span>
         </div>
