@@ -41,6 +41,7 @@ import { getOAuthAuthorizeUrl, getOAuthProviders } from '#/api/channel/oauth';
 import type { ChannelUnipileApi } from '#/api/channel/unipile';
 import type { SocialPlatform } from '#/api/channel/social';
 import { getSocialPlatforms, pollSocial } from '#/api/channel/social';
+import { connectSocialApi } from '#/api/channel/socialapi';
 import { recoverUnipile } from '#/api/channel/unipile';
 import {
   getWaAccountList,
@@ -144,6 +145,7 @@ type Kind =
   | 'mail'
   | 'meta'
   | 'social'
+  | 'socialapi'
   | 'soon'
   | 'unipile'
   | 'wa';
@@ -241,6 +243,13 @@ const CHANNELS: Channel[] = [
     color: '#1877f2',
     kind: 'meta',
     platform: 'messenger',
+  },
+  {
+    key: 'facebook-page',
+    name: 'Facebook（Page）',
+    abbr: 'f',
+    color: '#1877f2',
+    kind: 'socialapi',
   },
   {
     key: 'facebook-unipile',
@@ -455,7 +464,7 @@ function accountsOf(c: Channel): AccountRow[] {
 }
 
 // ===== 连接新账号 =====
-function connect(c: Channel) {
+async function connect(c: Channel) {
   switch (c.kind) {
     case 'mail':
       if (c.oauth && oauthProviders.value.includes(c.oauth))
@@ -480,6 +489,13 @@ function connect(c: Channel) {
       unipileProvider.value = c.provider as ChannelUnipileApi.Provider;
       unipileOpen.value = true;
       break;
+    case 'socialapi': {
+      // 官方 Meta 托管连接器：跳 Facebook 授权页（零安装）
+      const r = await connectSocialApi();
+      window.open(r.authUrl, '_blank', 'noopener');
+      message.info('已打开 Facebook 授权页，授权完成后回到本页刷新');
+      break;
+    }
   }
 }
 
@@ -977,7 +993,7 @@ const addOpen = ref(false);
 const ADD_GROUPS: { keys: string[]; title: string }[] = [
   {
     title: '即时消息',
-    keys: ['whatsapp', 'messenger', 'facebook-unipile', 'instagram', 'instagram-unipile', 'linkedin', 'telegram'],
+    keys: ['whatsapp', 'messenger', 'facebook-page', 'facebook-unipile', 'instagram', 'instagram-unipile', 'linkedin', 'telegram'],
   },
   {
     title: '邮箱',

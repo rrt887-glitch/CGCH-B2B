@@ -1,0 +1,329 @@
+package cn.iocoder.yudao.module.channel.service.socialapi;
+
+import cn.hutool.core.util.IdUtil;
+import cn.hutool.core.util.StrUtil;
+import cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil;
+import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
+import cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder;
+import cn.iocoder.yudao.framework.tenant.core.util.TenantUtils;
+import cn.iocoder.yudao.module.channel.dal.dataobject.socialapi.ChannelSocialApiBrandDO;
+import cn.iocoder.yudao.module.channel.dal.dataobject.whatsapp.ChannelWaAccountDO;
+import cn.iocoder.yudao.module.channel.dal.dataobject.whatsapp.ChannelWaConversationDO;
+import cn.iocoder.yudao.module.channel.dal.dataobject.whatsapp.ChannelWaMessageDO;
+import cn.iocoder.yudao.module.channel.dal.mysql.socialapi.ChannelSocialApiBrandMapper;
+import cn.iocoder.yudao.module.channel.dal.mysql.whatsapp.ChannelWaAccountMapper;
+import cn.iocoder.yudao.module.channel.dal.mysql.whatsapp.ChannelWaConversationMapper;
+import cn.iocoder.yudao.module.channel.dal.mysql.whatsapp.ChannelWaMessageMapper;
+import cn.iocoder.yudao.module.channel.framework.socialapi.ChannelSocialApiProperties;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import jakarta.annotation.Resource;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * SocialAPI（官方 Meta 托管连接器）接入：
+ * 客户走 Facebook 官方授权（零安装），我们通过 webhook 收私信、通过 REST 发私信。
+ */
+@Service
+@Slf4j
+public class ChannelSocialApiService {
+
+    private static final String STATE_KEY = "cgch:socialapi:state:";
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    @Resource
+    private ChannelSocialApiProperties props;
+    @Resource
+    private ChannelSocialApiBrandMapper brandMapper;
+    @Resource
+    private ChannelWaAccountMapper accountMapper;
+    @Resource
+    private ChannelWaConversationMapper conversationMapper;
+    @Resource
+    private ChannelWaMessageMapper messageMapper;
+    @Resource
+    private StringRedisTemplate stringRedisTemplate;
+
+    public boolean enabled() {
+        return props.ready();
+    }
+
+    // ==================== 连接 ====================
+
+    /** 第 1 步：给当前租户建 brand（没有的话），返回授权地址 */
+    public Map<String, Object> startConnect(Long userId) {
+        if (!props.ready()) {
+            throw ServiceExceptionUtil.exception(
+                    cn.iocoder.yudao.module.channel.enums.ErrorCodeConstants.AI_LLM_FAIL,
+                    "还没有配置 SocialAPI（cgch.socialapi.api-key）");
+        }
+        Long tenantId = TenantContextHolder.getRequiredTenantId();
+        String brandId = ensureBrand(tenantId);
+        String state = IdUtil.fastSimpleUUID();
+        stringRedisTemplate.opsForValue().set(STATE_KEY + state, tenantId + ":" + userId, 30, TimeUnit.MINUTES);
+        String redirect = StrUtil.removeSuffix(StrUtil.blankToDefault(props.getPublicBase(), ""), "/")
+                + props.getCallbackPath();
+        JsonNode r = SocialApiClient.connect(props, "facebook", brandId, redirect, state);
+        String authUrl = r.path("auth_url").asText("");
+        if (StrUtil.isBlank(authUrl)) {
+            throw ServiceExceptionUtil.exception(
+                    cn.iocoder.yudao.module.channel.enums.ErrorCodeConstants.AI_LLM_FAIL,
+                    "SocialAPI 没有返回授权地址：" + r.path("message").asText(""));
+        }
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("authUrl", authUrl);
+        return m;
+    }
+
+    private String ensureBrand(Long tenantId) {
+        ChannelSocialApiBrandDO saved = brandMapper.selectById(tenantId);
+        if (saved != null && StrUtil.isNotBlank(saved.getBrandId())) {
+            return saved.getBrandId();
+        }
+        String brandId = SocialApiClient.createBrand(props, "tenant-" + tenantId);
+        if (StrUtil.isBlank(brandId)) {
+            throw new IllegalStateException("SocialAPI 创建品牌失败");
+        }
+        brandMapper.insert(ChannelSocialApiBrandDO.builder().tenantId(tenantId).brandId(brandId).build());
+        return brandId;
+    }
+
+    /** 第 2 步：授权回调。status=success 直接绑；selection_required 自动勾选所有可分配 Page */
+    @Transactional(rollbackFor = Exception.class)
+    public Long handleCallback(String status, String accountId, String connectionId, String state) {
+        String saved = StrUtil.isBlank(state) ? null : stringRedisTemplate.opsForValue().getAndDelete(STATE_KEY + state);
+        if (saved == null) {
+            throw new IllegalStateException("授权链接已过期，请回到渠道页重新连接");
+        }
+        String[] parts = saved.split(":");
+        Long tenantId = Long.valueOf(parts[0]);
+        Long userId = Long.valueOf(parts[1]);
+        String resolvedAccountId = accountId;
+        if ("selection_required".equals(status)) {
+            JsonNode pending = SocialApiClient.pending(props, connectionId);
+            ArrayNode pageIds = JSON.createArrayNode();
+            for (JsonNode p : pending.path("pages")) {
+                if (p.path("assignable").asBoolean(true)) {
+                    pageIds.add(p.path("platform_page_id").asText());
+                }
+            }
+            if (pageIds.isEmpty()) {
+                throw new IllegalStateException("这个 Facebook 登录没有可接入的 Page");
+            }
+            JsonNode sel = SocialApiClient.selectPages(props, connectionId, pageIds);
+            resolvedAccountId = sel.path("account_id").asText("");
+        }
+        if (StrUtil.isBlank(resolvedAccountId)) {
+            throw new IllegalStateException("授权没有返回账号编号");
+        }
+        String accId = resolvedAccountId;
+        return TenantUtils.execute(tenantId, () -> bindAccount(accId, userId));
+    }
+
+    /** 绑定（或更新）一个 SocialAPI 账号到本租户 */
+    public Long bindAccount(String accountId, Long userId) {
+        JsonNode acc = fetchAccount(accountId);
+        String name = StrUtil.blankToDefault(acc.path("name").asText(null), acc.path("username").asText(null));
+        ChannelWaAccountDO exist = accountMapper.selectByPhoneNumberId(accountId);
+        if (exist == null) {
+            ChannelWaAccountDO row = ChannelWaAccountDO.builder()
+                    .platform(ChannelWaAccountDO.PLATFORM_MESSENGER)
+                    .authType(ChannelWaAccountDO.AUTH_SOCIALAPI)
+                    .phoneNumberId(accountId)
+                    .displayPhone(StrUtil.maxLength(StrUtil.blankToDefault(name, accountId), 64))
+                    .userId(userId)
+                    .enabled(true)
+                    .connState(ChannelWaAccountDO.CONN_OPEN)
+                    .build();
+            accountMapper.insert(row);
+            log.info("[bindAccount][租户 {} 接入 SocialAPI 账号 {}]", TenantContextHolder.getTenantId(), accountId);
+            return row.getId();
+        }
+        accountMapper.updateById(new ChannelWaAccountDO().setId(exist.getId())
+                .setAuthType(ChannelWaAccountDO.AUTH_SOCIALAPI)
+                .setDisplayPhone(StrUtil.maxLength(StrUtil.blankToDefault(name, accountId), 64))
+                .setConnState(ChannelWaAccountDO.CONN_OPEN).setEnabled(true));
+        return exist.getId();
+    }
+
+    private JsonNode fetchAccount(String accountId) {
+        try {
+            return SocialApiClient.getAccount(props, accountId);
+        } catch (Exception e) {
+            // 单查不支持时退回列表查
+            JsonNode list = SocialApiClient.listAccounts(props, null);
+            for (JsonNode a : list.path("data")) {
+                if (accountId.equals(a.path("id").asText())) {
+                    return a;
+                }
+            }
+            throw new IllegalStateException("SocialAPI 查不到账号 " + accountId + "：" + e.getMessage());
+        }
+    }
+
+    // ==================== Webhook ====================
+
+    /** 处理 webhook（调用方已验签）：返回 true 表示已处理 */
+    @Transactional(rollbackFor = Exception.class)
+    public boolean handleWebhook(String rawBody) {
+        JsonNode root;
+        try {
+            root = JSON.readTree(rawBody);
+        } catch (Exception e) {
+            return false;
+        }
+        String event = root.path("event").asText("");
+        JsonNode data = root.path("data");
+        switch (event) {
+            case "dm.received" -> ingest(data, true);
+            case "dm.sent" -> ingest(data, false);
+            case "account.connected" -> onAccountState(data, ChannelWaAccountDO.CONN_OPEN);
+            case "account.disconnected" -> onAccountState(data, ChannelWaAccountDO.CONN_CLOSE);
+            default -> {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void onAccountState(JsonNode data, String state) {
+        String accountId = data.path("account_id").asText("");
+        if (StrUtil.isBlank(accountId)) {
+            return;
+        }
+        ChannelWaAccountDO acc = TenantUtils.executeIgnore(() -> accountMapper.selectByPhoneNumberId(accountId));
+        if (acc == null) {
+            return;
+        }
+        TenantUtils.execute(acc.getTenantId(), () ->
+                accountMapper.updateById(new ChannelWaAccountDO().setId(acc.getId()).setConnState(state)));
+    }
+
+    /** 把一条私信写进会话；同一个 platform_id 只写一次 */
+    private void ingest(JsonNode d, boolean inbound) {
+        String accountId = d.path("account_id").asText("");
+        if (StrUtil.isBlank(accountId)) {
+            return;
+        }
+        ChannelWaAccountDO acc = TenantUtils.executeIgnore(() -> accountMapper.selectByPhoneNumberId(accountId));
+        if (acc == null) {
+            log.debug("[ingest][未找到 SocialAPI 账号 {}，忽略]", accountId);
+            return;
+        }
+        String platformId = d.path("platform_id").asText("");
+        String conversationId = d.path("conversation_id").asText("");
+        String text = d.path("content").path("text").asText("");
+        JsonNode author = d.path("author");
+        String authorId = StrUtil.blankToDefault(author.path("id").asText(""), "unknown");
+        String authorName = StrUtil.blankToDefault(author.path("name").asText(null), author.path("username").asText(null));
+        LocalDateTime time = parseTime(d.path("received_at").asText(""));
+
+        TenantUtils.execute(acc.getTenantId(), () -> {
+            ChannelWaConversationDO conv = StrUtil.isBlank(conversationId) ? null
+                    : conversationMapper.selectListByAccountIdAndProviderChatId(acc.getId(), conversationId)
+                            .stream().findFirst().orElse(null);
+            if (conv == null) {
+                conv = conversationMapper.selectByAccountIdAndWaId(acc.getId(), authorId);
+            }
+            if (conv == null) {
+                ChannelWaConversationDO row = ChannelWaConversationDO.builder()
+                        .accountId(acc.getId())
+                        .platform(ChannelWaAccountDO.PLATFORM_MESSENGER)
+                        .waId(authorId)
+                        .providerChatId(StrUtil.blankToDefault(conversationId, null))
+                        .profileName(StrUtil.maxLength(authorName, 100))
+                        .unreadCount(0)
+                        .build();
+                try {
+                    conversationMapper.insert(row);
+                } catch (Exception e) {
+                    row = conversationMapper.selectByAccountIdAndWaId(acc.getId(), authorId);
+                }
+                conv = row;
+            }
+            if (conv == null) {
+                return;
+            }
+            if (StrUtil.isBlank(conv.getProviderChatId()) && StrUtil.isNotBlank(conversationId)) {
+                conversationMapper.updateById(new ChannelWaConversationDO().setId(conv.getId())
+                        .setProviderChatId(conversationId));
+            }
+            if (StrUtil.isNotBlank(platformId) && messageMapper.selectByWaMessageId(acc.getId(), platformId) != null) {
+                return; // 重复投递
+            }
+            ChannelWaMessageDO msg = ChannelWaMessageDO.builder()
+                    .accountId(acc.getId()).conversationId(conv.getId())
+                    .direction(inbound ? ChannelWaMessageDO.DIRECTION_IN : ChannelWaMessageDO.DIRECTION_OUT)
+                    .waMessageId(StrUtil.blankToDefault(platformId, null))
+                    .type("text").textBody(StrUtil.maxLength(text, 4000))
+                    .senderName(authorName)
+                    .messageTime(time == null ? LocalDateTime.now() : time)
+                    .status(ChannelWaMessageDO.STATUS_SENT)
+                    .build();
+            messageMapper.insert(msg);
+            ChannelWaConversationDO upd = new ChannelWaConversationDO().setId(conv.getId())
+                    .setLastMessageTime(msg.getMessageTime())
+                    .setLastMessagePreview(StrUtil.maxLength(text, 100))
+                    .setProviderChatId(StrUtil.blankToDefault(conv.getProviderChatId(), conversationId));
+            if (inbound) {
+                upd.setLastInboundTime(msg.getMessageTime())
+                        .setUnreadCount((conv.getUnreadCount() == null ? 0 : conv.getUnreadCount()) + 1);
+            }
+            conversationMapper.updateById(upd);
+        });
+    }
+
+    private static LocalDateTime parseTime(String iso) {
+        if (StrUtil.isBlank(iso)) {
+            return null;
+        }
+        try {
+            return LocalDateTime.ofInstant(Instant.parse(iso), ZoneId.systemDefault());
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    // ==================== 发送 ====================
+
+    /** 在会话里发一条文本（会话必须已有 providerChatId） */
+    public String sendText(ChannelWaAccountDO account, ChannelWaConversationDO conv, String text) {
+        if (!account.isSocialApi()) {
+            throw new IllegalStateException("不是 SocialAPI 账号");
+        }
+        if (StrUtil.isBlank(conv.getProviderChatId())) {
+            throw new IllegalStateException("这个会话还没有 SocialAPI 会话编号，等客户先发一条消息");
+        }
+        JsonNode r = SocialApiClient.sendMessage(props, conv.getProviderChatId(), text);
+        String id = r.path("platform_id").asText("");
+        return StrUtil.blankToDefault(id, "sapi_out_" + IdUtil.fastSimpleUUID());
+    }
+
+    /** 断开账号 */
+    public void disconnect(ChannelWaAccountDO account) {
+        if (StrUtil.isNotBlank(account.getPhoneNumberId())) {
+            try {
+                SocialApiClient.disconnect(props, account.getPhoneNumberId());
+            } catch (Exception e) {
+                log.warn("[disconnect][SocialAPI 断开失败 {}]", e.getMessage());
+            }
+        }
+    }
+
+    /** 最近一条消息（补偿同步用，暂时不用） */
+    public List<ChannelWaMessageDO> emptyList() {
+        return List.of();
+    }
+}

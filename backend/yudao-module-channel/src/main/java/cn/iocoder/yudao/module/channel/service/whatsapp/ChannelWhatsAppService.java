@@ -76,6 +76,9 @@ public class ChannelWhatsAppService {
     @Resource
     private CrmCustomerMapper customerMapper;
     @Resource
+    @org.springframework.context.annotation.Lazy
+    private cn.iocoder.yudao.module.channel.service.socialapi.ChannelSocialApiService socialApiService;
+    @Resource
     private CrmClueMapper crmClueMapper;
     @Resource
     private ChannelFileHelper fileHelper;
@@ -1037,7 +1040,8 @@ public class ChannelWhatsAppService {
             wamid = a.isWeb() ? "webout_" + cn.hutool.core.util.IdUtil.fastSimpleUUID()
                     : cn.iocoder.yudao.module.channel.service.social.ChannelSocialService.isSocial(a.getPlatform())
                     ? channelSocialService.reply(a, conv, req.getText())
-                    : a.isEvolution() ? evolutionService.sendText(a, conv.getWaId(), req.getText())
+                    : a.isSocialApi() ? socialApiService.sendText(a, conv, req.getText())
+                : a.isEvolution() ? evolutionService.sendText(a, conv.getWaId(), req.getText())
                     : a.isUnipile() ? unipileService.sendText(a, conv.getProviderChatId(), req.getText())
                     : template
                     ? WaGraphClient.sendTemplate(a, conv.getWaId(), req.getTemplateName(),
