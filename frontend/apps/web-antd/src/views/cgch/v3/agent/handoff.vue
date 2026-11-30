@@ -24,14 +24,22 @@ import {
   Textarea,
 } from 'ant-design-vue';
 
+import { ApSkeleton } from '#/components/apple';
+
 import { clone, useAgentSettings } from './use-settings';
 
-const WorkTime = defineAsyncComponent(
-  () => import('#/views/cgch/config/work-time/index.vue'),
-);
-const Blacklist = defineAsyncComponent(
-  () => import('#/views/cgch/config/send-policy/index.vue'),
-);
+// 这两个子页是懒加载的：第一次切换 tab 要拉分包，没有 loadingComponent 时会空白约 1 秒，
+// 既没骨架也没转圈，用户容易以为页面坏了（UX-01）
+const WorkTime = defineAsyncComponent({
+  loader: () => import('#/views/cgch/config/work-time/index.vue'),
+  loadingComponent: ApSkeleton,
+  delay: 120,
+});
+const Blacklist = defineAsyncComponent({
+  loader: () => import('#/views/cgch/config/send-policy/index.vue'),
+  loadingComponent: ApSkeleton,
+  delay: 120,
+});
 
 const { settings, load, save } = useAgentSettings();
 const tab = ref<'blacklist' | 'condition' | 'intent' | 'takeover' | 'worktime'>(
