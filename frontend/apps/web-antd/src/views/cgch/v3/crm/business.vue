@@ -244,12 +244,12 @@ onMounted(async () => {
           :scroll="{ x: 1280 }"
         >
           <template #bodyCell="{ column, record }">
-            <a
+            <button
               v-if="column.key === 'name'"
-              class="font-semibold text-[#1D1D1F] hover:text-[#007AFF]"
+              type="button"
+              class="cursor-pointer border-0 bg-transparent p-0 text-left font-semibold text-[#1D1D1F] hover:text-[#007AFF]"
               @click="detail(record as any)"
-              >{{ record.name }}</a
-            >
+              >{{ record.name }}</button>
             <span v-else-if="column.key === 'statusName'" class="ap-crm-pill ap-crm-pill--blue">
               {{ record.statusName || '-' }}
             </span>
@@ -265,8 +265,8 @@ onMounted(async () => {
             >
             <template v-else-if="column.key === 'action'">
               <div class="flex gap-3">
-                <a class="ap-crm-link" @click="detail(record as any)">查看</a>
-                <a class="ap-crm-link" @click="formApi.setData(record as any).open()">编辑</a>
+                <button type="button" class="ap-crm-link" @click="detail(record as any)">查看</button>
+                <button type="button" class="ap-crm-link" @click="formApi.setData(record as any).open()">编辑</button>
               </div>
             </template>
           </template>

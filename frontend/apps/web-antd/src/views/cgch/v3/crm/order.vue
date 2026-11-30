@@ -134,12 +134,12 @@ onMounted(loadSums);
         </div>
       </template>
       <template #cell="{ column, record }">
-        <a
+        <button
           v-if="column.key === 'no'"
-          class="font-semibold tabular-nums text-[#007AFF] hover:underline"
+          type="button"
+          class="cursor-pointer border-0 bg-transparent p-0 font-semibold tabular-nums text-[#007AFF] hover:underline"
           @click="detail(record)"
-          >{{ record.no || record.id }}</a
-        >
+          >{{ record.no || record.id }}</button>
         <span
           v-else-if="column.key === 'totalPrice'"
           class="font-semibold tabular-nums text-[#1D1D1F]"
@@ -173,10 +173,10 @@ onMounted(loadSums);
         >
         <template v-else-if="column.key === 'action'">
           <div class="flex items-center gap-3">
-            <a class="ap-crm-link" @click="detail(record)">查看</a>
-            <a class="ap-crm-link" @click="formApi.setData(record).open()">编辑</a>
+            <button type="button" class="ap-crm-link" @click="detail(record)">查看</button>
+            <button type="button" class="ap-crm-link" @click="formApi.setData(record).open()">编辑</button>
             <Popconfirm title="确定删除这个订单吗？" @confirm="remove(record)">
-              <a class="ap-crm-link ap-crm-link--danger">删除</a>
+              <button type="button" class="ap-crm-link ap-crm-link--danger">删除</button>
             </Popconfirm>
           </div>
         </template>

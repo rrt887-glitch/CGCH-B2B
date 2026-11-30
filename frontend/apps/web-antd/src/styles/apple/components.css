@@ -865,6 +865,14 @@ textarea.ant-input {
 .ap-crm-link:hover {
   opacity: 0.78;
 }
+/* 行内操作从 <a> 改成 <button>（可 Tab 聚焦）后，去掉按钮默认外观，保持链接观感 */
+button.ap-crm-link {
+  padding: 0;
+  text-align: left;
+  background: none;
+  border: 0;
+}
+
 
 .ap-crm-link--danger {
   color: #ff3b30;

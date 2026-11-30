@@ -421,8 +421,7 @@ const me = computed(() => userStore.userInfo?.id);
             class="min-w-0 truncate font-semibold text-[#1D1D1F] hover:text-[#007AFF]"
             :href="crmDetailPath('customer', record.id)"
             @click="detail(record, $event)"
-            >{{ record.name }}</a
-          >
+            >{{ record.name }}</a>
         </div>
         <template v-else-if="column.key === 'aiHosted'">
           <span
@@ -517,12 +516,11 @@ const me = computed(() => userStore.userInfo?.id);
           <span v-else class="text-[#C7C7CC]">-</span>
         </template>
         <template v-else-if="column.key === 'report'">
-          <a
+          <button type="button"
             v-if="research[record.id]?.status === 'done'"
             class="ap-crm-link"
             @click="openReport(record.id)"
-            >查看 ›</a
-          >
+            >查看 ›</button>
           <span v-else class="text-[#C7C7CC]">-</span>
         </template>
         <template v-else-if="column.key === 'contactNextTime'">
@@ -533,19 +531,19 @@ const me = computed(() => userStore.userInfo?.id);
         </template>
         <template v-else-if="column.key === 'action'">
           <div class="flex items-center gap-3">
-            <a class="ap-crm-link" @click="detail(record)">查看</a>
+            <button type="button" class="ap-crm-link" @click="detail(record)">查看</button>
             <template v-if="pool">
               <Popconfirm title="领取后这个客户由你负责，确定吗？" @confirm="receive(record)">
-                <a class="ap-crm-link">领取</a>
+                <button type="button" class="ap-crm-link">领取</button>
               </Popconfirm>
             </template>
             <template v-else>
-              <a class="ap-crm-link" @click="formApi.setData(record).open()">编辑</a>
+              <button type="button" class="ap-crm-link" @click="formApi.setData(record).open()">编辑</button>
               <Popconfirm v-if="record.ownerUserId === me" title="放入公海后其他同事可以领取，确定吗？" @confirm="toPool(record)">
-                <a class="ap-crm-link">公海</a>
+                <button type="button" class="ap-crm-link">公海</button>
               </Popconfirm>
               <Popconfirm title="确定删除这个客户吗？" @confirm="remove(record)">
-                <a class="ap-crm-link ap-crm-link--danger">删除</a>
+                <button type="button" class="ap-crm-link ap-crm-link--danger">删除</button>
               </Popconfirm>
             </template>
           </div>
