@@ -1,4 +1,4 @@
-package cn.iocoder.yudao.module.channel.service.whatsapp;
+﻿package cn.iocoder.yudao.module.channel.service.whatsapp;
 
 import cn.hutool.core.bean.BeanUtil;
 import cn.hutool.core.bean.copier.CopyOptions;
@@ -1028,7 +1028,8 @@ public class ChannelWhatsAppService {
                     : cn.iocoder.yudao.module.channel.service.social.ChannelSocialService.isSocial(a.getPlatform())
                     ? channelSocialService.reply(a, conv, req.getText())
                     : a.isSocialApi() ? socialApiService.sendText(a, conv, req.getText())
-                : a.isEvolution() ? evolutionService.sendText(a, conv.getWaId(), req.getText())
+                : a.isEvolution() ? evolutionService.sendText(a, conv.getWaId(), req.getText())
+
                     : template
                     ? WaGraphClient.sendTemplate(a, conv.getWaId(), req.getTemplateName(),
                             StrUtil.blankToDefault(req.getTemplateLanguage(), "en_US"), req.getTemplateParams())
@@ -1347,7 +1348,7 @@ public class ChannelWhatsAppService {
      * 新建 WhatsApp 群聊：扫码接入的号码在 Evolution 里建群，然后落一条群会话，可选发第一句话。
      * 返回会话编号，前端直接打开它。
      */
-    /** 发起私聊：只创建/复用会话，不发送消息 */}
+    /** 发起私聊：只创建/复用会话，不发送消息 */
     public Long createConversation(Long userId, Long accountId, String to) {
         ChannelWaAccountDO a = validateAccount(userId, accountId);
         String digits = digits(to);
