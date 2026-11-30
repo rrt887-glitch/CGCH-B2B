@@ -293,7 +293,7 @@ defineExpose({ reload: loadTriage });
           />
         </div>
 
-        <div v-if="filteredList.length > 1" class="flex items-center justify-between pt-2">
+        <div v-if="filteredList.length > 0" class="flex items-center justify-between pt-2">
           <span class="text-[11.5px] text-[#86868B]">
             共筛选出 {{ filteredList.length }} 条待确认来信
           </span>
@@ -324,8 +324,19 @@ defineExpose({ reload: loadTriage });
       <!-- 列表主体 -->
       <Spin :spinning="loading" wrapper-class-name="td-spin">
         <div v-if="!loading && filteredList.length === 0" class="td-empty">
-          <Empty :image="Empty.PRESENTED_IMAGE_SIMPLE" description="太棒了，当前没有待甄别来信">
-            <p class="m-0 text-[12px] text-[#86868B]">
+          <!-- 搜索 / 筛选没结果 ≠ 池子空了，不能都说「太棒了」误导用户 -->
+          <Empty
+            :image="Empty.PRESENTED_IMAGE_SIMPLE"
+            :description="
+              keyword.trim()
+                ? `没有找到与“${keyword.trim()}”匹配的待甄别来信`
+                : '太棒了，当前没有待甄别来信'
+            "
+          >
+            <p v-if="keyword.trim()" class="m-0 text-[12px] text-[#86868B]">
+              换个发件人、邮箱或内容关键词试试，也可以清空搜索看全部
+            </p>
+            <p v-else class="m-0 text-[12px] text-[#86868B]">
               来自邮件、WhatsApp 与社媒的明确采购询盘会自动进入「① 新询盘」管道
             </p>
           </Empty>
