@@ -14,6 +14,7 @@ import {
   Empty,
   Input,
   message,
+  Modal,
   Popconfirm,
   Popover,
   Select,
@@ -135,6 +136,20 @@ async function promoteSingleClue(
     }
   }
   return customerId;
+}
+
+/**
+ * 立项是「创建正式客户 + 出池」的不可逆操作，误点代价高：
+ * 浮窗里选人后也用 Modal 二次确认，和「全部立项」保持一致（TRIAGE-01）。
+ */
+function confirmPromote(item: any, userId?: number, nickname?: string) {
+  Modal.confirm({
+    title: nickname ? `立项并派给「${nickname}」？` : '立项进「新询盘」？',
+    content: '会创建正式客户并把它移出待甄别池。',
+    okText: '立项',
+    cancelText: '取消',
+    onOk: () => handlePromote(item, userId),
+  });
 }
 
 async function handlePromote(clue: any, explicitOwnerId?: number) {
@@ -459,7 +474,7 @@ defineExpose({ reload: loadTriage });
                             :key="u.id"
                             type="button"
                             class="flex cursor-pointer items-center justify-between rounded-lg border-none bg-transparent px-2.5 py-1.5 text-left text-[12.5px] text-[#1D1D1F] hover:bg-[#E8F2FF] hover:text-[#0071E3]"
-                            @click="handlePromote(item, u.id)"
+                            @click="confirmPromote(item, u.id, u.nickname)"
                           >
                             <span>{{ u.nickname }}</span>
                             <IconifyIcon icon="lucide:send" class="size-3 opacity-60" />
@@ -477,21 +492,32 @@ defineExpose({ reload: loadTriage });
                     </button>
                   </Popover>
 
-                  <button
-                    type="button"
-                    class="td-btn td-btn--primary"
-                    :disabled="actingId === item.id"
-                    @click="handlePromote(item)"
+                  <Popconfirm
+                    :title="
+                      defaultAssigneeId
+                        ? `立项并派给「${users.find((u) => u.id === defaultAssigneeId)?.nickname || ''}」？`
+                        : '立项进「新询盘」？'
+                    "
+                    description="会创建正式客户并把它移出待甄别池。"
+                    ok-text="立项"
+                    cancel-text="取消"
+                    @confirm="handlePromote(item)"
                   >
-                    <IconifyIcon icon="lucide:arrow-up-right" class="size-3.5" />
-                    <span>
-                      {{
-                        defaultAssigneeId
-                          ? `立项派给 ${users.find((u) => u.id === defaultAssigneeId)?.nickname}`
-                          : '立项进「新询盘」'
-                      }}
-                    </span>
-                  </button>
+                    <button
+                      type="button"
+                      class="td-btn td-btn--primary"
+                      :disabled="actingId === item.id"
+                    >
+                      <IconifyIcon icon="lucide:arrow-up-right" class="size-3.5" />
+                      <span>
+                        {{
+                          defaultAssigneeId
+                            ? `立项派给 ${users.find((u) => u.id === defaultAssigneeId)?.nickname}`
+                            : '立项进「新询盘」'
+                        }}
+                      </span>
+                    </button>
+                  </Popconfirm>
                 </div>
               </div>
             </div>
