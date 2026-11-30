@@ -103,19 +103,25 @@ const route = useRoute();
 const router = useRouter();
 const userStore = useUserStore();
 const myUserId = computed(() => userStore.userInfo?.id);
+const isAdminRole = computed(() =>
+  (userStore.userRoles || []).some((r) =>
+    ['crm_admin', 'super_admin', 'tenant_admin'].includes(r),
+  ),
+);
 
 /** 兼容左侧主导航「CRM 智枢」（/v3/crm?tab=salesmind） */
 const isSalesmind = computed(() => route.query.tab === 'salesmind');
 
 const mainTab = ref<MainTab>('pipeline');
+// 使用 v2 键名清除早期点击「暂缓/流失」误写入的 table 锁死缓存，默认统一展示看板视图
 const viewMode = ref<ViewMode>(
-  (localStorage.getItem('cgch_crm_view_mode') as ViewMode) === 'table'
+  (localStorage.getItem('cgch_crm_pipeline_view_v2') as ViewMode) === 'table'
     ? 'table'
     : 'kanban',
 );
 function setViewMode(m: ViewMode) {
   viewMode.value = m;
-  localStorage.setItem('cgch_crm_view_mode', m);
+  localStorage.setItem('cgch_crm_pipeline_view_v2', m);
 }
 
 // 客户数据、成员列表与标签
@@ -129,8 +135,10 @@ const simpleUsers = ref<{ id: number; nickname: string }[]>([]);
 const clockTick = ref(Date.now());
 let clockTimer: null | ReturnType<typeof setInterval> = null;
 
-// 管道筛选状态（含按负责人筛选）
-const sceneScope = ref<'all' | 'mine' | 'sub'>('mine');
+// 管道筛选状态（租户管理员默认看「全公司客户」以便全局巡检派单，普通业务员默认看「我的客户」）
+const sceneScope = ref<'all' | 'mine' | 'sub'>(
+  isAdminRole.value ? 'all' : 'mine',
+);
 const activeStage = ref<'archived' | null | number>(null);
 const quickChip = ref<QuickChip>('all');
 const keyword = ref('');
@@ -1023,12 +1031,7 @@ onBeforeUnmount(() => {
           type="button"
           class="wb-stage-pill wb-stage-pill--archived"
           :class="{ on: activeStage === 'archived' }"
-          @click="
-            () => {
-              activeStage = activeStage === 'archived' ? null : 'archived';
-              if (activeStage === 'archived') setViewMode('table');
-            }
-          "
+          @click="activeStage = activeStage === 'archived' ? null : 'archived'"
         >
           <span class="wb-stage-bar" style="background: #8e8e93" />
           <div class="flex items-center justify-between gap-1.5">
@@ -1039,14 +1042,14 @@ onBeforeUnmount(() => {
         </button>
       </section>
 
-      <!-- 筛选栏（含管理员按负责人筛选） + 看板/表格双视图切换 -->
+      <!-- 筛选栏（含清晰的数据归属切换与看板/列表视图切换） -->
       <section class="wb-filter-bar">
         <div class="wb-scope-seg">
           <button
             v-for="sc in [
-              { k: 'mine', l: '我负责的' },
+              { k: 'mine', l: '我的客户' },
               { k: 'sub', l: '下属团队' },
-              { k: 'all', l: '全部可见' },
+              { k: 'all', l: '全公司客户' },
             ]"
             :key="sc.k"
             type="button"
@@ -1144,25 +1147,25 @@ onBeforeUnmount(() => {
             class="w-28"
           />
 
-          <div class="wb-scope-seg">
+          <div class="wb-view-seg">
             <button
               type="button"
-              class="wb-scope-btn"
+              class="wb-view-btn"
               :class="{ on: viewMode === 'kanban' && activeStage !== 'archived' }"
               :disabled="activeStage === 'archived'"
               @click="setViewMode('kanban')"
             >
               <IconifyIcon icon="lucide:columns-3" class="size-3.5" />
-              <span>看板</span>
+              <span>看板视图</span>
             </button>
             <button
               type="button"
-              class="wb-scope-btn"
+              class="wb-view-btn"
               :class="{ on: viewMode === 'table' || activeStage === 'archived' }"
               @click="setViewMode('table')"
             >
               <IconifyIcon icon="lucide:table-2" class="size-3.5" />
-              <span>表格</span>
+              <span>列表视图</span>
             </button>
           </div>
         </div>
@@ -2281,6 +2284,46 @@ onBeforeUnmount(() => {
 }
 
 .wb-scope-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+
+.wb-view-seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  background: #fff;
+  border: 0.5px solid rgb(60 60 67 / 14%);
+  border-radius: 10px;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 4%);
+}
+
+.wb-view-btn {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  height: 26px;
+  padding: 0 11px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #6e6e73;
+  cursor: pointer;
+  background: transparent;
+  border: none;
+  border-radius: 7px;
+  transition: all 0.15s ease;
+}
+
+.wb-view-btn:hover:not(:disabled) {
+  color: #1d1d1f;
+}
+
+.wb-view-btn.on {
+  color: #0071e3;
+  background: #e8f2ff;
+}
+
+.wb-view-btn:disabled {
   cursor: not-allowed;
   opacity: 0.4;
 }

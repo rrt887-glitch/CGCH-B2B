@@ -1,10 +1,14 @@
 <script lang="ts" setup>
 /**
- * 📥 灵动待甄别来信抽屉（支持管理员一键立项并直接指派给指定团队成员）：
- * - 顶部支持预设「立项后默认归属人」（默认当前操作人，管理员可选任意业务员，点立项或全部立项自动派单）
- * - 单张卡片同时提供「✓ 立项进新询盘」与「指派立项 ▾」快捷选人浮窗，一步到位免二次转交
+ * 📥 灵动待甄别来信抽屉（完整呈现 AI 初筛 / 背调 / 来信全文，零半截字裁切）：
+ * - 修复 CSS padding 与 -webkit-line-clamp 同元素导致的“第三行文字被削半截”问题
+ * - 将「最新来信原文」、「AI 识别采购需求」与「AI 初筛/背调及档案备注」分开独立展示，绝不互相遮盖
+ * - 支持单卡片「展开全文 ▾ / 收起 ▴」（展开时同步自动拉取关联 AI 深度背调报告）以及顶部「一键展开全部内容」
+ * - 支持管理员「立项进新询盘」与「立项并指派成员 ▾」一步到位
  */
-import { computed, onMounted, ref, watch } from 'vue';
+import type { ChannelResearchApi } from '#/api/channel/research';
+
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 
 import { IconifyIcon } from '@vben/icons';
 import { useUserStore } from '@vben/stores';
@@ -21,6 +25,7 @@ import {
 } from 'ant-design-vue';
 import dayjs from 'dayjs';
 
+import { getResearch, getResearchPage } from '#/api/channel/research';
 import { deleteClue, getClue, getCluePage, transformClue } from '#/api/crm/clue';
 import { transferCustomer, updateCustomerStage } from '#/api/crm/customer';
 import { getSimpleUserList } from '#/api/system/user';
@@ -56,13 +61,21 @@ const batchActing = ref(false);
 const keyword = ref('');
 const rawList = ref<any[]>([]);
 
+// 全文展开控制：支持全局一键全展开 + 单条独立展开，以及关联 AI 背调报告按需加载
+const expandAll = ref(false);
+const expandedIds = reactive<Record<number, boolean>>({});
+const clueResearchMap = reactive<
+  Record<number, ChannelResearchApi.Research | null>
+>({});
+const clueResearchLoading = reactive<Record<number, boolean>>({});
+
 // 团队成员列表 & 顶部默认指派负责人
 const users = ref<{ id: number; nickname: string }[]>([]);
 const defaultAssigneeId = ref<number | undefined>(undefined);
 const assignPopId = ref<null | number>(null);
 
 const userOptions = computed(() => [
-  { label: '默认归属自己（不额外转派）', value: 0 },
+  { label: '默认归属自己（不转派）', value: 0 },
   ...users.value.map((u) => ({
     label: `指派给：${u.nickname}`,
     value: u.id,
@@ -83,12 +96,83 @@ const filteredList = computed(() => {
       item.email,
       item.whatsapp,
       item.ownerUserName,
+      item.contactLastContent,
       item.remark,
     ]
       .filter(Boolean)
       .some((v) => String(v).toLowerCase().includes(q)),
   );
 });
+
+function isCardExpanded(idOrItem: any): boolean {
+  const id = typeof idOrItem === 'object' ? idOrItem?.id : idOrItem;
+  return expandAll.value || Boolean(expandedIds[id]);
+}
+
+async function fetchClueResearchIfNeeded(clueId: number) {
+  if (clueId in clueResearchMap || clueResearchLoading[clueId]) return;
+  clueResearchLoading[clueId] = true;
+  try {
+    const pageRes = await getResearchPage({
+      pageNo: 1,
+      pageSize: 1,
+      clueId,
+    } as any).catch(() => ({ list: [] as ChannelResearchApi.Research[] }));
+    const first = pageRes?.list?.[0];
+    if (first?.id) {
+      clueResearchMap[clueId] = await getResearch(first.id).catch(() => first);
+    } else {
+      clueResearchMap[clueId] = null;
+    }
+  } finally {
+    clueResearchLoading[clueId] = false;
+  }
+}
+
+function toggleCardExpand(item: any) {
+  if (expandAll.value) {
+    // 若全局处于展开态，点击收起时退回到单条控制
+    expandAll.value = false;
+    for (const row of filteredList.value) {
+      expandedIds[row.id] = row.id !== item.id;
+    }
+    return;
+  }
+  const next = !expandedIds[item.id];
+  expandedIds[item.id] = next;
+  if (next) {
+    void fetchClueResearchIfNeeded(item.id);
+  }
+}
+
+function toggleExpandAll() {
+  expandAll.value = !expandAll.value;
+  if (expandAll.value) {
+    for (const row of filteredList.value.slice(0, 15)) {
+      void fetchClueResearchIfNeeded(row.id);
+    }
+  }
+}
+
+/** 判断某条来信的文本是否较长（需要显示「展开全文」按钮） */
+function hasLongContent(item: any): boolean {
+  const note = parseDealBoard(item.remark).note || '';
+  const msg = String(item.contactLastContent || '').trim();
+  const combinedLen = note.length + msg.length;
+  const lineCount =
+    (note ? note.split(/\r?\n/).length : 0) +
+    (msg ? msg.split(/\r?\n/).length : 0);
+  return combinedLen > 85 || lineCount > 3;
+}
+
+/** 判断 contactLastContent 与 remark.note 是否重复，避免同一句话重复渲染两遍 */
+function getDistinctNote(item: any): string {
+  const note = (parseDealBoard(item.remark).note || '').trim();
+  const msg = String(item.contactLastContent || '').trim();
+  if (!note) return '';
+  if (msg && note === msg) return '';
+  return note;
+}
 
 async function ensureUsers() {
   if (users.value.length) return;
@@ -113,7 +197,6 @@ async function loadTriage() {
   }
 }
 
-/** 执行单条线索转化 + 设为 ① 新询盘 + 按需转派给目标成员 */
 async function promoteSingleClue(
   clue: any,
   targetOwnerId?: number,
@@ -154,7 +237,10 @@ async function handlePromote(clue: any, explicitOwnerId?: number) {
         ? `已将「${clue.name}」立项并指派给 ${targetName}`
         : `已将「${clue.name}」立项至 ① 新询盘`,
     );
-    emit('promoted', targetOwner && targetOwner !== myUserId.value ? undefined : customerId);
+    emit(
+      'promoted',
+      targetOwner && targetOwner !== myUserId.value ? undefined : customerId,
+    );
   } finally {
     actingId.value = null;
   }
@@ -234,7 +320,7 @@ defineExpose({ reload: loadTriage });
 <template>
   <Drawer
     :open="open"
-    :width="560"
+    :width="620"
     placement="right"
     :closable="false"
     root-class-name="triage-drawer-root"
@@ -255,7 +341,7 @@ defineExpose({ reload: loadTriage });
               <span class="td-count-pill">{{ untransformed.length }}</span>
             </div>
             <p class="m-0 text-[12px] text-[#86868B]">
-              确认有意向可一键立项进「新询盘」，管理员可直接指定派发给任意业务成员
+              支持展开查看完整 AI 初筛、背调研判与来信原文，确认有意向一键立项或指派成员
             </p>
           </div>
         </div>
@@ -269,7 +355,7 @@ defineExpose({ reload: loadTriage });
         </button>
       </header>
 
-      <!-- 搜索 + 默认指派人 + 批量立项 -->
+      <!-- 搜索 + 默认指派人 + 一键全展开 + 批量立项 -->
       <div class="td-toolbar">
         <div class="flex gap-2">
           <Input
@@ -293,11 +379,29 @@ defineExpose({ reload: loadTriage });
           />
         </div>
 
-        <div v-if="filteredList.length > 1" class="flex items-center justify-between pt-2">
-          <span class="text-[11.5px] text-[#86868B]">
-            共筛选出 {{ filteredList.length }} 条待确认来信
-          </span>
+        <div
+          v-if="filteredList.length > 0"
+          class="flex flex-wrap items-center justify-between gap-2 pt-2"
+        >
+          <div class="flex items-center gap-2">
+            <span class="text-[11.5px] text-[#86868B]">
+              共 {{ filteredList.length }} 条待确认来信
+            </span>
+            <button
+              type="button"
+              class="td-expand-all-btn"
+              @click="toggleExpandAll"
+            >
+              <IconifyIcon
+                :icon="expandAll ? 'lucide:chevrons-down-up' : 'lucide:chevrons-up-down'"
+                class="size-3.5"
+              />
+              <span>{{ expandAll ? '收起全部全文' : '展开全部全文' }}</span>
+            </button>
+          </div>
+
           <Popconfirm
+            v-if="filteredList.length > 1"
             :title="`确定将当前 ${filteredList.length} 条来信全部立项${
               defaultAssigneeId
                 ? `并指派给「${users.find((u) => u.id === defaultAssigneeId)?.nickname || ''}」`
@@ -346,8 +450,9 @@ defineExpose({ reload: loadTriage });
               </span>
 
               <div class="min-w-0 flex-1">
+                <!-- 名片头 -->
                 <div class="flex flex-wrap items-center gap-1.5">
-                  <span class="truncate text-[14px] font-semibold text-[#1D1D1F]">
+                  <span class="truncate text-[14px] font-bold text-[#1D1D1F]">
                     {{ item.name || '未知来信人' }}
                   </span>
                   <span
@@ -369,18 +474,21 @@ defineExpose({ reload: loadTriage });
                   </span>
                 </div>
 
+                <!-- 公司与联系方式 -->
                 <div class="mt-0.5 flex flex-wrap items-center gap-2 text-[12px] text-[#6E6E73]">
                   <span v-if="item.companyName" class="font-medium text-[#3A3A3C]">
                     {{ item.companyName }}
                   </span>
                   <span v-if="item.email" class="truncate">{{ item.email }}</span>
-                  <span v-if="item.whatsapp">{{ item.whatsapp }}</span>
+                  <span v-if="item.whatsapp || item.mobile">
+                    {{ item.whatsapp || item.mobile }}
+                  </span>
                   <span v-if="item.ownerUserName" class="text-[11px] text-[#86868B]">
                     · 当前归属：{{ item.ownerUserName }}
                   </span>
                 </div>
 
-                <!-- AI 初筛标签 & 同企防撞单提示 -->
+                <!-- AI 初筛状态标签 + 提取出的产品数量 + 同企防撞单提示 -->
                 <div class="mt-2 flex flex-wrap items-center gap-1.5">
                   <span
                     v-if="parseDealBoard(item.remark).screeningTag === 'spam'"
@@ -395,6 +503,13 @@ defineExpose({ reload: loadTriage });
                   </span>
 
                   <span
+                    v-if="parseDealBoard(item.remark).productQty"
+                    class="td-ai-tag td-ai-tag--blue"
+                  >
+                    📦 识别产品：{{ parseDealBoard(item.remark).productQty }}
+                  </span>
+
+                  <span
                     v-if="parseDealBoard(item.remark).collisionHint"
                     class="td-ai-tag td-ai-tag--collision"
                   >
@@ -403,15 +518,83 @@ defineExpose({ reload: loadTriage });
                   </span>
                 </div>
 
-                <!-- 来信摘要 -->
+                <!-- 内容详情盒（外层带内边距，内层独立控制展开/折叠，彻底杜绝文字露半截） -->
                 <div
-                  v-if="item.contactLastContent || parseDealBoard(item.remark).note"
-                  class="td-snippet"
+                  v-if="item.contactLastContent || getDistinctNote(item)"
+                  class="td-content-box"
+                  :class="{ 'is-clickable': hasLongContent(item) }"
+                  @click="hasLongContent(item) && toggleCardExpand(item)"
                 >
-                  {{ item.contactLastContent || parseDealBoard(item.remark).note }}
+                  <!-- 1. 最新来信原文 -->
+                  <div v-if="item.contactLastContent" class="td-block">
+                    <div
+                      v-if="getDistinctNote(item)"
+                      class="mb-0.5 text-[11px] font-semibold text-[#6E6E73]"
+                    >
+                      💬 最新来信内容：
+                    </div>
+                    <div
+                      class="td-text"
+                      :class="{ 'is-clamped': !isCardExpanded(item) }"
+                    >
+                      {{ item.contactLastContent }}
+                    </div>
+                  </div>
+
+                  <!-- 2. AI 初筛研判 / 背调结论 / 历史跟进备注（之前被 || 遮挡或截断的部分，现完整展示） -->
+                  <div
+                    v-if="getDistinctNote(item)"
+                    class="td-block"
+                    :class="{ 'mt-2 border-t border-[#ECECEE] pt-2': item.contactLastContent }"
+                  >
+                    <div
+                      v-if="item.contactLastContent"
+                      class="mb-0.5 text-[11px] font-semibold text-[#5856D6]"
+                    >
+                      ✦ AI 初筛 / 背调与备注详情：
+                    </div>
+                    <div
+                      class="td-text"
+                      :class="{ 'is-clamped': !isCardExpanded(item) }"
+                    >
+                      {{ getDistinctNote(item) }}
+                    </div>
+                  </div>
+
+                  <!-- 3. 若展开且存在关联的独立 AI 深度背调报告，一并呈现 -->
+                  <div
+                    v-if="isCardExpanded(item) && clueResearchMap[item.id]?.report?.summary"
+                    class="mt-2 rounded-lg bg-[#F0F7FF] p-2.5 text-[12px] leading-relaxed text-[#2C2C2E]"
+                  >
+                    <div class="mb-0.5 font-semibold text-[#0071E3]">
+                      🌐 关联 AI 深度背调报告：
+                    </div>
+                    <div>{{ clueResearchMap[item.id]?.report?.summary }}</div>
+                    <div
+                      v-if="clueResearchMap[item.id]?.report?.quoteAdvice"
+                      class="mt-1 text-[11.5px] text-[#3A3A3C]"
+                    >
+                      💡 建议：{{ clueResearchMap[item.id]?.report?.quoteAdvice }}
+                    </div>
+                  </div>
+
+                  <!-- 展开 / 收起切换条 -->
+                  <div v-if="hasLongContent(item)" class="mt-1.5 flex justify-end">
+                    <button
+                      type="button"
+                      class="td-toggle-link"
+                      @click.stop="toggleCardExpand(item)"
+                    >
+                      <span>{{ isCardExpanded(item) ? '收起内容' : '展开查看全部内容' }}</span>
+                      <IconifyIcon
+                        :icon="isCardExpanded(item) ? 'lucide:chevron-up' : 'lucide:chevron-down'"
+                        class="size-3.5"
+                      />
+                    </button>
+                  </div>
                 </div>
 
-                <!-- 操作栏：忽略 / 指派给特定成员立项 / 直接立项 -->
+                <!-- 操作栏 -->
                 <div class="mt-2.5 flex flex-wrap items-center justify-end gap-1.5">
                   <Popconfirm
                     title="确定忽略并删除这条来信吗？"
@@ -506,7 +689,7 @@ defineExpose({ reload: loadTriage });
   align-items: flex-start;
   justify-content: space-between;
   padding: 18px 20px 14px;
-  background: rgb(255 255 255 / 88%);
+  background: rgb(255 255 255 / 90%);
   backdrop-filter: blur(20px);
   border-bottom: 0.5px solid rgb(60 60 67 / 12%);
 }
@@ -559,8 +742,27 @@ defineExpose({ reload: loadTriage });
 
 .td-toolbar {
   padding: 12px 20px;
-  background: rgb(255 255 255 / 72%);
+  background: rgb(255 255 255 / 76%);
   border-bottom: 0.5px solid rgb(60 60 67 / 8%);
+}
+
+.td-expand-all-btn {
+  display: inline-flex;
+  gap: 3px;
+  align-items: center;
+  padding: 2px 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #0071e3;
+  cursor: pointer;
+  background: #eef5ff;
+  border: none;
+  border-radius: 6px;
+  transition: background 0.15s ease;
+}
+
+.td-expand-all-btn:hover {
+  background: #dcebff;
 }
 
 .td-batch-btn {
@@ -665,6 +867,11 @@ defineExpose({ reload: loadTriage });
   background: #ededfc;
 }
 
+.td-ai-tag--blue {
+  color: #0071e3;
+  background: #e8f2ff;
+}
+
 .td-ai-tag--warn {
   color: #b25000;
   background: #fff4e0;
@@ -675,18 +882,55 @@ defineExpose({ reload: loadTriage });
   background: #ffece6;
 }
 
-.td-snippet {
-  display: -webkit-box;
-  padding: 8px 10px;
+/* 外层盒子承载 padding 与圆角，内层纯文本块执行 line-clamp，彻底避免半截字露头 */
+.td-content-box {
+  padding: 9px 11px;
   margin-top: 8px;
+  background: #f7f7fa;
+  border: 0.5px solid rgb(60 60 67 / 7%);
+  border-radius: 10px;
+  transition: background 0.15s ease;
+}
+
+.td-content-box.is-clickable {
+  cursor: pointer;
+}
+
+.td-content-box.is-clickable:hover {
+  background: #f2f4fa;
+}
+
+.td-text {
+  font-size: 12.5px;
+  line-height: 1.58;
+  color: #2c2c2e;
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+
+.td-text.is-clamped {
+  display: -webkit-box;
+  padding: 0;
   overflow: hidden;
-  font-size: 12px;
-  line-height: 1.5;
-  color: #48484a;
-  background: #f8f8fa;
-  border-radius: 8px;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 4;
+}
+
+.td-toggle-link {
+  display: inline-flex;
+  gap: 2px;
+  align-items: center;
+  padding: 1px 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #0071e3;
+  cursor: pointer;
+  background: transparent;
+  border: none;
+}
+
+.td-toggle-link:hover {
+  text-decoration: underline;
 }
 
 .td-btn {
