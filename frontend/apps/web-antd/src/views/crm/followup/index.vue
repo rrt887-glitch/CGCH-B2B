@@ -39,15 +39,25 @@ function handleCreate() {
   formModalApi.setData({ bizId: props.bizId, bizType: props.bizType }).open();
 }
 
+/** 删除确认 / 提示里显示跟进内容摘要，而不是数据库 ID（用户看不懂「确定删除 2 吗？」） */
+function followUpBrief(row: CrmFollowUpApi.FollowUpRecord) {
+  const text = String(row.content ?? '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!text) return '这条跟进记录';
+  return text.length > 20 ? `${text.slice(0, 20)}…` : text;
+}
+
 /** 删除跟进记录 */
 async function handleDelete(row: CrmFollowUpApi.FollowUpRecord) {
   const hideLoading = message.loading({
-    content: $t('ui.actionMessage.deleting', [row.id]),
+    content: $t('ui.actionMessage.deleting', [followUpBrief(row)]),
     duration: 0,
   });
   try {
     await deleteFollowUpRecord(row.id);
-    message.success($t('ui.actionMessage.deleteSuccess', [row.id]));
+    message.success($t('ui.actionMessage.deleteSuccess', [followUpBrief(row)]));
     handleRefresh();
   } finally {
     hideLoading();
@@ -152,7 +162,7 @@ watch(
               danger: true,
               icon: ACTION_ICON.DELETE,
               popConfirm: {
-                title: $t('ui.actionMessage.deleteConfirm', [row.id]),
+                title: $t('ui.actionMessage.deleteConfirm', [followUpBrief(row)]),
                 confirm: handleDelete.bind(null, row),
               },
             },

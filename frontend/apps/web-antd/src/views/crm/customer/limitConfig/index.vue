@@ -53,17 +53,24 @@ function handleEdit(
   formModalApi.setData({ id: row.id, type }).open();
 }
 
+/** 删除确认 / 提示里说明是哪类规则、上限多少，而不是数据库 ID */
+function limitRuleBrief(row: CrmCustomerLimitConfigApi.CustomerLimitConfig) {
+  const typeLabel =
+    row.type === LimitConfType.CUSTOMER_LOCK_LIMIT ? '锁定客户数规则' : '拥有客户数规则';
+  return row.maxCount == null ? typeLabel : `${typeLabel}（上限 ${row.maxCount}）`;
+}
+
 /** 删除规则 */
 async function handleDelete(
   row: CrmCustomerLimitConfigApi.CustomerLimitConfig,
 ) {
   const hideLoading = message.loading({
-    content: $t('ui.actionMessage.deleting', [row.id]),
+    content: $t('ui.actionMessage.deleting', [limitRuleBrief(row)]),
     duration: 0,
   });
   try {
     await deleteCustomerLimitConfig(row.id!);
-    message.success($t('ui.actionMessage.deleteSuccess', [row.id]));
+    message.success($t('ui.actionMessage.deleteSuccess', [limitRuleBrief(row)]));
     handleRefresh();
   } finally {
     hideLoading();
@@ -156,7 +163,7 @@ const [Grid, gridApi] = useVbenVxeGrid({
               icon: ACTION_ICON.DELETE,
               auth: ['crm:customer-limit-config:delete'],
               popConfirm: {
-                title: $t('ui.actionMessage.deleteConfirm', [row.id]),
+                title: $t('ui.actionMessage.deleteConfirm', [limitRuleBrief(row)]),
                 confirm: handleDelete.bind(null, row),
               },
             },
