@@ -73,9 +73,20 @@ public class ChannelSocialApiService {
         String brandId = ensureBrand(tenantId);
         String state = IdUtil.fastSimpleUUID();
         stringRedisTemplate.opsForValue().set(STATE_KEY + state, tenantId + ":" + userId, 30, TimeUnit.MINUTES);
-        String redirect = StrUtil.removeSuffix(StrUtil.blankToDefault(props.getPublicBase(), ""), "/")
-                + props.getCallbackPath();
-        JsonNode r = SocialApiClient.connect(props, "facebook", brandId, redirect, state);
+        String base = StrUtil.removeSuffix(StrUtil.blankToDefault(props.getPublicBase(), ""), "/");
+        if (StrUtil.isBlank(base)) {
+            throw ServiceExceptionUtil.exception(
+                    cn.iocoder.yudao.module.channel.enums.ErrorCodeConstants.AI_LLM_FAIL,
+                    "没有配置对外访问地址（PUBLIC_BASE_URL），无法生成 Facebook 回调地址");
+        }
+        String redirect = base + props.getCallbackPath();
+        JsonNode r;
+        try {
+            r = SocialApiClient.connect(props, "facebook", brandId, redirect, state);
+        } catch (SocialApiClient.SocialApiException e) {
+            throw ServiceExceptionUtil.exception(
+                    cn.iocoder.yudao.module.channel.enums.ErrorCodeConstants.AI_LLM_FAIL, e.getMessage());
+        }
         String authUrl = r.path("auth_url").asText("");
         if (StrUtil.isBlank(authUrl)) {
             throw ServiceExceptionUtil.exception(

@@ -408,7 +408,7 @@ cgch:
     webhook-secret: ${CGCH_SOCIALAPI_WEBHOOK_SECRET:}
     base-url: ${CGCH_SOCIALAPI_BASE_URL:https://api.social-api.ai}
     callback-path: ${CGCH_SOCIALAPI_CALLBACK_PATH:/admin-api/channel/socialapi/callback}
-    public-base: ${CGCH_SOCIALAPI_PUBLIC_BASE:${CGCH_PUBLIC_BASE_URL:}}
+    public-base: ${CGCH_SOCIALAPI_PUBLIC_BASE:${PUBLIC_BASE_URL:}}
     youtube: # YouTube 评论（Google Cloud 项目启用 YouTube Data API v3 的 OAuth 客户端）
       client-id: ${CGCH_YOUTUBE_CLIENT_ID:}
       client-secret: ${CGCH_YOUTUBE_CLIENT_SECRET:}
