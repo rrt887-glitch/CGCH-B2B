@@ -387,6 +387,14 @@ const hasActiveFilter = computed(
     Boolean(keyword.value.trim()),
 );
 
+/** 看板空态文案：搜索没匹配 / 筛选没结果，说清楚是哪一种 */
+const kanbanEmptyText = computed(() => {
+  const q = keyword.value.trim();
+  if (q) return `没有找到与“${q}”匹配的客户`;
+  if (hasActiveFilter.value) return '没有符合当前筛选条件的客户';
+  return '还没有客户';
+});
+
 function resetFilters() {
   activeStage.value = null;
   quickChip.value = 'all';
@@ -805,6 +813,16 @@ function tagNameById(id: number) {
 
 function tagColorById(id: number) {
   return tags.value.find((t) => t.id === id)?.color || '#0071E3';
+}
+
+/** 商务黑板列展示的文本：优先产品/条款，其次来信原文，方便截断与悬浮全文 */
+function boardCellText(record: any) {
+  return (
+    record._board?.productQty ||
+    record._board?.quoteTerms ||
+    record.contactLastContent ||
+    '—'
+  );
 }
 
 const tableColumns = [
@@ -1253,7 +1271,24 @@ onBeforeUnmount(() => {
         :spinning="loading"
         wrapper-class-name="wb-kanban-spin"
       >
-        <div class="wb-kanban">
+        <div
+          v-if="filteredCustomers.length === 0"
+          class="wb-kanban-empty"
+        >
+          <Empty
+            :image="Empty.PRESENTED_IMAGE_SIMPLE"
+            :description="kanbanEmptyText"
+          />
+          <button
+            v-if="hasActiveFilter"
+            type="button"
+            class="wb-ghost-btn !h-8"
+            @click="resetFilters"
+          >
+            清空筛选
+          </button>
+        </div>
+        <div v-else class="wb-kanban">
           <div
             v-for="col in kanbanColumns"
             :key="col.value"
@@ -1670,20 +1705,19 @@ onBeforeUnmount(() => {
               </template>
 
               <template v-else-if="column.key === 'board'">
-                <div class="text-[12px]">
+                <div class="wb-board-cell text-[12px]">
                   <span
                     v-if="record._board.amount"
-                    class="mr-1.5 font-bold tabular-nums text-[#0071E3]"
+                    class="wb-board-amount font-bold tabular-nums text-[#0071E3]"
                   >
                     {{ formatDealMoney(record._board.amount, record._board.currency) }}
                   </span>
-                  <span class="text-[#3A3A3C]">
-                    {{
-                      record._board.productQty ||
-                      record._board.quoteTerms ||
-                      record.contactLastContent ||
-                      '—'
-                    }}
+                  <!-- 未分析客户的来信原文可能很长，截断 2 行，悬浮看全文，避免把整张表撑高 -->
+                  <span
+                    class="wb-board-text text-[#3A3A3C]"
+                    :title="boardCellText(record)"
+                  >
+                    {{ boardCellText(record) }}
                   </span>
                 </div>
               </template>
@@ -2013,10 +2047,43 @@ onBeforeUnmount(() => {
   justify-content: space-between;
 }
 
+.wb-kanban-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: center;
+  justify-content: center;
+  padding: 64px 16px;
+}
+
+.wb-board-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.wb-board-amount {
+  white-space: nowrap;
+}
+
+/* 来信原文等长文本最多 2 行，行高不再被撑到 176px */
+.wb-board-text {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+}
+
 .wb-main-tabs {
   display: inline-flex;
-  gap: 3px;
+  /* 375px 下三个标签放不下：允许横向滚动，文字不能竖着断行 */
+  max-width: 100%;
   padding: 3.5px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
   background: rgb(255 255 255 / 82%);
   backdrop-filter: blur(18px);
   border: 0.5px solid rgb(60 60 67 / 10%);
@@ -2024,10 +2091,16 @@ onBeforeUnmount(() => {
   box-shadow: 0 1px 2px rgb(0 0 0 / 4%);
 }
 
+.wb-main-tabs::-webkit-scrollbar {
+  display: none;
+}
+
 .wb-main-tab {
   display: inline-flex;
+  flex: 0 0 auto;
   gap: 6px;
   align-items: center;
+  white-space: nowrap;
   height: 32px;
   padding: 0 15px;
   font-size: 13px;
