@@ -22,6 +22,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { DICT_TYPE } from '@vben/constants';
 import { getDictOptions } from '@vben/hooks';
 import { IconifyIcon } from '@vben/icons';
+import { downloadFileFromBlobPart } from '@vben/utils';
 import { useUserStore } from '@vben/stores';
 
 import {
@@ -800,11 +801,18 @@ async function handleDoImport() {
 async function handleExportCustomers() {
   const sceneType =
     sceneScope.value === 'mine' ? 1 : sceneScope.value === 'sub' ? 3 : undefined;
-  await exportCustomer({
+  const data = await exportCustomer({
     sceneType,
     stage: typeof activeStage.value === 'number' ? activeStage.value : undefined,
     name: keyword.value.trim() || undefined,
   });
+  downloadFileFromBlobPart({ fileName: '客户.xls', source: data });
+}
+
+/** 下载导入模板同样是 Blob，必须自己落盘 */
+async function handleDownloadTemplate() {
+  const data = await importCustomerTemplate();
+  downloadFileFromBlobPart({ fileName: '客户导入模板.xls', source: data });
 }
 
 function tagNameById(id: number) {
@@ -970,7 +978,7 @@ onBeforeUnmount(() => {
                     导出当前筛选客户
                   </span>
                 </MenuItem>
-                <MenuItem key="tpl" @click="importCustomerTemplate">
+                <MenuItem key="tpl" @click="handleDownloadTemplate">
                   <span class="inline-flex items-center gap-2">
                     <IconifyIcon icon="lucide:file-spreadsheet" class="size-3.5" />
                     下载标准导入模板
@@ -2003,7 +2011,7 @@ onBeforeUnmount(() => {
           <button
             type="button"
             class="ml-1 cursor-pointer border-none bg-transparent p-0 font-semibold text-[#0071E3] hover:underline"
-            @click="importCustomerTemplate"
+            @click="handleDownloadTemplate"
           >
             下载标准导入模板
           </button>
