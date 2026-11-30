@@ -1,6 +1,7 @@
 package cn.iocoder.yudao.module.channel.controller.admin.socialapi;
 
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
+import cn.iocoder.yudao.framework.tenant.core.aop.TenantIgnore;
 import cn.iocoder.yudao.module.channel.framework.socialapi.ChannelSocialApiProperties;
 import cn.iocoder.yudao.module.channel.service.socialapi.ChannelSocialApiService;
 import cn.iocoder.yudao.module.channel.service.socialapi.SocialApiClient;
@@ -46,6 +47,7 @@ public class ChannelSocialApiController {
 
     @GetMapping("/callback")
     @PermitAll
+    @TenantIgnore
     @Operation(summary = "Facebook 授权回调")
     public String callback(@RequestParam(value = "status", required = false) String status,
             @RequestParam(value = "account_id", required = false) String accountId,
@@ -78,6 +80,7 @@ public class ChannelSocialApiController {
 
     @PostMapping("/webhook")
     @PermitAll
+    @TenantIgnore
     @Operation(summary = "SocialAPI 事件回调（验签后入会话）")
     public String webhook(HttpServletRequest request) {
         String raw;
