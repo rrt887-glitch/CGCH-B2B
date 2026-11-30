@@ -1042,8 +1042,9 @@ onMounted(async () => {
       <div class="ap-sheet-body">
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div class="ap-sheet-field">
-            <label class="ap-sheet-label">发件邮箱</label>
+            <label class="ap-sheet-label" for="compose-account">发件邮箱</label>
             <Select
+              id="compose-account"
               v-model:value="compose.accountId"
               aria-label="发件邮箱"
               :options="accounts.map((a) => ({ label: a.email, value: a.id }))"
@@ -1051,11 +1052,12 @@ onMounted(async () => {
             />
           </div>
           <div class="ap-sheet-field">
-            <label class="ap-sheet-label">
+            <label class="ap-sheet-label" for="compose-template">
               <span>邮件模板</span>
               <span class="ap-sheet-optional">选填</span>
             </label>
             <Select
+              id="compose-template"
               :value="templateId"
               aria-label="邮件模板"
               allow-clear
