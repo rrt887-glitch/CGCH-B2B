@@ -1,4 +1,4 @@
-﻿package cn.iocoder.yudao.module.channel.service.whatsapp;
+package cn.iocoder.yudao.module.channel.service.whatsapp;
 
 import cn.hutool.core.bean.BeanUtil;
 import cn.hutool.core.bean.copier.CopyOptions;
