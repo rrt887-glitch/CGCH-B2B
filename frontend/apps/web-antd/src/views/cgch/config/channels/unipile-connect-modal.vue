@@ -59,11 +59,12 @@ const PROVIDERS: Record<
     name: 'Facebook',
     title: '连接您的 Facebook',
     icon: 'logos:facebook',
-    desc: '登录 Facebook 后勾选要接入的主页或个人 Messenger。提示 Intent not found 说明链接已失效，点「刷新二维码」重新生成即可。',
+    desc: '点「在这台电脑上授权」后，在 Unipile 页面选 UniLogin，可直接用浏览器里已登录的 Facebook，不用再输密码。',
     steps: [
-      '用手机相机扫描左侧二维码（或点「在这台电脑上授权」）',
-      '登录 Facebook，勾选要接入的主页或个人账号，点「下一步」',
-      '完成后本页面会自动刷新；没反应就关掉窗口重新点「一键授权登录」',
+      '点「在这台电脑上授权」打开授权页',
+      '选 UniLogin（首次会提示安装 Unipile 浏览器扩展），用现在的登录状态连接',
+      '勾选要接入的主页 / 个人 Messenger，点「下一步」',
+      '完成后本页面自动刷新；报 Intent not found 就点「刷新二维码」重来',
     ],
   },
   instagram: {
