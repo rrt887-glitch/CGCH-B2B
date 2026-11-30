@@ -1085,9 +1085,14 @@ onBeforeUnmount(() => window.removeEventListener('message', onOAuthMessage));
             </span>
             <span class="channel-assignees text-[13px] text-[#424245]">
               <small>接待成员</small
-              ><a v-if="r.wa" @click="openAssign(r.wa)">{{
-                assignText(r.wa)
-              }}</a>
+              ><button
+                v-if="r.wa"
+                type="button"
+                class="ap-crm-link text-[13px]"
+                @click="openAssign(r.wa)"
+              >
+                {{ assignText(r.wa) }}
+              </button>
               <span v-else class="text-[#86868B]">-</span>
             </span>
             <div class="flex items-center justify-end gap-2">
