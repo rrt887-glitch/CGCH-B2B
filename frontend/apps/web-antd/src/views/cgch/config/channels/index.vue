@@ -848,6 +848,7 @@ const KIND_LABEL: Record<Kind, string> = {
   mail: '邮箱',
   social: '视频评论',
   unipile: '第三方登录',
+  socialapi: 'Facebook · 官方',
   lead: '询盘平台',
   soon: '',
 };
