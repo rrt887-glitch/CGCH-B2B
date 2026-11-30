@@ -52,7 +52,6 @@ import { getSimpleUserList } from '#/api/system/user';
 
 import LeadRules from './lead-rules.vue';
 import WaAccounts from './wa-accounts.vue';
-import SocialConnectModal from './social-connect-modal.vue';
 import EvoConnectModal from './evo-connect-modal.vue';
 import { CHANNEL_ICONS } from '#/assets/channel-icons';
 
