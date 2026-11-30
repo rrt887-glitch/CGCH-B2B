@@ -1347,6 +1347,22 @@ public class ChannelWhatsAppService {
      * 新建 WhatsApp 群聊：扫码接入的号码在 Evolution 里建群，然后落一条群会话，可选发第一句话。
      * 返回会话编号，前端直接打开它。
      */
+    /** 发起私聊：只创建/复用会话，不发送消息 */}
+    public Long createConversation(Long userId, Long accountId, String to) {
+        ChannelWaAccountDO a = validateAccount(userId, accountId);
+        String digits = digits(to);
+        if (digits.length() < 8 || digits.length() > 15) {
+            throw exception(WA_PHONE_INVALID);
+        }
+        ChannelWaConversationDO conv = conversationMapper.selectByAccountIdAndWaId(a.getId(), digits);
+        if (conv == null) {
+            conv = ChannelWaConversationDO.builder().accountId(a.getId()).platform(platformOf(a))
+                    .waId(digits).customerId(findCustomerId(digits)).unreadCount(0).build();
+            conv = insertConversationOrGet(conv);
+        }
+        return conv.getId();
+    }
+
     public Long createGroup(Long userId,
                             cn.iocoder.yudao.module.channel.controller.admin.whatsapp.vo.ChannelWaGroupCreateReqVO req) {
         ChannelWaAccountDO a = validateAccount(userId, req.getAccountId());
