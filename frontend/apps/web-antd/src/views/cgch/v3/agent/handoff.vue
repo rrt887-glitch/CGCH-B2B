@@ -250,6 +250,7 @@ onMounted(() => load().catch(() => {}));
           </div>
         </div>
         <Switch
+          aria-label="AI 识别买家意图自动转人工"
           :checked="h.intentEnabled"
           @change="
             (v: any) => {
@@ -311,6 +312,7 @@ onMounted(() => load().catch(() => {}));
             </Popconfirm>
             <Switch
               size="small"
+              :aria-label="`启用规则：${c.text}`"
               :checked="c.enabled"
               @change="
                 (v: any) => {
@@ -333,6 +335,7 @@ onMounted(() => load().catch(() => {}));
             </span>
             <Switch
               size="small"
+              :aria-label="`命中意图转人工：${p.text}`"
               :checked="presetOn(p.key)"
               :disabled="!h.intentEnabled"
               @change="(v: any) => setPreset(p.key, !!v)"
@@ -388,6 +391,7 @@ onMounted(() => load().catch(() => {}));
             <a class="ap-crm-link ap-crm-link--danger">删除</a>
           </Popconfirm>
           <Switch
+            :aria-label="`启用条件：${c.name}`"
             :checked="c.enabled"
             @change="
               (v: any) => {
