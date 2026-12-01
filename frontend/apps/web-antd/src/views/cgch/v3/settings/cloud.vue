@@ -14,9 +14,16 @@ import { useAccess } from '@vben/access';
 
 import { Button, Empty, Input, message, Modal, Pagination, Popconfirm, Switch, Table, Textarea, Tooltip, Upload } from 'ant-design-vue';
 
+import { assistCloudSummary } from '#/api/channel/ai';
 import { createCloudFolder, deleteCloudFile, getCloudFiles, getCloudPath, updateCloudFile, uploadCloudFile } from '#/api/channel/cloud';
+import {
+  refreshTenantAiHealth,
+  useTenantAiStatus,
+} from '#/components/apple/AiHealthBanner.vue';
 
 import { useEscapeToClose } from '#/utils/modal-escape';
+
+const { aiHealth } = useTenantAiStatus();
 
 const scope = ref<CloudApi.Scope>('enterprise');
 const { hasAccessByCodes } = useAccess();
@@ -134,9 +141,53 @@ async function saveFolder() {
 const editOpen = ref(false);
 useEscapeToClose(editOpen, () => (editOpen.value = false));
 const editing = reactive({ id: 0, name: '', description: '', folder: false });
+const aiSummarizingId = ref<null | number>(null);
 function edit(f: CloudApi.File) {
   Object.assign(editing, { id: f.id, name: f.name, description: f.description || '', folder: f.folder });
   editOpen.value = true;
+}
+async function generateCloudDescInModal() {
+  if (!editing.id && !editing.name.trim()) return;
+  aiSummarizingId.value = editing.id || -1;
+  try {
+    const res = await assistCloudSummary({
+      fileId: editing.id || undefined,
+      fileName: editing.name,
+    });
+    if (res?.description) {
+      editing.description = res.description;
+      message.success('✦ AI 已提取资料内容并生成适用发送场景');
+    }
+  } catch (e) {
+    refreshTenantAiHealth(true);
+    throw e;
+  } finally {
+    aiSummarizingId.value = null;
+  }
+}
+async function quickSummarizeRow(f: CloudApi.File) {
+  if (f.folder || aiSummarizingId.value) return;
+  aiSummarizingId.value = f.id;
+  try {
+    const res = await assistCloudSummary({
+      fileId: f.id,
+      fileName: f.name,
+    });
+    if (res?.description) {
+      await updateCloudFile({
+        id: f.id,
+        name: f.name,
+        description: res.description,
+      });
+      f.description = res.description;
+      message.success('✦ 已生成并保存资料适用摘要');
+    }
+  } catch (e) {
+    refreshTenantAiHealth(true);
+    throw e;
+  } finally {
+    aiSummarizingId.value = null;
+  }
 }
 async function saveEdit() {
   await updateCloudFile({ id: editing.id, name: editing.name, description: editing.description });
@@ -218,7 +269,19 @@ onMounted(load);
           <a v-if="record.folder" class="truncate" @click="openFolder(record.id)">{{ record.name }}</a>
           <a v-else :href="record.url" target="_blank" class="truncate text-gray-800">{{ record.name }}</a>
         </div>
-        <span v-else-if="column.key === 'description'" class="text-gray-500">{{ record.description || '-' }}</span>
+        <div v-else-if="column.key === 'description'">
+          <span v-if="record.description" class="text-gray-600">{{ record.description }}</span>
+          <button
+            v-else-if="!record.folder && canEdit && aiHealth.configured"
+            type="button"
+            class="cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-[#7C3AED] hover:underline"
+            :disabled="aiSummarizingId === record.id"
+            @click="quickSummarizeRow(record as any)"
+          >
+            {{ aiSummarizingId === record.id ? '生成中…' : '✦ AI 生成适用摘要' }}
+          </button>
+          <span v-else class="text-gray-400">-</span>
+        </div>
         <template v-else-if="column.key === 'size'">{{ record.folder ? '-' : size(record.size) }}</template>
         <template v-else-if="column.key === 'ai'">
           <Switch v-if="!record.folder" size="small" :disabled="!canEdit" :checked="!!record.aiSendable" @change="(v: any) => toggleAi(record as any, !!v)" />
@@ -267,7 +330,18 @@ onMounted(load);
       <div class="mb-1 text-sm">名称</div>
       <Input v-model:value="editing.name" :maxlength="200" />
       <template v-if="!editing.folder">
-        <div class="mb-1 mt-4 text-sm">描述</div>
+        <div class="mb-1 mt-4 flex items-center justify-between text-sm">
+          <span>描述（AI 根据此描述判断何时发给客户）</span>
+          <button
+            v-if="aiHealth.configured"
+            type="button"
+            class="cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-[#7C3AED] hover:underline"
+            :disabled="aiSummarizingId !== null"
+            @click="generateCloudDescInModal"
+          >
+            {{ aiSummarizingId !== null ? '读取生成中…' : '✦ AI 自动生成摘要' }}
+          </button>
+        </div>
         <Textarea v-model:value="editing.description" :rows="3" :maxlength="250" show-count placeholder="例如：2026 年吹风机报价单，客户询价时发送" />
       </template>
     </Modal>

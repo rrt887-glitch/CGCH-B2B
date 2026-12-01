@@ -29,6 +29,7 @@ import {
   Textarea,
 } from 'ant-design-vue';
 
+import { assistGenerateTemplate } from '#/api/channel/ai';
 import { getCustomerPage } from '#/api/crm/customer';
 import { getMailAccountList } from '#/api/channel/mail';
 import {
@@ -43,9 +44,15 @@ import {
   startMailBatch,
 } from '#/api/channel/mail-batch';
 import { getMailTemplates } from '#/api/channel/mail-template';
+import {
+  refreshTenantAiHealth,
+  useTenantAiStatus,
+} from '#/components/apple/AiHealthBanner.vue';
 import { fmtDateTime } from '#/utils/datetime';
 
 defineOptions({ name: 'CgchCrmMailBatch' });
+
+const { aiHealth } = useTenantAiStatus();
 
 const route = useRoute();
 const router = useRouter();
@@ -128,7 +135,9 @@ const pastedList = computed(() =>
 const recipientCount = computed(() => picked.value.size + pastedList.value.length);
 const pickedNoEmail = computed(() => [...picked.value.values()].filter((c) => !c.email).length);
 
-// 第二步：写邮件
+// 第二步：写邮件 & 2.0 租户 AI 开发信撰写/防垃圾箱改写
+const batchAiPrompt = ref('');
+const batchAiLoading = ref<'antispam' | 'generate' | null>(null);
 function useTemplate(id?: number) {
   const t = templates.value.find((x) => x.id === id);
   if (!t) {
@@ -138,6 +147,48 @@ function useTemplate(id?: number) {
   form.value.subject = t.subject;
   form.value.content = t.html;
   form.value.contentType = 'html';
+}
+
+async function runBatchAi(mode: 'antispam' | 'generate') {
+  if (mode === 'antispam' && !form.value.content.trim()) {
+    message.warning('请先填写开发信正文，再执行防进垃圾箱改写');
+    return;
+  }
+  const hint = batchAiPrompt.value.trim() || form.value.subject.trim();
+  if (mode === 'generate' && !hint) {
+    message.warning('请输入一句群发场景说明或邮件主题');
+    return;
+  }
+  batchAiLoading.value = mode;
+  try {
+    const plainBody =
+      form.value.contentType === 'html'
+        ? form.value.content.replaceAll(/<[^>]+>/g, '\n').trim()
+        : form.value.content;
+    const res = await assistGenerateTemplate({
+      kind: 'mail_batch',
+      mode,
+      prompt: hint,
+      subject: form.value.subject,
+      content: plainBody,
+    });
+    if (res.subject) form.value.subject = res.subject;
+    if (res.content) {
+      form.value.contentType = 'text';
+      form.value.templateId = undefined;
+      form.value.content = res.content;
+    }
+    message.success(
+      mode === 'antispam'
+        ? '🛡️ 已完成防进垃圾箱降重优化（保留 {name} / {company} 变量）'
+        : '✦ AI 已生成外贸开发信',
+    );
+  } catch (e) {
+    refreshTenantAiHealth(true);
+    throw e;
+  } finally {
+    batchAiLoading.value = null;
+  }
 }
 
 // 第三步：发件邮箱与速率
@@ -393,6 +444,35 @@ const ITEM_FILTERS = [
 
       <template v-else-if="step === 1">
         <div class="flex flex-col gap-3">
+          <div
+            v-if="aiHealth.configured"
+            class="flex flex-wrap items-center gap-2 rounded-2xl bg-[#FAF8FF] p-2.5"
+          >
+            <Input
+              v-model:value="batchAiPrompt"
+              allow-clear
+              class="min-w-[200px] flex-1"
+              placeholder="一句话生成开发信，如：向欧美渠道商推介 2026 新款轻量吹风机并提供免费样品"
+              @press-enter="runBatchAi('generate')"
+            />
+            <Button
+              class="!border-[#8B5CF6]/30 !bg-white !text-[#7C3AED]"
+              :loading="batchAiLoading === 'generate'"
+              :disabled="Boolean(batchAiLoading)"
+              @click="runBatchAi('generate')"
+            >
+              <IconifyIcon icon="lucide:sparkles" class="mr-1 inline size-3.5" />AI 写开发信
+            </Button>
+            <Button
+              v-if="form.content.trim()"
+              :loading="batchAiLoading === 'antispam'"
+              :disabled="Boolean(batchAiLoading)"
+              title="剔除垃圾邮件敏感词，改写为自然一对一商务口吻，降低进垃圾箱概率"
+              @click="runBatchAi('antispam')"
+            >
+              🛡️ 防垃圾箱改写
+            </Button>
+          </div>
           <Select
             v-model:value="form.templateId"
             allow-clear

@@ -382,4 +382,18 @@ public class ChannelAiController {
         return success(aiAssistService.autoWinCase(getLoginUserId(), customerId));
     }
 
+    @PostMapping("/assist/generate-template")
+    @Operation(summary = "AI 生成快捷回复、邮件模板与邮件群发防垃圾箱改写")
+    @PreAuthorize("@ss.hasAnyPermissions('channel:wa-message:send', 'channel:mail-message:send', 'channel:quick-reply:manage', 'channel:mail-template:manage', 'channel:mail-batch:create', 'crm:customer:query', 'channel:ai:config')")
+    public CommonResult<Map<String, Object>> assistGenerateTemplate(@RequestBody ChannelAiAssistService.TemplateGenReq req) {
+        return success(aiAssistService.generateTemplate(getLoginUserId(), req));
+    }
+
+    @PostMapping("/assist/cloud-summary")
+    @Operation(summary = "AI 读取云盘文件并生成适用场景摘要描述")
+    @PreAuthorize("@ss.hasAnyPermissions('channel:cloud:manage', 'channel:wa-message:send', 'channel:mail-message:send', 'channel:ai:config')")
+    public CommonResult<Map<String, Object>> assistCloudSummary(@RequestBody ChannelAiAssistService.CloudSummaryReq req) {
+        return success(aiAssistService.summarizeCloudFile(getLoginUserId(), req));
+    }
+
 }

@@ -237,3 +237,29 @@ export const assistAutoWinCase = (customerId: number) =>
   requestClient.post<{ caseId?: number; generated: boolean; reason?: string }>(
     `/channel/ai/assist/auto-win-case?customerId=${customerId}`,
   );
+
+export const assistGenerateTemplate = (data: {
+  category?: string;
+  content?: string;
+  kind: 'mail_batch' | 'mail_template' | 'quick_reply';
+  mode?: 'antispam' | 'generate';
+  prompt?: string;
+  subject?: string;
+  targetLang?: string;
+}) =>
+  requestClient.post<{
+    content?: string;
+    html?: string;
+    name?: string;
+    subject?: string;
+    title?: string;
+  }>('/channel/ai/assist/generate-template', data);
+
+export const assistCloudSummary = (data: {
+  fileId?: number;
+  fileName?: string;
+}) =>
+  requestClient.post<{ description: string }>(
+    '/channel/ai/assist/cloud-summary',
+    data,
+  );

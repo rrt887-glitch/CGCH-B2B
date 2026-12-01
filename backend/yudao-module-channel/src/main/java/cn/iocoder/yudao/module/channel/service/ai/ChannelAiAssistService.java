@@ -1,9 +1,11 @@
 package cn.iocoder.yudao.module.channel.service.ai;
 
+import cn.hutool.core.io.FileUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
 import cn.iocoder.yudao.module.channel.dal.dataobject.ai.ChannelAiConfigDO;
 import cn.iocoder.yudao.module.channel.dal.dataobject.ai.ChannelAiKnowledgeDO;
+import cn.iocoder.yudao.module.channel.dal.dataobject.cloud.ChannelCloudFileDO;
 import cn.iocoder.yudao.module.channel.dal.dataobject.mail.ChannelMailMessageDO;
 import cn.iocoder.yudao.module.channel.dal.dataobject.research.ChannelResearchDO;
 import cn.iocoder.yudao.module.channel.dal.dataobject.whatsapp.ChannelWaConversationDO;
@@ -13,6 +15,7 @@ import cn.iocoder.yudao.module.channel.dal.mysql.mail.ChannelMailMessageMapper;
 import cn.iocoder.yudao.module.channel.dal.mysql.whatsapp.ChannelWaConversationMapper;
 import cn.iocoder.yudao.module.channel.dal.mysql.whatsapp.ChannelWaMessageMapper;
 import cn.iocoder.yudao.module.channel.service.cases.ChannelAiCaseService;
+import cn.iocoder.yudao.module.channel.service.cloud.ChannelCloudFileService;
 import cn.iocoder.yudao.module.channel.service.credit.ChannelAiUsageService;
 import cn.iocoder.yudao.module.channel.service.mail.HtmlText;
 import cn.iocoder.yudao.module.channel.service.research.ChannelResearchService;
@@ -22,8 +25,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.tika.Tika;
 import org.springframework.stereotype.Service;
 
+import java.io.ByteArrayInputStream;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 
@@ -77,8 +82,30 @@ public class ChannelAiAssistService {
     ) {
     }
 
+    public record TemplateGenReq(
+            String kind,
+            String prompt,
+            String category,
+            String mode,
+            String subject,
+            String content,
+            String targetLang
+    ) {
+    }
+
+    public record CloudSummaryReq(
+            Long fileId,
+            String fileName
+    ) {
+    }
+
+    private static final Set<String> TEXT_DOC_EXTS = Set.of(
+            "pdf", "doc", "docx", "xls", "xlsx", "csv", "ppt", "pptx", "txt", "md", "html", "htm", "rtf");
+
     @Resource
     private ChannelAiService channelAiService;
+    @Resource
+    private ChannelCloudFileService channelCloudFileService;
     @Resource
     private ChannelAiKnowledgeMapper channelAiKnowledgeMapper;
     @Resource
@@ -374,6 +401,138 @@ public class ChannelAiAssistService {
             out.put("reason", e.getMessage());
         }
         return out;
+    }
+
+    /** 6. P2 周边效率套件：快捷回复生成、邮件模板生成、邮件群发开发信撰写/防进垃圾箱改写 */
+    public Map<String, Object> generateTemplate(Long userId, TemplateGenReq req) {
+        ChannelAiConfigDO cfg = requireConfigured();
+        String kind = StrUtil.blankToDefault(req == null ? null : req.kind(), "quick_reply");
+        String lang = StrUtil.blankToDefault(req == null ? null : req.targetLang(),
+                StrUtil.blankToDefault(cfg.getDefaultLanguage(), "English"));
+        String prompt = StrUtil.trimToEmpty(req == null ? null : req.prompt());
+        String curSubj = StrUtil.trimToEmpty(req == null ? null : req.subject());
+        String curBody = StrUtil.trimToEmpty(req == null ? null : req.content());
+        String mode = StrUtil.blankToDefault(req == null ? null : req.mode(), "generate");
+
+        StringBuilder sys = new StringBuilder();
+        String usr;
+
+        if ("quick_reply".equalsIgnoreCase(kind)) {
+            if (StrUtil.isBlank(prompt)) {
+                throw exception(AI_LLM_FAIL, "请先输入快捷回复的用途或标题关键词");
+            }
+            sys.append("你是资深外贸 B2B 业务专家。根据业务员提供的场景描述，生成一条可在 WhatsApp / 社媒聊天中一键插入的高频「快捷回复」。\n")
+                    .append("要求：\n")
+                    .append("1. title 用简体中文写简短清晰的快捷回复标题（不超过 18 字）。\n")
+                    .append("2. content 用地道自然的 ").append(lang).append(" 撰写，开头自然使用 {name} 作为客户称呼占位符，控制在 2~4 句，适合手机阅读。\n")
+                    .append("3. 严禁编造企业资料中没有的具体价格和认证；严格只输出 JSON：{\"title\":\"...\",\"content\":\"...\"}。\n");
+            appendTenantKnowledge(sys, cfg, userId, prompt);
+            usr = "场景 / 标题提示：" + prompt;
+        } else if ("mail_template".equalsIgnoreCase(kind)) {
+            if (StrUtil.isBlank(prompt)) {
+                throw exception(AI_LLM_FAIL, "请先输入邮件模板的场景或名称");
+            }
+            sys.append("你是资深外贸 B2B 邮件营销顾问。根据提供的场景，生成一份专业得体的外贸邮件模板。\n")
+                    .append("要求：\n")
+                    .append("1. name 用简体中文写简短模板名称（不超过 20 字）。\n")
+                    .append("2. subject 用地道 ").append(lang).append(" 撰写高打开率的邮件标题（可按需带 {company} 变量，避免全大写或垃圾邮件敏感词）。\n")
+                    .append("3. html 用干净简洁的 HTML 段落（仅用 <p>、<ul>、<li>、<strong> 标签，不写 <html>/<body> 外壳），正文使用 ").append(lang)
+                    .append("，自然融入 {name}（客户称呼）与 {company}（客户公司）占位变量。\n")
+                    .append("4. 严禁编造未提供的具体价格；严格只输出 JSON：{\"name\":\"...\",\"subject\":\"...\",\"html\":\"...\"}。\n");
+            appendTenantKnowledge(sys, cfg, userId, prompt);
+            usr = "分类：" + StrUtil.nullToEmpty(req.category()) + "\n场景要求：" + prompt;
+        } else {
+            // mail_batch：开发信生成 或 防垃圾箱降重优化
+            boolean antispam = "antispam".equalsIgnoreCase(mode) && StrUtil.isNotBlank(curBody);
+            if (!antispam && StrUtil.isAllBlank(prompt, curSubj, curBody)) {
+                throw exception(AI_LLM_FAIL, "请输入开发信主题/正文草稿，或填写一句群发场景说明");
+            }
+            if (antispam) {
+                sys.append("你是外贸海外邮件投递与防垃圾箱（Anti-Spam）专家。请对用户当前的群发邮件标题与正文进行「防进垃圾箱同义改写优化」。\n")
+                        .append("要求：\n")
+                        .append("1. 剔除容易触发 Gmail/Outlook 垃圾邮件过滤的高危营销词（如 FREE, 100% Guarantee, Act Now, Lowest Price, $$$, Click Here、连续感叹号或全大写词）。\n")
+                        .append("2. 改为自然一对一商务沟通口吻，完整保留原有的 {name}、{company} 等变量占位符与核心业务事实。\n")
+                        .append("3. 保持原语种（默认 ").append(lang).append("），严格只输出 JSON：{\"subject\":\"...\",\"content\":\"...\"}。\n");
+                usr = "原主题：" + curSubj + "\n\n原正文：\n" + StrUtil.maxLength(curBody, 3000)
+                        + (StrUtil.isNotBlank(prompt) ? "\n\n补充要求：" + prompt : "");
+            } else {
+                sys.append("你是资深外贸 B2B 开发信专家。请根据场景要求撰写一封高打开率、低垃圾箱率的海外客户群发开发信（纯文本格式）。\n")
+                        .append("要求：\n")
+                        .append("1. 使用地道 ").append(lang).append("，自然带入 {name}（客户称呼）和 {company}（客户公司）变量。\n")
+                        .append("2. 篇幅精炼（120 词以内），痛点切入 + 我方核心优势 + 轻量低门槛行动号召（如索取样品/目录），避免生硬推销词和感叹号堆砌。\n")
+                        .append("3. 严格只输出 JSON：{\"subject\":\"...\",\"content\":\"...\"}。\n");
+                appendTenantKnowledge(sys, cfg, userId, prompt + " " + curSubj + " " + curBody);
+                usr = "开发信场景要求：" + StrUtil.blankToDefault(prompt, curSubj)
+                        + (StrUtil.isNotBlank(curBody) ? "\n参考草稿：\n" + StrUtil.maxLength(curBody, 2000) : "");
+            }
+        }
+
+        try {
+            LlmClient.Result r = LlmClient.chat(cfg.getLlmBaseUrl(), cfg.getLlmApiKey(), cfg.getLlmModel(),
+                    List.of(LlmClient.Message.system(sys.toString()), LlmClient.Message.user(usr)), 0.4);
+            channelAiUsageService.consume("mail", 0L, userId, r.promptTokens() + r.completionTokens(), "AI模板与群发生成");
+            JsonNode j = parseJsonObject(r.content());
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("title", jText(j, "title"));
+            out.put("name", jText(j, "name"));
+            out.put("subject", jText(j, "subject"));
+            out.put("content", jText(j, "content"));
+            out.put("html", jText(j, "html"));
+            return out;
+        } catch (LlmClient.LlmException e) {
+            throw exception(AI_LLM_FAIL, e.getMessage());
+        }
+    }
+
+    /** 7. P2 企业/个人云盘资料适用摘要生成：自动提取文档前段内容或结合文件名生成「内容摘要 + 发送时机」 */
+    public Map<String, Object> summarizeCloudFile(Long userId, CloudSummaryReq req) {
+        ChannelAiConfigDO cfg = requireConfigured();
+        String fileName = req == null ? "" : StrUtil.trimToEmpty(req.fileName());
+        String snippet = "";
+        if (req != null && req.fileId() != null) {
+            ChannelCloudFileDO f = channelCloudFileService.get(userId, req.fileId());
+            if (StrUtil.isBlank(fileName)) {
+                fileName = StrUtil.nullToEmpty(f.getName());
+            }
+            String ext = StrUtil.blankToDefault(FileUtil.extName(fileName), "").toLowerCase(Locale.ROOT);
+            if (!Boolean.TRUE.equals(f.getFolder()) && TEXT_DOC_EXTS.contains(ext)) {
+                try {
+                    byte[] bytes = channelCloudFileService.content(f);
+                    if (bytes != null && bytes.length > 0 && bytes.length <= 15 * 1024 * 1024) {
+                        Tika tika = new Tika();
+                        tika.setMaxStringLength(3000);
+                        snippet = StrUtil.maxLength(
+                                StrUtil.nullToEmpty(tika.parseToString(new ByteArrayInputStream(bytes))).replaceAll("\\s+", " ").trim(),
+                                1800);
+                    }
+                } catch (Exception e) {
+                    log.debug("[summarizeCloudFile][提取文件({})正文预览跳过，按文件名推断] {}", f.getId(), e.getMessage());
+                }
+            }
+        }
+        if (StrUtil.isBlank(fileName)) {
+            throw exception(AI_LLM_FAIL, "缺少文件名称");
+        }
+
+        StringBuilder sys = new StringBuilder();
+        sys.append("你是外贸企业资料管理员。请根据云盘文件的文件名和提取到的正文片段，用简体中文写一句「资料内容与适用发送场景」描述（40~110 字以内）。\n")
+                .append("这段描述将直接用于指导 AI 数字员工和业务员判断：**客户问什么问题时应该把这个文件发给客户**。\n")
+                .append("示例：2026 高速吹风机英文产品目录与规格参数表，客户询问产品款式、目录画册或型号参数对比时发送。\n")
+                .append("直接输出这一句纯文本描述，不要加引号、序号或任何多余解释。\n");
+        appendTenantKnowledge(sys, cfg, userId, fileName + " " + snippet);
+
+        String usr = "文件名：" + fileName + (StrUtil.isNotBlank(snippet) ? "\n\n文件正文前段摘录：\n" + snippet : "");
+        try {
+            LlmClient.Result r = LlmClient.chat(cfg.getLlmBaseUrl(), cfg.getLlmApiKey(), cfg.getLlmModel(),
+                    List.of(LlmClient.Message.system(sys.toString()), LlmClient.Message.user(usr)), 0.25);
+            channelAiUsageService.consume("knowledge", 0L, userId, r.promptTokens() + r.completionTokens(), "AI云盘资料摘要");
+            String desc = StrUtil.maxLength(r.content().replaceAll("[\\r\\n\"“”]+", " ").trim(), 240);
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("description", desc);
+            return out;
+        } catch (LlmClient.LlmException e) {
+            throw exception(AI_LLM_FAIL, e.getMessage());
+        }
     }
 
     // ==================== 内部辅助 ====================

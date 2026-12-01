@@ -14,6 +14,7 @@ import { useUserStore } from '@vben/stores';
 
 import { Button, Empty, Input, message, Modal, Pagination, Popconfirm, Radio, RadioGroup, Select, Switch, Table, Tag } from 'ant-design-vue';
 
+import { assistGenerateTemplate } from '#/api/channel/ai';
 import {
   deleteMailTemplate,
   getMailTemplates,
@@ -23,9 +24,15 @@ import {
   setMailTemplateEnabled,
 } from '#/api/channel/mail-template';
 import { translateTexts } from '#/api/channel/translate';
+import {
+  refreshTenantAiHealth,
+  useTenantAiStatus,
+} from '#/components/apple/AiHealthBanner.vue';
 import { Tinymce } from '#/components/tinymce';
 
 import { useEscapeToClose } from '#/utils/modal-escape';
+
+const { aiHealth } = useTenantAiStatus();
 
 const category = ref('');
 const keyword = ref('');
@@ -70,11 +77,42 @@ const canEdit = (t: MailTemplateApi.Template) =>
   !t.id || t.ownerUserId === userStore.userInfo?.id || hasAccessByCodes(['channel:mail-template:manage']);
 const empty = (): MailTemplateApi.Template => ({ name: '', category: 'promo', visibility: 'all', subject: '', html: '', enabled: true, defaulted: false });
 const form = ref<MailTemplateApi.Template>(empty());
+const aiTplPrompt = ref('');
+const aiTplGenerating = ref(false);
 
 function edit(t?: MailTemplateApi.Template) {
   form.value = t ? JSON.parse(JSON.stringify(t)) : empty();
+  aiTplPrompt.value = '';
   view.value = 'edit';
   open.value = true;
+}
+
+async function generateMailTemplateByAi() {
+  const hint = aiTplPrompt.value.trim() || form.value.name.trim() || form.value.subject.trim();
+  if (!hint) {
+    message.warning('请先输入一句模板场景或填写模板名称');
+    return;
+  }
+  aiTplGenerating.value = true;
+  try {
+    const res = await assistGenerateTemplate({
+      kind: 'mail_template',
+      category: form.value.category,
+      prompt: hint,
+    });
+    if (res.name && !form.value.name.trim()) form.value.name = res.name;
+    if (res.subject) form.value.subject = res.subject;
+    if (res.html) {
+      form.value.html = res.html;
+      view.value = 'edit';
+    }
+    message.success('✦ AI 已生成邮件模板（自动带入 {name} 与 {company} 变量）');
+  } catch (e) {
+    refreshTenantAiHealth(true);
+    throw e;
+  } finally {
+    aiTplGenerating.value = false;
+  }
 }
 
 async function translateSubject() {
@@ -175,6 +213,25 @@ onMounted(load);
     </div>
 
     <Modal v-model:open="open" :mask-closable="true" :title="form.id ? '编辑模板' : '创建模板'" :width="920" :footer="null" :body-style="{ paddingTop: '8px' }" centered>
+      <div
+        v-if="aiHealth.configured"
+        class="mb-3 flex items-center gap-2 rounded-xl bg-[#FAF8FF] p-2.5"
+      >
+        <Input
+          v-model:value="aiTplPrompt"
+          allow-clear
+          class="flex-1"
+          placeholder="一句话让租户 AI 生成外贸模板，如：展会后首轮跟进发产品目录 / 寄样签收后推进试单"
+          @press-enter="generateMailTemplateByAi"
+        />
+        <Button
+          class="!border-[#8B5CF6]/30 !bg-white !text-[#7C3AED]"
+          :loading="aiTplGenerating"
+          @click="generateMailTemplateByAi"
+        >
+          <IconifyIcon icon="lucide:sparkles" class="mr-1 inline size-3.5" />AI 生成模板
+        </Button>
+      </div>
       <div class="grid grid-cols-1 gap-3 md:grid-cols-3">
         <div class="md:col-span-2">
           <div class="et__label">模板名称</div>
