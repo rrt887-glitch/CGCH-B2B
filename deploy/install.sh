@@ -14,6 +14,12 @@ set -euo pipefail
 main() {
 
 DIR=/opt/cgch
+# CGCH_INSTALLER_SELF: 把安装脚本本身保存到 /opt/cgch/install.sh，
+# 自动部署（cgch-auto-deploy）在没有 GitHub 访问权限时用它，不再从网络下载。
+if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
+  mkdir -p "$DIR" 2>/dev/null || true
+  cp -f "${BASH_SOURCE[0]}" "$DIR/install.sh" 2>/dev/null || true
+fi
 REGISTRY=ghcr.io/rrt887-glitch
 VERSION="${CGCH_VERSION:-latest}"
 
@@ -324,7 +330,21 @@ fi
 say "获取最新数据库升级脚本"
 MIG_DIR=$DIR/migrations
 SRC_REPO=${CGCH_SOURCE_REPO:-rrt887-glitch/CGCH-B2B}
-if curl -fsSL --max-time 60 "https://codeload.github.com/$SRC_REPO/tar.gz/refs/heads/main" -o /tmp/cgch-src.tgz 2>/dev/null; then
+# 私有仓库需要令牌：把只读 token 放到 /opt/cgch/.github-token（只存服务器本地，不进仓库）
+GH_TOKEN=""
+for tf in "$DIR/.github-token" "/opt/cgch/.github-token"; do
+  if [ -s "$tf" ]; then GH_TOKEN=$(tr -d '[:space:]' < "$tf"); break; fi
+done
+fetch_src() {
+  if [ -n "$GH_TOKEN" ]; then
+    curl -fsSL --max-time 90 -H "Authorization: Bearer $GH_TOKEN" \
+      -H "Accept: application/vnd.github+json" \
+      "https://api.github.com/repos/$SRC_REPO/tarball/main" -o /tmp/cgch-src.tgz
+  else
+    curl -fsSL --max-time 60 "https://codeload.github.com/$SRC_REPO/tar.gz/refs/heads/main" -o /tmp/cgch-src.tgz
+  fi
+}
+if fetch_src 2>/dev/null; then
   rm -rf /tmp/cgch-src "$MIG_DIR.new"
   mkdir -p /tmp/cgch-src "$MIG_DIR.new"
   tar -xzf /tmp/cgch-src.tgz -C /tmp/cgch-src 2>/dev/null || true
@@ -340,7 +360,7 @@ if curl -fsSL --max-time 60 "https://codeload.github.com/$SRC_REPO/tar.gz/refs/h
     say "下载到的脚本为空，继续使用镜像内置脚本"
   fi
 else
-  say "暂时访问不了 GitHub，继续使用镜像内置脚本"
+  say "暂时访问不了 GitHub（私有仓库需在 /opt/cgch/.github-token 放只读令牌），继续使用镜像内置脚本"
 fi
 say "检查数据库升级"
 docker compose exec -T mysql cgch-migrate </dev/null || die "数据库升级失败，请把上面的输出发给技术支持"

@@ -61,8 +61,25 @@ fi
 printf '%s\n' "$AFTER" > "$DIR/autodeploy.pending"
 
 log "检测到新镜像，开始自动部署（域名 $DOMAIN）"
-if curl -fsSL --max-time 60 "https://raw.githubusercontent.com/rrt887-glitch/CGCH-B2B/main/deploy/install.sh" -o /tmp/cgch-install.sh \
-   && DOMAIN="$DOMAIN" bash /tmp/cgch-install.sh >>"$DIR/autodeploy.log" 2>&1; then
+INSTALLER="$DIR/install.sh"
+GH_TOKEN=""
+for tf in "$DIR/.github-token" "/opt/cgch/.github-token"; do
+  if [ -s "$tf" ]; then GH_TOKEN=$(tr -d '[:space:]' < "$tf"); break; fi
+done
+# 有令牌时顺手把安装脚本更新到最新；没有令牌就用本地那份（仓库私有后不能再匿名下载）
+if [ -n "$GH_TOKEN" ]; then
+  if curl -fsSL --max-time 60 -H "Authorization: Bearer $GH_TOKEN" \
+    "https://raw.githubusercontent.com/rrt887-glitch/CGCH-B2B/main/deploy/install.sh" -o "$INSTALLER.new" 2>/dev/null \
+    && [ -s "$INSTALLER.new" ]; then
+    mv -f "$INSTALLER.new" "$INSTALLER"
+  fi
+fi
+if [ ! -s "$INSTALLER" ]; then
+  log "没有本地安装脚本（$INSTALLER），请先执行 deploy/auto-deploy-install.sh 或放一份 install.sh 到该路径"
+  printf '%s\n' "$AFTER" > "$DIR/autodeploy.pending"
+  exit 1
+fi
+if DOMAIN="$DOMAIN" bash "$INSTALLER" >>"$DIR/autodeploy.log" 2>&1; then
   rm -f "$DIR/autodeploy.pending" "$DIR/autodeploy.fail-count"
   log "自动部署成功"
   exit 0

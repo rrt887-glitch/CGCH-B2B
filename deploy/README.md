@@ -80,3 +80,14 @@ bash /opt/cgch/rollback.sh <提交sha>   # 回到指定版本
 rm /opt/cgch/autodeploy.disabled
 systemctl start cgch-autodeploy.service
 ```
+
+## 仓库改为私有后（可选令牌）
+
+仓库私有后，服务器不能再匿名下载脚本和 SQL 升级文件。两种做法：
+
+1. **放一个只读令牌（推荐）**：在 GitHub 生成 fine-grained token（权限只勾 Contents: Read），
+   放到服务器 `/opt/cgch/.github-token`（权限 600）。之后自动部署、SQL 热更新都会自动带上令牌。
+2. **不放令牌**：部署仍可进行（用 `/opt/cgch/install.sh` 本地脚本 + 镜像内置 SQL），
+   但「SQL 热修复不用重建镜像」这个能力会失效。
+
+令牌只保存在服务器本地，不会进仓库。
