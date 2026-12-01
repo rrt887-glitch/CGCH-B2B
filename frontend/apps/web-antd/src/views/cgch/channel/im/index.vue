@@ -5,6 +5,7 @@
  */
 import { fmtDateTime } from '#/utils/datetime';
 import type { ChannelWaApi } from '#/api/channel/whatsapp';
+import { getCustomerPage } from '#/api/crm/customer';
 import type { ChannelAiApi } from '#/api/channel/ai';
 import { loadTranslatePrefs, translateTexts } from '#/api/channel/translate';
 import {
@@ -103,6 +104,7 @@ import {
   templateParamCount,
   transferWaConversation,
   templatePreview,
+  createWaConversation,
 } from '#/api/channel/whatsapp';
 
 import MessageImage from './message-image.vue';
@@ -688,28 +690,128 @@ const groupSending = ref(false);
 const groupForm = reactive({
   accountId: undefined as number | undefined,
   subject: '',
-  participants: '',
-  message: '',
 });
+const groupMembers = ref<{ name?: string; phone: string }[]>([]);
+const memberCountry = ref('+86');
+const memberPhone = ref('');
 /** 只有扫码接入（Evolution）的号码能建群 */
 const evolutionAccounts = computed(() =>
-  waAccounts.value.filter((a) => a.authType === 'evolution'),
+  waAccounts.value.filter((x) => x.authType === 'evolution'),
 );
 /** 改名的标题：群聊改群名，单聊改客户名 */
 const remarkTitle = computed(() =>
   current.value?.group ? '修改群聊名称' : '修改客户名称',
 );
+
+// ===== 成员选择器（从联系人 / 从会话） =====
+const pickerOpen = ref(false);
+const pickerMode = ref<'contacts' | 'conversations'>('contacts');
+const pickerKeyword = ref('');
+const pickerLoading = ref(false);
+const pickerRows = ref<{ name: string; phone: string }[]>([]);
+const pickedPhones = ref<string[]>([]);
+
 function onNewMenu({ key }: { key: number | string }) {
   if (key === 'group') openGroup();
   else openNewChat();
 }
+
 function openGroup() {
   groupForm.accountId = evolutionAccounts.value[0]?.id;
   groupForm.subject = '';
-  groupForm.participants = '';
-  groupForm.message = '';
+  groupMembers.value = [];
+  memberPhone.value = '';
   groupOpen.value = true;
 }
+
+function addMember(code: string, phone: string) {
+  const digits = phoneDigits(code, phone);
+  if (digits.length < 8 || digits.length > 15) {
+    message.warning('请填写正确的电话号码（含国家/地区码）');
+    return;
+  }
+  if (groupMembers.value.some((m) => m.phone === digits)) {
+    message.info('该号码已在成员列表里');
+    return;
+  }
+  if (groupMembers.value.length >= 256) {
+    message.warning('一个群最多 256 位成员');
+    return;
+  }
+  groupMembers.value = [...groupMembers.value, { phone: digits }];
+}
+
+function addManualMember() {
+  if (!memberPhone.value.trim()) {
+    message.warning('请输入电话号码');
+    return;
+  }
+  addMember(memberCountry.value, memberPhone.value);
+  memberPhone.value = '';
+}
+
+function removeMember(phone: string) {
+  groupMembers.value = groupMembers.value.filter((m) => m.phone !== phone);
+}
+
+async function openPicker(mode: 'contacts' | 'conversations') {
+  pickerMode.value = mode;
+  pickerKeyword.value = '';
+  pickedPhones.value = [];
+  pickerRows.value = [];
+  pickerOpen.value = true;
+  await loadPicker();
+}
+
+async function loadPicker() {
+  pickerLoading.value = true;
+  try {
+    if (pickerMode.value === 'contacts') {
+      const res = await getCustomerPage({
+        pageNo: 1,
+        pageSize: 50,
+        keyword: pickerKeyword.value.trim() || undefined,
+      } as any);
+      pickerRows.value = (res.list || [])
+        .map((c) => ({
+          name: c.name || '',
+          phone: String(c.mobile || '').replaceAll(/\D/g, ''),
+        }))
+        .filter((x) => x.phone.length >= 8);
+    } else {
+      const res = await getWaConversationPage({
+        pageNo: 1,
+        pageSize: 100,
+        keyword: pickerKeyword.value.trim() || undefined,
+      });
+      pickerRows.value = (res.list || [])
+        .filter((c) => !c.group)
+        .map((c) => ({
+          name: c.remarkName || c.profileName || '',
+          phone: String(c.waId || '').replaceAll(/\D/g, ''),
+        }))
+        .filter((x) => x.phone.length >= 8);
+    }
+  } finally {
+    pickerLoading.value = false;
+  }
+}
+
+function togglePick(phone: string) {
+  pickedPhones.value = pickedPhones.value.includes(phone)
+    ? pickedPhones.value.filter((x) => x !== phone)
+    : [...pickedPhones.value, phone];
+}
+
+function confirmPick() {
+  for (const phone of pickedPhones.value) {
+    if (!groupMembers.value.some((m) => m.phone === phone)) {
+      groupMembers.value = [...groupMembers.value, { phone }];
+    }
+  }
+  pickerOpen.value = false;
+}
+
 async function sendGroup() {
   if (!groupForm.accountId) {
     message.warning('请选择用于建群的号码');
@@ -719,12 +821,8 @@ async function sendGroup() {
     message.warning('请填写群名称');
     return;
   }
-  const participants = groupForm.participants
-    .split(/[,，;；\s]+/)
-    .map((x) => x.trim())
-    .filter(Boolean);
-  if (participants.length === 0) {
-    message.warning('请至少填写一个成员号码');
+  if (groupMembers.value.length === 0) {
+    message.warning('请至少添加一位成员');
     return;
   }
   groupSending.value = true;
@@ -732,8 +830,7 @@ async function sendGroup() {
     const id = await createWaGroup({
       accountId: groupForm.accountId,
       subject: groupForm.subject.trim(),
-      participants,
-      message: groupForm.message.trim() || undefined,
+      participants: groupMembers.value.map((m) => m.phone),
     });
     groupOpen.value = false;
     await loadConversations(true);
@@ -744,6 +841,8 @@ async function sendGroup() {
     groupSending.value = false;
   }
 }
+
+
 const transferOpen = ref(false);
 const transferTo = ref<number>();
 const users = ref<{ id?: number; nickname: string }[]>([]);
@@ -1114,68 +1213,113 @@ function pickAndSend() {
   input.click();
 }
 
-// ===== 新会话：扫码号码直接输入号码和消息；官方 API 号码只能先发已审核的模板 =====
+// ===== 发起私聊：只选号码，创建/打开会话（不发消息） =====
 const newOpen = ref(false);
 const newSending = ref(false);
-const newForm = ref({
-  accountId: undefined as number | undefined,
-  to: '',
-  text: '',
-});
+const newForm = reactive({ accountId: undefined as number | undefined });
+const newCountry = ref('+86');
+const newPhone = ref('');
+const COUNTRY_CODES = [
+  { value: '+86', label: '+86 中国' },
+  { value: '+852', label: '+852 中国香港' },
+  { value: '+853', label: '+853 中国澳门' },
+  { value: '+886', label: '+886 中国台湾' },
+  { value: '+1', label: '+1 美国/加拿大' },
+  { value: '+44', label: '+44 英国' },
+  { value: '+971', label: '+971 阿联酋' },
+  { value: '+966', label: '+966 沙特' },
+  { value: '+974', label: '+974 卡塔尔' },
+  { value: '+965', label: '+965 科威特' },
+  { value: '+973', label: '+973 巴林' },
+  { value: '+968', label: '+968 阿曼' },
+  { value: '+962', label: '+962 约旦' },
+  { value: '+961', label: '+961 黎巴嫩' },
+  { value: '+972', label: '+972 以色列' },
+  { value: '+90', label: '+90 土耳其' },
+  { value: '+20', label: '+20 埃及' },
+  { value: '+27', label: '+27 南非' },
+  { value: '+234', label: '+234 尼日利亚' },
+  { value: '+254', label: '+254 肯尼亚' },
+  { value: '+256', label: '+256 乌干达' },
+  { value: '+255', label: '+255 坦桑尼亚' },
+  { value: '+233', label: '+233 加纳' },
+  { value: '+212', label: '+212 摩洛哥' },
+  { value: '+213', label: '+213 阿尔及利亚' },
+  { value: '+216', label: '+216 突尼斯' },
+  { value: '+91', label: '+91 印度' },
+  { value: '+92', label: '+92 巴基斯坦' },
+  { value: '+880', label: '+880 孟加拉' },
+  { value: '+94', label: '+94 斯里兰卡' },
+  { value: '+65', label: '+65 新加坡' },
+  { value: '+60', label: '+60 马来西亚' },
+  { value: '+62', label: '+62 印度尼西亚' },
+  { value: '+66', label: '+66 泰国' },
+  { value: '+84', label: '+84 越南' },
+  { value: '+63', label: '+63 菲律宾' },
+  { value: '+95', label: '+95 缅甸' },
+  { value: '+855', label: '+855 柬埔寨' },
+  { value: '+81', label: '+81 日本' },
+  { value: '+82', label: '+82 韩国' },
+  { value: '+61', label: '+61 澳大利亚' },
+  { value: '+64', label: '+64 新西兰' },
+  { value: '+7', label: '+7 俄罗斯' },
+  { value: '+49', label: '+49 德国' },
+  { value: '+33', label: '+33 法国' },
+  { value: '+39', label: '+39 意大利' },
+  { value: '+34', label: '+34 西班牙' },
+  { value: '+31', label: '+31 荷兰' },
+  { value: '+32', label: '+32 比利时' },
+  { value: '+48', label: '+48 波兰' },
+  { value: '+55', label: '+55 巴西' },
+  { value: '+52', label: '+52 墨西哥' },
+  { value: '+54', label: '+54 阿根廷' },
+  { value: '+56', label: '+56 智利' },
+  { value: '+57', label: '+57 哥伦比亚' },
+  { value: '+51', label: '+51 秘鲁' },
+];
 const newAccountOptions = computed(() =>
-  waAccounts.value.map((a) => ({
-    value: a.id,
-    label: `${a.displayPhone || a.name || a.phoneNumberId}${a.authType === 'evolution' ? '（扫码）' : '（官方 API）'}`,
+  waAccounts.value.map((x) => ({
+    value: x.id,
+    label: `${x.displayPhone || x.name || x.phoneNumberId}${x.authType === 'evolution' ? '（扫码）' : ''}`,
   })),
 );
+const filterCountry = (input: string, option: any) =>
+  (option?.label || '').toLowerCase().includes(input.toLowerCase());
+
+/** 区号 + 号码 → 纯数字 */
+function phoneDigits(code: string, phone: string) {
+  return `${code}${phone}`.replaceAll(/\D/g, '');
+}
+
 function openNewChat() {
-  const selected = accounts.value.find((a) => a.id === accountId.value);
-  newForm.value = {
-    accountId:
-      selected && isWa(selected) ? selected.id : waAccounts.value[0]?.id,
-    to: '',
-    text: '',
-  };
-  if (!isScanAccount(newForm.value.accountId)) {
-    openTemplate(true);
-    return;
-  }
+  const selected = accounts.value.find((x) => x.id === accountId.value);
+  newForm.accountId = selected && isWa(selected) ? selected.id : waAccounts.value[0]?.id;
+  newPhone.value = '';
   newOpen.value = true;
 }
-function onNewAccountChange(id: number) {
-  if (!isScanAccount(id)) {
-    newOpen.value = false;
-    const keepTo = newForm.value.to;
-    openTemplate(true, id).then(() => (newTo.value = keepTo));
-  }
-}
-async function sendNewChat() {
-  const f = newForm.value;
-  const to = f.to.replaceAll(/[^\d]/g, '');
+
+async function confirmNewChat() {
+  const to = phoneDigits(newCountry.value, newPhone.value);
   if (to.length < 8 || to.length > 15) {
-    message.warning('请填写正确的号码（含国家码，如 +8613800001111）');
+    message.warning('请填写正确的电话号码（含国家/地区码）');
     return;
   }
-  if (!f.text.trim()) {
-    message.warning('请填写消息内容');
+  if (!newForm.accountId) {
+    message.warning('请选择发送号码');
     return;
   }
   newSending.value = true;
   try {
-    const sent = await sendWaMessage({
-      accountId: f.accountId,
-      to,
-      text: f.text.trim(),
-    });
-    message.success('消息已发送');
+    const id = await createWaConversation(newForm.accountId, to);
     newOpen.value = false;
     await loadConversations(true);
-    const conv = conversations.value.find((c) => c.id === sent.conversationId);
+    const conv = conversations.value.find((x) => x.id === id);
     if (conv) await openConversation(conv);
   } finally {
     newSending.value = false;
   }
 }
+
 
 // ===== 发送模板（窗口外，或主动联系新号码） =====
 const tplOpen = ref(false);
@@ -2852,157 +2996,156 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
       </div>
     </Modal>
 
-    <Modal
-      v-model:open="newOpen"
-      title="发起新会话"
-      ok-text="发送消息"
-      :confirm-loading="newSending"
-      :width="500"
-      wrap-class-name="ap-modal-sheet"
-      @ok="sendNewChat"
-    >
-      <div class="ap-sheet-lead">
-        <span class="ap-sheet-icon">
-          <IconifyIcon icon="lucide:message-square-plus" class="size-5" />
-        </span>
-        <div class="ap-sheet-subtitle">
-          向全球客户主动发送首条 WhatsApp 消息，发出后自动创建并打开会话。
-        </div>
+<Modal
+    v-model:open="newOpen"
+    title="发起新对话"
+    ok-text="确认"
+    :confirm-loading="newSending"
+    :width="560"
+    wrap-class-name="ap-modal-sheet"
+    @ok="confirmNewChat"
+  >
+    <div class="nc-body">
+      <Select
+        v-if="waAccounts.length > 1"
+        v-model:value="newForm.accountId"
+        :options="newAccountOptions"
+        class="mb-3 w-full"
+        placeholder="选择发送号码"
+      />
+      <div class="nc-phone">
+        <Select
+          v-model:value="newCountry"
+          :options="COUNTRY_CODES"
+          :filter-option="filterCountry"
+          show-search
+          class="nc-code"
+        />
+        <Input
+          v-model:value="newPhone"
+          class="nc-input"
+          placeholder="请输入电话号码"
+          allow-clear
+          @press-enter="confirmNewChat"
+        />
       </div>
-      <div class="ap-sheet-body">
-        <div v-if="waAccounts.length > 1" class="ap-sheet-field">
-          <label class="ap-sheet-label">发送账号</label>
-          <Select
-            v-model:value="newForm.accountId"
-            :options="newAccountOptions"
-            placeholder="选择用于发送的 WhatsApp 号码"
-            @change="(v: any) => onNewAccountChange(v)"
-          />
-        </div>
-        <div class="ap-sheet-field">
-          <label class="ap-sheet-label">
-            <span>客户号码</span>
-            <span class="ap-sheet-optional">需包含国际区号</span>
-          </label>
-          <Input
-            v-model:value="newForm.to"
-            allow-clear
-            placeholder="例如 +971501234567 或 +8613800001111"
-          >
-            <template #prefix>
-              <IconifyIcon icon="lucide:phone" class="mr-1 size-4 text-[#8E8E93]" />
-            </template>
-          </Input>
-        </div>
-        <div class="ap-sheet-field">
-          <label class="ap-sheet-label">
-            <span>消息内容</span>
-            <span class="ap-sheet-optional tabular-nums"
-              >{{ newForm.text.length }} / 4096</span
-            >
-          </label>
-          <Textarea
-            v-model:value="newForm.text"
-            :auto-size="{ minRows: 4, maxRows: 9 }"
-            :maxlength="4096"
-            placeholder="输入首条问候或业务消息…"
-          />
-        </div>
-        <div class="ap-sheet-tip">
-          <IconifyIcon
-            icon="lucide:shield-alert"
-            class="mt-0.5 size-4 shrink-0 text-[#FF9500]"
-          />
-          <span>
-            扫码接入的号码可直接发送普通消息；请避免短时间内高频群发陌生号码，以防触发
-            WhatsApp 风控限制。
-          </span>
-        </div>
-      </div>
-    </Modal>
+      <p class="nc-hint">输入号码后可基于号码匹配可能的国家/地区。</p>
+    </div>
+  </Modal>
 
-    <Modal
-      v-model:open="groupOpen"
-      title="新建群聊"
-      ok-text="创建群聊"
-      :confirm-loading="groupSending"
-      :width="520"
-      wrap-class-name="ap-modal-sheet"
-      @ok="sendGroup"
-    >
-      <div class="ap-sheet-lead">
-        <span class="ap-sheet-icon ap-sheet-icon--green">
-          <IconifyIcon icon="lucide:users" class="size-5" />
-        </span>
-        <div class="ap-sheet-subtitle">
-          在你的 WhatsApp 账号上创建专属客户沟通群，并向成员发出入群邀请。
-        </div>
+<Modal
+    v-model:open="groupOpen"
+    title="新建 WhatsApp 群聊"
+    ok-text="创建群聊"
+    :confirm-loading="groupSending"
+    :width="620"
+    wrap-class-name="ap-modal-sheet"
+    @ok="sendGroup"
+  >
+    <div class="gc-body">
+      <div v-if="evolutionAccounts.length > 1" class="gc-field">
+        <div class="gc-label">建群号码</div>
+        <Select
+          v-model:value="groupForm.accountId"
+          :options="
+            evolutionAccounts.map((x) => ({
+              value: x.id,
+              label: x.displayPhone || x.name || '扫码号码',
+            }))
+          "
+          placeholder="选择用于建群的号码"
+        />
       </div>
-      <div class="ap-sheet-body">
-        <div class="ap-sheet-field">
-          <label class="ap-sheet-label">
-            <span>建群号码</span>
-            <span class="ap-sheet-optional">仅支持扫码接入号码</span>
-          </label>
+      <div class="gc-field">
+        <div class="gc-label">群聊名称</div>
+        <Input
+          v-model:value="groupForm.subject"
+          :maxlength="25"
+          allow-clear
+          placeholder="请输入群聊名称"
+        >
+          <template #suffix>
+            <span class="gc-count">{{ groupForm.subject.length }} / 25</span>
+          </template>
+        </Input>
+      </div>
+      <div class="gc-field">
+        <div class="gc-label">初始成员</div>
+        <div class="gc-actions">
+          <button type="button" class="gc-action" @click="openPicker('contacts')">
+            <IconifyIcon icon="lucide:user-plus" class="size-4" />
+            <span>从联系人添加</span>
+          </button>
+          <button type="button" class="gc-action" @click="openPicker('conversations')">
+            <IconifyIcon icon="lucide:message-square-plus" class="size-4" />
+            <span>从会话添加</span>
+          </button>
+        </div>
+        <div class="gc-add">
           <Select
-            v-model:value="groupForm.accountId"
-            :options="
-              evolutionAccounts.map((a) => ({
-                value: a.id,
-                label: a.displayPhone || a.name || '扫码号码',
-              }))
-            "
-            placeholder="选择用于建群的 WhatsApp 号码"
+            v-model:value="memberCountry"
+            :options="COUNTRY_CODES"
+            :filter-option="filterCountry"
+            show-search
+            class="gc-code"
           />
-        </div>
-        <div class="ap-sheet-field">
-          <label class="ap-sheet-label">
-            <span>群聊名称</span>
-            <span class="ap-sheet-optional tabular-nums"
-              >{{ groupForm.subject.length }} / 60</span
-            >
-          </label>
           <Input
-            v-model:value="groupForm.subject"
-            :maxlength="60"
+            v-model:value="memberPhone"
+            class="gc-input"
+            :placeholder="memberCountry + ' 请输入电话号码'"
             allow-clear
-            placeholder="例如：迪拜灯具项目对接群"
+            @press-enter="addManualMember"
           />
+          <button type="button" class="gc-plus" aria-label="添加成员" @click="addManualMember">
+            <IconifyIcon icon="lucide:plus" class="size-4" />
+          </button>
         </div>
-        <div class="ap-sheet-field">
-          <label class="ap-sheet-label">
-            <span>成员号码</span>
-            <span class="ap-sheet-optional">含国际区号，逗号或换行分隔</span>
-          </label>
-          <Textarea
-            v-model:value="groupForm.participants"
-            :auto-size="{ minRows: 2, maxRows: 5 }"
-            placeholder="例如：+971501234567, +971509876543"
-          />
-        </div>
-        <div class="ap-sheet-field">
-          <label class="ap-sheet-label">
-            <span>入群首条消息</span>
-            <span class="ap-sheet-optional">选填</span>
-          </label>
-          <Textarea
-            v-model:value="groupForm.message"
-            :auto-size="{ minRows: 3, maxRows: 6 }"
-            :maxlength="4096"
-            placeholder="建群后自动发送的第一句欢迎语（可留空）"
-          />
-        </div>
-        <div class="ap-sheet-tip">
-          <IconifyIcon
-            icon="lucide:shield-alert"
-            class="mt-0.5 size-4 shrink-0 text-[#FF9500]"
-          />
-          <span>
-            成员会收到 WhatsApp 入群邀请；请勿批量拉未联系过的陌生号码建群，以免账号受限。
+        <div v-if="groupMembers.length > 0" class="gc-chips">
+          <span v-for="m in groupMembers" :key="m.phone" class="gc-chip">
+            <span class="gc-chip-text">{{ m.name || m.phone }}</span>
+            <button type="button" class="gc-chip-x" aria-label="移除成员" @click="removeMember(m.phone)">
+              ×
+            </button>
           </span>
         </div>
+        <p class="gc-hint">已添加 {{ groupMembers.length }} / 256 位成员</p>
       </div>
-    </Modal>
+    </div>
+  </Modal>
+
+  <Modal
+    v-model:open="pickerOpen"
+    :title="pickerMode === 'contacts' ? '从联系人添加' : '从会话添加'"
+    ok-text="添加"
+    :width="520"
+    wrap-class-name="ap-modal-sheet"
+    @ok="confirmPick"
+  >
+    <div class="pk-body">
+      <Input
+        v-model:value="pickerKeyword"
+        placeholder="搜索名称或号码"
+        allow-clear
+        @change="loadPicker"
+      />
+      <div class="pk-list">
+        <button
+          v-for="row in pickerRows"
+          :key="row.phone"
+          type="button"
+          class="pk-row"
+          :class="{ 'pk-row--on': pickedPhones.includes(row.phone) }"
+          @click="togglePick(row.phone)"
+        >
+          <span class="pk-name">{{ row.name || row.phone }}</span>
+          <span class="pk-phone">{{ row.phone }}</span>
+        </button>
+        <p v-if="!pickerLoading && pickerRows.length === 0" class="pk-empty">
+          没有匹配的联系人
+        </p>
+      </div>
+    </div>
+  </Modal>
 
     <Modal
       v-model:open="tplOpen"
@@ -3657,4 +3800,169 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
     transition: none;
   }
 }
+/* ===== 发起新对话 / 新建群聊（新版弹窗） ===== */
+.nc-body {
+  padding: 4px 2px 0;
+}
+.nc-phone {
+  display: flex;
+  gap: 8px;
+}
+.nc-code {
+  width: 136px;
+  flex: none;
+}
+.nc-input {
+  flex: 1;
+}
+.nc-hint {
+  margin-top: 10px;
+  font-size: 13px;
+  color: #8e8e93;
+}
+.gc-body {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 2px 2px 0;
+}
+.gc-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.gc-label {
+  font-size: 15px;
+  font-weight: 600;
+  color: #1c1c1e;
+}
+.gc-count {
+  font-size: 12px;
+  color: #8e8e93;
+}
+.gc-actions {
+  display: flex;
+  gap: 20px;
+}
+.gc-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #1c1c1e;
+  font-size: 14px;
+  cursor: pointer;
+}
+.gc-action:hover {
+  color: #007aff;
+}
+.gc-add {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.gc-code {
+  width: 136px;
+  flex: none;
+}
+.gc-input {
+  flex: 1;
+}
+.gc-plus {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #d2d2d7;
+  border-radius: 10px;
+  background: #fff;
+  color: #1c1c1e;
+  cursor: pointer;
+}
+.gc-plus:hover {
+  border-color: #007aff;
+  color: #007aff;
+}
+.gc-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.gc-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px 4px 10px;
+  border-radius: 999px;
+  background: #f2f2f7;
+  font-size: 13px;
+  color: #1c1c1e;
+}
+.gc-chip-x {
+  border: 0;
+  background: none;
+  color: #8e8e93;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+.gc-chip-x:hover {
+  color: #ff3b30;
+}
+.gc-hint {
+  font-size: 12px;
+  color: #8e8e93;
+}
+.pk-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.pk-list {
+  max-height: 340px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+}
+.pk-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}
+.pk-row:hover {
+  background: #f2f2f7;
+}
+.pk-row--on {
+  background: #e8f1ff;
+}
+.pk-name {
+  font-size: 14px;
+  color: #1c1c1e;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pk-phone {
+  flex: none;
+  font-size: 12px;
+  color: #8e8e93;
+}
+.pk-empty {
+  padding: 24px 0;
+  text-align: center;
+  color: #8e8e93;
+  font-size: 13px;
+}
+
 </style>

@@ -120,6 +120,15 @@ function startEditRule(r?: RoutingApi.Rule) {
   editCountries.value = splitCsv(copy.countries);
 }
 
+/** 接单业务员必填：没选就置灰保存按钮，而不是点了才提示（ROUTING-01） */
+const canSaveRule = computed(() => {
+  const r = editingRule.value;
+  if (!r) return false;
+  if (!r.assigneeIds?.length) return false;
+  if (editHasCountry.value && !editCountries.value.length) return false;
+  return true;
+});
+
 async function handleSaveRule() {
   if (!editingRule.value) return;
   if (!editingRule.value.assigneeIds?.length) {
@@ -421,7 +430,12 @@ onMounted(() => {
           <button
             type="button"
             class="set-add-btn"
-            :disabled="routingSaving"
+            :disabled="routingSaving || !canSaveRule"
+            :title="
+              !canSaveRule
+                ? '请先选择接单业务员（以及国家条件）再保存'
+                : undefined
+            "
             @click="handleSaveRule"
           >
             保存分流规则
@@ -764,6 +778,11 @@ onMounted(() => {
 
 .set-add-btn:hover:not(:disabled) {
   background: #0077ed;
+}
+
+.set-add-btn:disabled {
+  cursor: not-allowed;
+  background: #c7c7cc;
 }
 
 .set-sug-chip {

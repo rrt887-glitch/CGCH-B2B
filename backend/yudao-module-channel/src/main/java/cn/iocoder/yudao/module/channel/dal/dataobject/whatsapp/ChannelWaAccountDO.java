@@ -43,6 +43,8 @@ public class ChannelWaAccountDO extends TenantBaseDO {
     public static final String AUTH_EVOLUTION = "evolution";
     /** 扫码接入（Unipile 托管，WhatsApp 关联设备）：phoneNumberId 存 Unipile 的 account_id */
     public static final String AUTH_UNIPILE = "unipile";
+    /** SocialAPI（官方 Meta 托管连接器）接入 */
+    public static final String AUTH_SOCIALAPI = "socialapi";
     /** 扫码接入的连接状态：已连接、连接中、已断开（手机上退出了关联设备，需要重新扫码） */
     public static final String CONN_OPEN = "open";
     public static final String CONN_CONNECTING = "connecting";
@@ -144,6 +146,10 @@ public class ChannelWaAccountDO extends TenantBaseDO {
     /** 是否 Unipile 托管接入（WhatsApp 关联设备） */
     public boolean isUnipile() {
         return AUTH_UNIPILE.equals(authType);
+    }
+
+    public boolean isSocialApi() {
+        return AUTH_SOCIALAPI.equals(authType);
     }
 
     public boolean isWeb() {

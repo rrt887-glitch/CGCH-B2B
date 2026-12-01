@@ -38,10 +38,9 @@ import {
   updateMailAccount,
 } from '#/api/channel/mail';
 import { getOAuthAuthorizeUrl, getOAuthProviders } from '#/api/channel/oauth';
-import type { ChannelUnipileApi } from '#/api/channel/unipile';
 import type { SocialPlatform } from '#/api/channel/social';
 import { getSocialPlatforms, pollSocial } from '#/api/channel/social';
-import { recoverUnipile } from '#/api/channel/unipile';
+import { connectSocialApi } from '#/api/channel/socialapi';
 import {
   getWaAccountList,
   setWaAssignees,
@@ -53,10 +52,7 @@ import { getSimpleUserList } from '#/api/system/user';
 
 import LeadRules from './lead-rules.vue';
 import WaAccounts from './wa-accounts.vue';
-import SocialConnectModal from './social-connect-modal.vue';
 import EvoConnectModal from './evo-connect-modal.vue';
-import FacebookLoginModal from './facebook-login-modal.vue';
-import UnipileConnectModal from './unipile-connect-modal.vue';
 import { CHANNEL_ICONS } from '#/assets/channel-icons';
 
 defineOptions({ name: 'CgchConfigChannels' });
@@ -145,8 +141,8 @@ type Kind =
   | 'mail'
   | 'meta'
   | 'social'
+  | 'socialapi'
   | 'soon'
-  | 'unipile'
   | 'wa';
 interface Channel {
   key: string;
@@ -170,22 +166,8 @@ const CHANNELS: Channel[] = [
     color: '#25d366',
     kind: 'wa',
   },
-  {
-    key: 'instagram',
-    name: 'Instagram（官方）',
-    abbr: 'IG',
-    color: '#d62976',
-    kind: 'meta',
-    platform: 'instagram',
-  },
-  {
-    key: 'instagram-unipile',
-    name: 'Instagram（第三方）',
-    abbr: 'IG',
-    color: '#d62976',
-    kind: 'unipile',
-    provider: 'instagram',
-  },
+
+
   {
     key: '163',
     name: '网易邮箱',
@@ -219,38 +201,17 @@ const CHANNELS: Channel[] = [
     kind: 'social',
     platform: 'youtube',
   },
+
+
+
   {
-    key: 'linkedin',
-    name: 'LinkedIn',
-    abbr: 'in',
-    color: '#0a66c2',
-    kind: 'unipile',
-    provider: 'linkedin',
-  },
-  {
-    key: 'telegram',
-    name: 'Telegram',
-    abbr: 'TG',
-    color: '#229ed9',
-    kind: 'unipile',
-    provider: 'telegram',
-  },
-  {
-    key: 'messenger',
-    name: 'Facebook（官方）',
+    key: 'facebook-page',
+    name: 'Facebook（Page）',
     abbr: 'f',
     color: '#1877f2',
-    kind: 'meta',
-    platform: 'messenger',
+    kind: 'socialapi',
   },
-  {
-    key: 'facebook-unipile',
-    name: 'Facebook（第三方）',
-    abbr: 'f',
-    color: '#1877f2',
-    kind: 'unipile',
-    provider: 'facebook',
-  },
+
   {
     key: '126',
     name: '126 邮箱',
@@ -337,10 +298,7 @@ const evoOpen = ref(false);
 /** 重新扫码的账号 */
 const evoAccountId = ref<number>();
 const socialPlatform = ref<SocialPlatform>('youtube');
-/** Unipile 托管接入：LinkedIn / Facebook / Instagram / Telegram */
-const unipileOpen = ref(false);
-const facebookOpen = ref(false);
-const unipileProvider = ref<ChannelUnipileApi.Provider>('linkedin');
+/** 第三方托管接入（已下线） */
 const socialEnabled = ref<SocialPlatform[]>([]);
 const mailboxes = computed(() => mailAccounts.value.map((a) => a.email));
 
@@ -421,17 +379,15 @@ function accountsOf(c: Channel): AccountRow[] {
         .filter((a) => (a.provider || 'custom') === c.provider)
         .map(mailRow);
     case 'meta':
-      // 官方接入（Meta OAuth）；第三方（Unipile）的 Facebook 也落在 messenger 平台，这里要排除掉
+      // 官方 Meta 接入（前端入口已隐藏，保留查询逻辑便于以后恢复）
       return waAccounts.value
-        .filter((a) => a.platform === c.platform && a.authType !== 'unipile')
+        .filter((a) => a.platform === c.platform && a.authType === 'oauth')
         .map(waRow);
-    case 'unipile': {
-      // provider 与平台名的对应（Facebook 在我们的库里叫 messenger）
-      const platform = c.provider === 'facebook' ? 'messenger' : c.provider;
+    case 'socialapi':
+      // SocialAPI：官方 Meta 托管连接器，Facebook Page 落在 messenger 平台
       return waAccounts.value
-        .filter((a) => a.platform === platform && a.authType === 'unipile')
+        .filter((a) => a.platform === 'messenger' && a.authType === 'socialapi')
         .map(waRow);
-    }
     case 'wa':
       return waAccounts.value
         .filter((a) => wa(a) && a.authType === 'evolution')
@@ -457,7 +413,7 @@ function accountsOf(c: Channel): AccountRow[] {
 }
 
 // ===== 连接新账号 =====
-function connect(c: Channel) {
+async function connect(c: Channel) {
   switch (c.kind) {
     case 'mail':
       if (c.oauth && oauthProviders.value.includes(c.oauth))
@@ -478,14 +434,13 @@ function connect(c: Channel) {
       socialPlatform.value = c.platform as SocialPlatform;
       socialOpen.value = true;
       break;
-    case 'unipile':
-      if (c.provider === 'facebook') {
-        facebookOpen.value = true;
-      } else {
-        unipileProvider.value = c.provider as ChannelUnipileApi.Provider;
-        unipileOpen.value = true;
-      }
+    case 'socialapi': {
+      // 官方 Meta 托管连接器：跳 Facebook 授权页（零安装）
+      const r = await connectSocialApi();
+      window.open(r.authUrl, '_blank', 'noopener');
+      message.info('已打开 Facebook 授权页，授权完成后回到本页刷新');
       break;
+    }
   }
 }
 
@@ -782,18 +737,6 @@ async function saveTransferAccount() {
     transferSaving.value = false;
   }
 }
-/** 找回 Unipile 上已存在、但后台没记录的账号（绑定提示 Account already exists 时用） */
-async function recoverBound() {
-  const n = await recoverUnipile().catch(() => 0);
-  if (n > 0) {
-    message.success(`已找回 ${n} 个已绑定的账号`);
-    await loadMail();
-    await waRef.value?.load();
-  } else {
-    message.info('没有需要找回的账号：要么已经绑定，要么 Unipile 侧也不存在');
-  }
-}
-
 async function toggle(r: AccountRow) {
   if (r.mail) {
     await updateMailAccount({
@@ -837,7 +780,7 @@ const KIND_LABEL: Record<Kind, string> = {
   meta: '社媒私信',
   mail: '邮箱',
   social: '视频评论',
-  unipile: '第三方登录',
+  socialapi: 'Facebook · 官方',
   lead: '询盘平台',
   soon: '',
 };
@@ -963,7 +906,7 @@ function menuOf(r: InboxRow) {
     items.push({ key: 'guide', label: '回调配置' });
   if (
     r.mail ||
-    (r.wa && r.wa.authType !== 'oauth' && r.wa.authType !== 'evolution')
+    (r.wa && r.wa.authType !== 'oauth' && r.wa.authType !== 'evolution' && r.wa.authType !== 'socialapi')
   )
     items.push({
       key: 'edit',
@@ -983,7 +926,7 @@ const addOpen = ref(false);
 const ADD_GROUPS: { keys: string[]; title: string }[] = [
   {
     title: '即时消息',
-    keys: ['whatsapp', 'messenger', 'facebook-unipile', 'instagram', 'instagram-unipile', 'linkedin', 'telegram'],
+    keys: ['whatsapp', 'facebook-page'],
   },
   {
     title: '邮箱',
@@ -1006,11 +949,11 @@ const ADD_GROUPS: { keys: string[]; title: string }[] = [
 const CHANNEL_DESC: Record<string, string> = {
   whatsapp: '手机扫码或输入配对码，几分钟就能用，可同步历史聊天',
   messenger: '授权 Facebook 主页，接收主页私信',
-  'facebook-unipile': '用 Facebook 账号登录（第三方托管），接收 Messenger 私信',
+
   linkedin: '扫码登录 LinkedIn（第三方托管），接收私信',
   telegram: '扫码登录 Telegram（第三方托管），接收私信',
   instagram: '授权专业账号，接收 Instagram 私信',
-  'instagram-unipile': '用 Instagram 账号登录（第三方托管），接收私信',
+
   youtube: '授权频道，视频评论进会话统一回复',
   tiktok: '授权账号，视频评论进会话统一回复',
   alibaba: '通过留资邮箱把询盘转进系统',
@@ -1047,7 +990,6 @@ onBeforeUnmount(() => window.removeEventListener('message', onOAuthMessage));
           AI，在「会话」里统一处理。
         </p>
       </div>
-      <Button @click="recoverBound">找回已绑定账号</Button>
       <Button @click="leadOpen = true">设置留资邮箱</Button>
       <Button type="primary" @click="addOpen = true"
         ><IconifyIcon
@@ -1143,9 +1085,14 @@ onBeforeUnmount(() => window.removeEventListener('message', onOAuthMessage));
             </span>
             <span class="channel-assignees text-[13px] text-[#424245]">
               <small>接待成员</small
-              ><a v-if="r.wa" @click="openAssign(r.wa)">{{
-                assignText(r.wa)
-              }}</a>
+              ><button
+                v-if="r.wa"
+                type="button"
+                class="ap-crm-link text-[13px]"
+                @click="openAssign(r.wa)"
+              >
+                {{ assignText(r.wa) }}
+              </button>
               <span v-else class="text-[#86868B]">-</span>
             </span>
             <div class="flex items-center justify-end gap-2">
@@ -1252,22 +1199,6 @@ onBeforeUnmount(() => window.removeEventListener('message', onOAuthMessage));
       :account-id="evoAccountId"
       @done="waRef?.load()"
     />
-    <FacebookLoginModal
-      v-model:open="facebookOpen"
-      @done="waRef?.load()"
-    />
-
-    <UnipileConnectModal
-      v-model:open="unipileOpen"
-      v-model:provider="unipileProvider"
-      @done="waRef?.load()"
-    />
-    <SocialConnectModal
-      v-model:open="socialOpen"
-      :platform="socialPlatform"
-      :enabled="socialEnabled.includes(socialPlatform)"
-    />
-
     <Modal
       v-model:open="assignOpen"
       title="接待成员"

@@ -83,6 +83,14 @@ public class ChannelWaMessageController {
         return success(true);
     }
 
+    @PostMapping("/conversation/create")
+    @Operation(summary = "发起私聊：只创建会话，不发送消息，返回会话编号")
+    @PreAuthorize("@ss.hasPermission('channel:wa-message:send')")
+    public CommonResult<Long> createConversation(@RequestParam("accountId") Long accountId,
+            @RequestParam("to") String to) {
+        return success(whatsAppService.createConversation(getLoginUserId(), accountId, to));
+    }
+
     @PostMapping("/conversation/group")
     @Operation(summary = "新建 WhatsApp 群聊（扫码接入的号码），返回会话编号")
     @PreAuthorize("@ss.hasPermission('channel:wa-message:send')")

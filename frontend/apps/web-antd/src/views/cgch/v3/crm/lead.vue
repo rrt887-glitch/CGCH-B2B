@@ -121,8 +121,7 @@ async function transform(r: any) {
             class="min-w-0 truncate font-semibold text-[#1D1D1F] hover:text-[#007AFF]"
             :href="crmDetailPath('clue', record.id)"
             @click="detail(record, $event)"
-            >{{ record.name }}</a
-          >
+            >{{ record.name }}</a>
         </div>
         <template v-else-if="column.key === 'source'">{{ sourceLabel(record.source) }}</template>
         <template v-else-if="column.key === 'channel'">
@@ -153,14 +152,14 @@ async function transform(r: any) {
         </template>
         <template v-else-if="column.key === 'action'">
           <div class="flex items-center gap-3">
-            <a class="ap-crm-link" @click="detail(record)">查看</a>
+            <button type="button" class="ap-crm-link" @click="detail(record)">查看</button>
             <template v-if="!pool">
-              <a class="ap-crm-link" @click="formApi.setData(record).open()">编辑</a>
+              <button type="button" class="ap-crm-link" @click="formApi.setData(record).open()">编辑</button>
               <Popconfirm v-if="!record.transformStatus" title="把这条线索转为客户？" @confirm="transform(record)">
-                <a class="ap-crm-link">转客户</a>
+                <button type="button" class="ap-crm-link">转客户</button>
               </Popconfirm>
               <Popconfirm title="确定删除这条线索吗？" @confirm="remove(record)">
-                <a class="ap-crm-link ap-crm-link--danger">删除</a>
+                <button type="button" class="ap-crm-link ap-crm-link--danger">删除</button>
               </Popconfirm>
             </template>
           </div>

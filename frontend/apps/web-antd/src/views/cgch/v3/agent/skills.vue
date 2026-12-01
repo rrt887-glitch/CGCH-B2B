@@ -257,6 +257,7 @@ onMounted(async () => {
             </div>
             <Switch
               :checked="skills.sendFiles"
+              aria-label="AI 自动发送云盘资料"
               @change="(v: any) => patch({ sendFiles: !!v })"
             />
           </div>
@@ -276,6 +277,7 @@ onMounted(async () => {
             </div>
             <Switch
               :checked="skills.followUp"
+              aria-label="未回复买家多轮跟进"
               @change="(v: any) => patch({ followUp: !!v })"
             />
           </div>
@@ -322,6 +324,7 @@ onMounted(async () => {
             </div>
             <Switch
               :checked="skills.quote"
+              aria-label="预估区间报价与 MOQ 解答"
               @change="(v: any) => patch({ quote: !!v })"
             />
           </div>
@@ -377,6 +380,7 @@ onMounted(async () => {
             </div>
             <Switch
               :checked="askOn"
+              aria-label="顺势追问买家采购背景"
               @change="(v: any) => toggleAsk(!!v)"
             />
           </div>
@@ -424,6 +428,7 @@ onMounted(async () => {
             </div>
             <Switch
               :checked="skills.autoResearch"
+              aria-label="新线索进线后自动执行深度背调"
               @change="(v: any) => patch({ autoResearch: !!v })"
             />
           </div>
@@ -450,6 +455,7 @@ onMounted(async () => {
             </div>
             <Switch
               :checked="!!cfg.leadAutoCreate"
+              aria-label="全渠道新询盘自动建档入库"
               @change="(v: any) => setLead({ leadAutoCreate: !!v })"
             />
           </div>
@@ -479,6 +485,7 @@ onMounted(async () => {
             </div>
             <Switch
               :checked="skills.autoGrade"
+              aria-label="AI 智能客户评级"
               @change="(v: any) => patch({ autoGrade: !!v })"
             />
           </div>

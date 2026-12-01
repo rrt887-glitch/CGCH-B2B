@@ -24,14 +24,22 @@ import {
   Textarea,
 } from 'ant-design-vue';
 
+import { ApSkeleton } from '#/components/apple';
+
 import { clone, useAgentSettings } from './use-settings';
 
-const WorkTime = defineAsyncComponent(
-  () => import('#/views/cgch/config/work-time/index.vue'),
-);
-const Blacklist = defineAsyncComponent(
-  () => import('#/views/cgch/config/send-policy/index.vue'),
-);
+// 这两个子页是懒加载的：第一次切换 tab 要拉分包，没有 loadingComponent 时会空白约 1 秒，
+// 既没骨架也没转圈，用户容易以为页面坏了（UX-01）
+const WorkTime = defineAsyncComponent({
+  loader: () => import('#/views/cgch/config/work-time/index.vue'),
+  loadingComponent: ApSkeleton,
+  delay: 120,
+});
+const Blacklist = defineAsyncComponent({
+  loader: () => import('#/views/cgch/config/send-policy/index.vue'),
+  loadingComponent: ApSkeleton,
+  delay: 120,
+});
 
 const { settings, load, save } = useAgentSettings();
 const tab = ref<'blacklist' | 'condition' | 'intent' | 'takeover' | 'worktime'>(
@@ -250,6 +258,7 @@ onMounted(() => load().catch(() => {}));
           </div>
         </div>
         <Switch
+          aria-label="AI 识别买家意图自动转人工"
           :checked="h.intentEnabled"
           @change="
             (v: any) => {
@@ -311,6 +320,7 @@ onMounted(() => load().catch(() => {}));
             </Popconfirm>
             <Switch
               size="small"
+              :aria-label="`启用规则：${c.text}`"
               :checked="c.enabled"
               @change="
                 (v: any) => {
@@ -333,6 +343,7 @@ onMounted(() => load().catch(() => {}));
             </span>
             <Switch
               size="small"
+              :aria-label="`命中意图转人工：${p.text}`"
               :checked="presetOn(p.key)"
               :disabled="!h.intentEnabled"
               @change="(v: any) => setPreset(p.key, !!v)"
@@ -388,6 +399,7 @@ onMounted(() => load().catch(() => {}));
             <a class="ap-crm-link ap-crm-link--danger">删除</a>
           </Popconfirm>
           <Switch
+            :aria-label="`启用条件：${c.name}`"
             :checked="c.enabled"
             @change="
               (v: any) => {

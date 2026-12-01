@@ -271,3 +271,12 @@
     gap: 8px;
   }
 }
+
+
+/* 移动端：抽屉宽度不超出视口，避免标题 / 阶段条 / 字段标签被裁到屏幕外（MOB-01）。
+   antd Drawer 会把 width 写成行内样式，这里用 max-width 把它压回视口内。 */
+@media (width <= 640px) {
+  .ant-drawer .ant-drawer-content-wrapper {
+    max-width: calc(100vw - 12px) !important;
+  }
+}

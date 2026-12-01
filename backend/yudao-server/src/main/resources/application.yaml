@@ -402,6 +402,13 @@ cgch:
       base-url: ${CGCH_EVOLUTION_BASE_URL:}
       api-key: ${CGCH_EVOLUTION_API_KEY:}
       webhook-base: ${CGCH_EVOLUTION_WEBHOOK_BASE:} # Evolution 回调系统的地址（容器网络内），为空时用 PUBLIC_BASE_URL
+  socialapi: # SocialAPI.ai：官方 Meta 托管连接器（Facebook Page 私信，零安装）
+    enabled: ${CGCH_SOCIALAPI_ENABLED:false}
+    api-key: ${CGCH_SOCIALAPI_API_KEY:}
+    webhook-secret: ${CGCH_SOCIALAPI_WEBHOOK_SECRET:}
+    base-url: ${CGCH_SOCIALAPI_BASE_URL:https://api.social-api.ai}
+    callback-path: ${CGCH_SOCIALAPI_CALLBACK_PATH:/admin-api/channel/socialapi/callback}
+    public-base: ${CGCH_SOCIALAPI_PUBLIC_BASE:${PUBLIC_BASE_URL:}}
     youtube: # YouTube 评论（Google Cloud 项目启用 YouTube Data API v3 的 OAuth 客户端）
       client-id: ${CGCH_YOUTUBE_CLIENT_ID:}
       client-secret: ${CGCH_YOUTUBE_CLIENT_SECRET:}

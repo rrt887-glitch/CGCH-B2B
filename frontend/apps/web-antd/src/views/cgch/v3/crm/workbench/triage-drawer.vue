@@ -18,6 +18,7 @@ import {
   Empty,
   Input,
   message,
+  Modal,
   Popconfirm,
   Popover,
   Select,
@@ -220,6 +221,20 @@ async function promoteSingleClue(
   return customerId;
 }
 
+/**
+ * 立项是「创建正式客户 + 出池」的不可逆操作，误点代价高：
+ * 浮窗里选人后也用 Modal 二次确认，和「全部立项」保持一致（TRIAGE-01）。
+ */
+function confirmPromote(item: any, userId?: number, nickname?: string) {
+  Modal.confirm({
+    title: nickname ? `立项并派给「${nickname}」？` : '立项进「新询盘」？',
+    content: '会创建正式客户并把它移出待甄别池。',
+    okText: '立项',
+    cancelText: '取消',
+    onOk: () => handlePromote(item, userId),
+  });
+}
+
 async function handlePromote(clue: any, explicitOwnerId?: number) {
   actingId.value = clue.id;
   assignPopId.value = null;
@@ -385,7 +400,7 @@ defineExpose({ reload: loadTriage });
         >
           <div class="flex items-center gap-2">
             <span class="text-[11.5px] text-[#86868B]">
-              共 {{ filteredList.length }} 条待确认来信
+              共筛选出 {{ filteredList.length }} 条待确认来信
             </span>
             <button
               type="button"
@@ -428,8 +443,19 @@ defineExpose({ reload: loadTriage });
       <!-- 列表主体 -->
       <Spin :spinning="loading" wrapper-class-name="td-spin">
         <div v-if="!loading && filteredList.length === 0" class="td-empty">
-          <Empty :image="Empty.PRESENTED_IMAGE_SIMPLE" description="太棒了，当前没有待甄别来信">
-            <p class="m-0 text-[12px] text-[#86868B]">
+          <!-- 搜索 / 筛选没结果 ≠ 池子空了，不能都说「太棒了」误导用户 -->
+          <Empty
+            :image="Empty.PRESENTED_IMAGE_SIMPLE"
+            :description="
+              keyword.trim()
+                ? `没有找到与“${keyword.trim()}”匹配的待甄别来信`
+                : '太棒了，当前没有待甄别来信'
+            "
+          >
+            <p v-if="keyword.trim()" class="m-0 text-[12px] text-[#86868B]">
+              换个发件人、邮箱或内容关键词试试，也可以清空搜索看全部
+            </p>
+            <p v-else class="m-0 text-[12px] text-[#86868B]">
               来自邮件、WhatsApp 与社媒的明确采购询盘会自动进入「① 新询盘」管道
             </p>
           </Empty>
@@ -631,7 +657,7 @@ defineExpose({ reload: loadTriage });
                             :key="u.id"
                             type="button"
                             class="flex cursor-pointer items-center justify-between rounded-lg border-none bg-transparent px-2.5 py-1.5 text-left text-[12.5px] text-[#1D1D1F] hover:bg-[#E8F2FF] hover:text-[#0071E3]"
-                            @click="handlePromote(item, u.id)"
+                            @click="confirmPromote(item, u.id, u.nickname)"
                           >
                             <span>{{ u.nickname }}</span>
                             <IconifyIcon icon="lucide:send" class="size-3 opacity-60" />
@@ -649,21 +675,32 @@ defineExpose({ reload: loadTriage });
                     </button>
                   </Popover>
 
-                  <button
-                    type="button"
-                    class="td-btn td-btn--primary"
-                    :disabled="actingId === item.id"
-                    @click="handlePromote(item)"
+                  <Popconfirm
+                    :title="
+                      defaultAssigneeId
+                        ? `立项并派给「${users.find((u) => u.id === defaultAssigneeId)?.nickname || ''}」？`
+                        : '立项进「新询盘」？'
+                    "
+                    description="会创建正式客户并把它移出待甄别池。"
+                    ok-text="立项"
+                    cancel-text="取消"
+                    @confirm="handlePromote(item)"
                   >
-                    <IconifyIcon icon="lucide:arrow-up-right" class="size-3.5" />
-                    <span>
-                      {{
-                        defaultAssigneeId
-                          ? `立项派给 ${users.find((u) => u.id === defaultAssigneeId)?.nickname}`
-                          : '立项进「新询盘」'
-                      }}
-                    </span>
-                  </button>
+                    <button
+                      type="button"
+                      class="td-btn td-btn--primary"
+                      :disabled="actingId === item.id"
+                    >
+                      <IconifyIcon icon="lucide:arrow-up-right" class="size-3.5" />
+                      <span>
+                        {{
+                          defaultAssigneeId
+                            ? `立项派给 ${users.find((u) => u.id === defaultAssigneeId)?.nickname}`
+                            : '立项进「新询盘」'
+                        }}
+                      </span>
+                    </button>
+                  </Popconfirm>
                 </div>
               </div>
             </div>

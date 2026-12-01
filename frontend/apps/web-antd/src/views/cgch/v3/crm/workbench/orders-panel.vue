@@ -7,6 +7,7 @@
 import { computed, onMounted, reactive, ref } from 'vue';
 
 import { IconifyIcon } from '@vben/icons';
+import { downloadFileFromBlobPart } from '@vben/utils';
 
 import { Empty, Input, message, Popconfirm, Spin, Table } from 'ant-design-vue';
 import dayjs from 'dayjs';
@@ -86,7 +87,14 @@ async function handleDelete(row: any) {
 }
 
 async function handleExport() {
-  await exportContract({ name: keyword.value.trim() || undefined });
+  const data = await exportContract({
+    name: keyword.value.trim() || undefined,
+  });
+  // requestClient.download 返回的是 Blob，不落盘等于什么都没发生
+  downloadFileFromBlobPart({
+    fileName: `成交订单-${dayjs().format('YYYYMMDD')}.xls`,
+    source: data,
+  });
 }
 
 onMounted(() => {

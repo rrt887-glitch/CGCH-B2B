@@ -76,6 +76,9 @@ public class ChannelWhatsAppService {
     @Resource
     private CrmCustomerMapper customerMapper;
     @Resource
+    @org.springframework.context.annotation.Lazy
+    private cn.iocoder.yudao.module.channel.service.socialapi.ChannelSocialApiService socialApiService;
+    @Resource
     private CrmClueMapper crmClueMapper;
     @Resource
     private ChannelFileHelper fileHelper;
@@ -92,25 +95,6 @@ public class ChannelWhatsAppService {
     @org.springframework.context.annotation.Lazy
     private cn.iocoder.yudao.module.channel.service.evolution.ChannelEvolutionService evolutionService;
 
-    @Resource
-    @org.springframework.context.annotation.Lazy
-    private cn.iocoder.yudao.module.channel.service.unipile.ChannelUnipileService unipileService;
-
-    /** 号码是否扫码接入（接入方式创建后不变，缓存起来供客服窗口判断） */
-    private final java.util.Map<Long, Boolean> evolutionAccounts = new java.util.concurrent.ConcurrentHashMap<>();
-
-    /** 号码是否 Unipile 托管接入（缓存，供窗口判断与平台推断用） */
-    private final java.util.Map<Long, Boolean> unipileAccounts = new java.util.concurrent.ConcurrentHashMap<>();
-
-    private boolean isUnipileAccount(Long accountId) {
-        if (accountId == null) {
-            return false;
-        }
-        return unipileAccounts.computeIfAbsent(accountId, id -> {
-            ChannelWaAccountDO a = TenantUtils.executeIgnore(() -> accountMapper.selectById(id));
-            return a != null && a.isUnipile();
-        });
-    }
 
     /** 会话平台：取号码的平台，没填按 WhatsApp 处理 */
     /**
@@ -133,6 +117,9 @@ public class ChannelWhatsAppService {
     private static String platformOf(ChannelWaAccountDO a) {
         return a == null || a.getPlatform() == null ? ChannelWaAccountDO.PLATFORM_WHATSAPP : a.getPlatform();
     }
+
+    /** 号码是否扫码接入（接入方式创建后不变，缓存起来供客服窗口判断） */
+    private final java.util.Map<Long, Boolean> evolutionAccounts = new java.util.concurrent.ConcurrentHashMap<>();
 
     private boolean isEvolutionAccount(Long accountId) {
         if (accountId == null) {
@@ -225,6 +212,9 @@ public class ChannelWhatsAppService {
         if (del.isEvolution()) {
             evolutionService.remove(del); // 手机上的关联设备一并退出
         }
+          if (del.isSocialApi()) {
+              socialApiService.disconnect(del); // 同时在 SocialAPI 侧断开
+          }
         accountMapper.deleteById(id);
         conversationMapper.delete(new LambdaQueryWrapperX<ChannelWaConversationDO>().eq(ChannelWaConversationDO::getAccountId, id));
         messageMapper.delete(new LambdaQueryWrapperX<ChannelWaMessageDO>().eq(ChannelWaMessageDO::getAccountId, id));
@@ -1037,8 +1027,9 @@ public class ChannelWhatsAppService {
             wamid = a.isWeb() ? "webout_" + cn.hutool.core.util.IdUtil.fastSimpleUUID()
                     : cn.iocoder.yudao.module.channel.service.social.ChannelSocialService.isSocial(a.getPlatform())
                     ? channelSocialService.reply(a, conv, req.getText())
-                    : a.isEvolution() ? evolutionService.sendText(a, conv.getWaId(), req.getText())
-                    : a.isUnipile() ? unipileService.sendText(a, conv.getProviderChatId(), req.getText())
+                    : a.isSocialApi() ? socialApiService.sendText(a, conv, req.getText())
+                : a.isEvolution() ? evolutionService.sendText(a, conv.getWaId(), req.getText())
+
                     : template
                     ? WaGraphClient.sendTemplate(a, conv.getWaId(), req.getTemplateName(),
                             StrUtil.blankToDefault(req.getTemplateLanguage(), "en_US"), req.getTemplateParams())
@@ -1357,6 +1348,22 @@ public class ChannelWhatsAppService {
      * 新建 WhatsApp 群聊：扫码接入的号码在 Evolution 里建群，然后落一条群会话，可选发第一句话。
      * 返回会话编号，前端直接打开它。
      */
+    /** 发起私聊：只创建/复用会话，不发送消息 */
+    public Long createConversation(Long userId, Long accountId, String to) {
+        ChannelWaAccountDO a = validateAccount(userId, accountId);
+        String digits = digits(to);
+        if (digits.length() < 8 || digits.length() > 15) {
+            throw exception(WA_PHONE_INVALID);
+        }
+        ChannelWaConversationDO conv = conversationMapper.selectByAccountIdAndWaId(a.getId(), digits);
+        if (conv == null) {
+            conv = ChannelWaConversationDO.builder().accountId(a.getId()).platform(platformOf(a))
+                    .waId(digits).customerId(findCustomerId(digits)).unreadCount(0).build();
+            conv = insertConversationOrGet(conv);
+        }
+        return conv.getId();
+    }
+
     public Long createGroup(Long userId,
                             cn.iocoder.yudao.module.channel.controller.admin.whatsapp.vo.ChannelWaGroupCreateReqVO req) {
         ChannelWaAccountDO a = validateAccount(userId, req.getAccountId());
@@ -1808,7 +1815,7 @@ public class ChannelWhatsAppService {
 
     private boolean windowOpen(ChannelWaConversationDO c) {
         if (c.isWeb() || cn.iocoder.yudao.module.channel.service.social.ChannelSocialService.isSocial(c.getPlatform())
-                || isEvolutionAccount(c.getAccountId()) || isUnipileAccount(c.getAccountId())) {
+                || isEvolutionAccount(c.getAccountId())) {
             return true; // 官网 IM、视频评论、扫码接入的 WhatsApp 没有客服窗口限制
         }
         return c.getLastInboundTime() != null

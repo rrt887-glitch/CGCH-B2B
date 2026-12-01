@@ -348,3 +348,9 @@ export const transferWaAccount = (id: number, userId: number) =>
 
 export const setWaAssignees = (id: number, userIds: number[]) =>
   requestClient.put<boolean>('/channel/wa-account/assignees', { id, userIds });
+
+/** 发起私聊：只创建会话，不发送消息，返回会话编号 */
+export const createWaConversation = (accountId: number, to: string) =>
+  requestClient.post<number>('/channel/wa/conversation/create', null, {
+    params: { accountId, to },
+  });
