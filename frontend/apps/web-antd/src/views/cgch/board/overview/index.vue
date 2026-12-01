@@ -14,7 +14,6 @@ import { usePreferences } from '@vben/preferences';
 
 import { Col, Row, Select, Spin, Table, Tooltip } from 'ant-design-vue';
 
-import { DRAFT_REASON } from '#/api/channel/ai';
 import { getDashboardOverview } from '#/api/channel/dashboard';
 import { getSimpleUserList } from '#/api/system/user';
 import { countryName } from '#/views/cgch/crm/shared/countries';
@@ -103,20 +102,11 @@ const tiles = computed(() => {
       tint: 'is-purple',
     },
     {
-      label: '新建线索',
-      value: c.cluesCreated.toLocaleString(),
-      sub: `自动建档 ${c.cluesFromMail + c.cluesFromWhatsApp} · 转客 ${c.cluesConverted}`,
-      d: delta('cluesCreated'),
-      tip: '本期新建的 CRM 线索；自动建档来源为邮件或 WhatsApp',
-      icon: 'lucide:user-plus',
-      tint: 'is-blue',
-    },
-    {
-      label: '新建客户',
+      label: '新增客户',
       value: c.customersCreated.toLocaleString(),
-      sub: `线索转化 ${c.cluesConverted}`,
+      sub: `新建线索 ${c.cluesCreated} · 转化 ${c.cluesConverted}`,
       d: delta('customersCreated'),
-      tip: '本期新建的 CRM 客户',
+      tip: '本期新建的正式客户数（含进线自动建档与线索立项）',
       icon: 'lucide:building-2',
       tint: 'is-amber',
     },
@@ -125,20 +115,12 @@ const tiles = computed(() => {
       value: (data.value?.orders ?? 0).toLocaleString(),
       sub: `${fmtMoney(data.value?.orderAmount)}`,
       d: { text: '下单口径', up: true, flat: true },
-      tip: '本期下单的订单数和金额（CRM → 订单管理）',
+      tip: '本期登记的成交订单数和金额',
       icon: 'lucide:receipt',
       tint: 'is-green',
       neutral: true,
     },
   ];
-});
-
-const pendingRows = computed(() => {
-  const m = data.value?.pendingReasons ?? {};
-  const total = Object.values(m).reduce((s, n) => s + n, 0);
-  return Object.entries(m)
-    .sort((a, b) => b[1] - a[1])
-    .map(([r, n]) => ({ reason: DRAFT_REASON[r] ?? r, n, w: total ? (n / total) * 100 : 0 }));
 });
 
 const userColumns = [
@@ -329,8 +311,8 @@ onMounted(async () => {
     </div>
 
     <Spin :spinning="loading">
-      <!-- 6 项核心经营指标 -->
-      <div class="mb-4 grid grid-cols-2 gap-3.5 md:grid-cols-3 xl:grid-cols-6">
+      <!-- 5 项核心经营指标 -->
+      <div class="mb-4 grid grid-cols-2 gap-3.5 md:grid-cols-3 xl:grid-cols-5">
         <div
           v-for="(t, i) in tiles"
           :key="t.label"
@@ -387,48 +369,6 @@ onMounted(async () => {
           </section>
         </Col>
       </Row>
-
-      <!-- AI 草稿处理分布 -->
-      <section class="bo-card mb-4">
-        <div class="bo-card__head">
-          <h3>AI 草稿处理追踪</h3>
-          <span>统计 AI 起草回复后的采纳与流转情况</span>
-        </div>
-        <div v-if="cur" class="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
-          <div class="rounded-2xl bg-[#EEFBF3] p-3.5">
-            <div class="text-xs font-medium text-[#1E8E3E]">已采纳发出</div>
-            <div class="mt-1 text-2xl font-bold text-[#1E8E3E] tabular-nums">{{ cur.aiSent }}</div>
-          </div>
-          <div class="rounded-2xl bg-[#EEF4FF] p-3.5">
-            <div class="text-xs font-medium text-[#007AFF]">待人工确认</div>
-            <div class="mt-1 text-2xl font-bold text-[#007AFF] tabular-nums">{{ cur.aiPending }}</div>
-          </div>
-          <div class="rounded-2xl bg-[#FFF8EB] p-3.5">
-            <div class="text-xs font-medium text-[#B25E00]">已转人工</div>
-            <div class="mt-1 text-2xl font-bold text-[#C93400] tabular-nums">{{ cur.aiHandoff }}</div>
-          </div>
-          <div class="rounded-2xl bg-[#F5F5F7] p-3.5">
-            <div class="text-xs font-medium text-[#6E6E73]">已忽略放弃</div>
-            <div class="mt-1 text-2xl font-bold text-[#424245] tabular-nums">{{ cur.aiDiscarded }}</div>
-          </div>
-        </div>
-
-        <div class="mb-2 text-xs font-semibold text-[#86868B]">待人工确认原因分布</div>
-        <div v-if="pendingRows.length === 0" class="rounded-2xl bg-[#F8F8FB] py-6 text-center text-xs text-[#86868B]">
-          当前没有积压待确认的 AI 草稿
-        </div>
-        <div v-else class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-          <div v-for="r in pendingRows" :key="r.reason" class="rounded-xl bg-[#F8F8FB] px-3.5 py-2.5">
-            <div class="mb-1.5 flex justify-between text-[13px]">
-              <span class="font-medium text-[#3A3A3C]">{{ r.reason }}</span>
-              <span class="font-semibold text-[#1D1D1F] tabular-nums">{{ r.n }}</span>
-            </div>
-            <div class="h-1.5 overflow-hidden rounded-full bg-black/[0.06]">
-              <div class="h-full rounded-full bg-[#007AFF]" :style="{ width: `${r.w}%` }" />
-            </div>
-          </div>
-        </div>
-      </section>
 
       <!-- 渠道来源与国家分布 -->
       <Row :gutter="[14, 14]" class="mb-4">

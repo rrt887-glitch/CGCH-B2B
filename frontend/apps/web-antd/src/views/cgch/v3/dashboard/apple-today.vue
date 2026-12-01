@@ -16,12 +16,13 @@ import { crmAvatarBg, crmInitial } from '#/views/cgch/v3/crm/components/shared';
 
 const props = defineProps<{ data?: ChannelDashboardV3Api.Overview }>();
 const emit = defineEmits<{
-  details: [];
+  'go-report': [];
   open: [item: ChannelDashboardV3Api.SupportItem];
 }>();
 const router = useRouter();
 const accounts = ref<ChannelWaApi.Account[]>();
 const mail = ref<ChannelMailApi.Account[]>();
+const showAllSupport = ref(false);
 
 onMounted(async () => {
   const [imResult, mailResult] = await Promise.allSettled([
@@ -83,21 +84,23 @@ const metrics = computed(() => [
   },
   {
     key: 'clues',
-    label: '新增线索',
+    label: '新增客户线索',
     value: props.data?.business.clues,
-    detail: '自动建档进入 CRM 的采购意向',
+    detail: '进线自动收录与新建的采购意向',
     icon: 'lucide:user-plus',
     tint: 'green',
-    onClick: () => router.push({ path: '/v3/crm', query: { tab: 'lead' } }),
+    onClick: () => router.push('/v3/crm'),
   },
   {
-    key: 'tasks',
-    label: 'AI 完成任务',
-    value: props.data?.ai.tasks,
-    detail: '自动背调、起草与资料提取',
-    icon: 'lucide:check-circle-2',
+    key: 'pending',
+    label: '待人工处理',
+    value:
+      (props.data?.support.im?.length ?? 0) +
+      (props.data?.support.mail?.length ?? 0),
+    detail: '需人工接手议价或审核的草稿',
+    icon: 'lucide:bell-ring',
     tint: 'orange',
-    onClick: () => emit('details'),
+    onClick: () => router.push('/v3/conversation'),
   },
 ]);
 
@@ -105,7 +108,9 @@ const support = computed(() => [
   ...(props.data?.support.im ?? []),
   ...(props.data?.support.mail ?? []),
 ]);
-const visibleSupport = computed(() => support.value.slice(0, 4));
+const visibleSupport = computed(() =>
+  showAllSupport.value ? support.value : support.value.slice(0, 4),
+);
 const reasonMeta: Record<string, { cls: string; text: string }> = {
   handoff: { text: '转人工接待', cls: 'is-amber' },
   forbidden: { text: '草稿待核对', cls: 'is-purple' },
@@ -325,8 +330,8 @@ const channels = computed(() => [
         <span class="ai-foot-chip">
           自动建档录入 <b><ApNumber :value="data?.ai.crmWrites" /></b> 次
         </span>
-        <button type="button" class="ai-foot-link" @click="emit('details')">
-          详细数据 ›
+        <button type="button" class="ai-foot-link" @click="emit('go-report')">
+          经营报表 ›
         </button>
       </footer>
     </section>
@@ -367,8 +372,21 @@ const channels = computed(() => [
             {{ support.length }}
           </span>
         </div>
-        <button type="button" class="text-action" @click="emit('details')">
-          全部待办 ›
+        <button
+          v-if="support.length > 4"
+          type="button"
+          class="text-action"
+          @click="showAllSupport = !showAllSupport"
+        >
+          {{ showAllSupport ? '收起' : `展开全部 (${support.length}) ›` }}
+        </button>
+        <button
+          v-else
+          type="button"
+          class="text-action"
+          @click="router.push('/v3/conversation')"
+        >
+          去会话台 ›
         </button>
       </header>
 

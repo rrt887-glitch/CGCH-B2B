@@ -110,7 +110,7 @@ const tiles = computed<OverviewTile[]>(() => {
       label: '跟进已逾期',
       value: t.overdueFollowUp,
       sub: '超过约定下次联系时间',
-      link: '/v3/crm?tab=agenda',
+      link: '/v3/crm',
       icon: 'lucide:clock',
       tint: 'is-red',
     },
@@ -473,7 +473,7 @@ onMounted(async () => {
                       <div class="flex items-center gap-1.5">
                         <a
                           class="truncate font-semibold text-[#1D1D1F] hover:text-[#007AFF]"
-                          @click="router.push(`/crm/customer/detail/${record.id}`)"
+                          @click="router.push({ path: '/v3/crm', query: { customerId: String(record.id) } })"
                         >
                           {{ record.name }}
                         </a>
