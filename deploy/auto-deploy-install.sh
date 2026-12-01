@@ -10,13 +10,31 @@ set -euo pipefail
 
 [ "$(id -u)" = 0 ] || { echo "请用 root 执行"; exit 1; }
 
+REPO=${CGCH_SOURCE_REPO:-rrt887-glitch/CGCH-B2B}
+DIR=/opt/cgch
+# 私有仓库需要只读令牌：放到 /opt/cgch/.github-token（只存服务器，不进仓库）
+GH_TOKEN=""
+for tf in "$DIR/.github-token" "/opt/cgch/.github-token"; do
+  if [ -s "$tf" ]; then GH_TOKEN=$(tr -d '[:space:]' < "$tf"); break; fi
+done
+gh_get() { # gh_get <仓库内路径> <本地目标>
+  if [ -n "$GH_TOKEN" ]; then
+    curl -fsSL --max-time 90 -H "Authorization: Bearer $GH_TOKEN" \
+      "https://raw.githubusercontent.com/$REPO/main/$1" -o "$2"
+  else
+    curl -fsSL --max-time 60 "https://raw.githubusercontent.com/$REPO/main/$1" -o "$2"
+  fi
+}
+
+
 # 脚本本体
-curl -fsSL https://raw.githubusercontent.com/rrt887-glitch/CGCH-B2B/main/deploy/auto-deploy.sh -o /usr/local/bin/cgch-auto-deploy
+gh_get deploy/auto-deploy.sh /usr/local/bin/cgch-auto-deploy
+gh_get deploy/install.sh "$DIR/install.sh" || true
 chmod +x /usr/local/bin/cgch-auto-deploy
 
 # 回滚脚本放到 /opt/cgch/rollback.sh，随时可用
 mkdir -p /opt/cgch
-curl -fsSL https://raw.githubusercontent.com/rrt887-glitch/CGCH-B2B/main/deploy/rollback.sh -o /opt/cgch/rollback.sh
+gh_get deploy/rollback.sh /opt/cgch/rollback.sh
 chmod +x /opt/cgch/rollback.sh
 
 # 服务：一次执行
