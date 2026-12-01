@@ -38,6 +38,7 @@ import {
   saveAiConfig,
   testAiConfig,
 } from '#/api/channel/ai';
+import { refreshTenantAiHealth } from '#/components/apple/AiHealthBanner.vue';
 import { fmtDateTime } from '#/utils/datetime';
 
 defineOptions({ name: 'CgchAgentProfile' });
@@ -52,16 +53,16 @@ const PERSONALITIES = [
 const LANGUAGES = ['English', 'Español', 'Français', 'Deutsch', 'Português', 'Русский', 'العربية', '日本語', '한국어', '中文'].map(
   (v) => ({ value: v, label: v }),
 );
-/** 常见服务商的接口地址与模型，自动根据当前接口地址反向匹配并回显 */
+/** 常见服务商的接口地址与双档模型（极速轻量主模型 + 可选深度思考模型），自动根据当前接口地址反向匹配并回显 */
 const PROVIDERS = [
-  { label: 'DeepSeek', base: 'https://api.deepseek.com/v1', model: 'deepseek-chat', embed: '' },
-  { label: '通义千问（兼容模式）', base: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus', embed: 'text-embedding-v3' },
-  { label: '硅基流动（SiliconFlow）', base: 'https://api.siliconflow.cn/v1', model: 'deepseek-ai/DeepSeek-V3', embed: 'BAAI/bge-m3' },
-  { label: '豆包 / 火山方舟', base: 'https://ark.cn-beijing.volces.com/api/v3', model: 'doubao-1-5-pro-32k-250115', embed: '' },
-  { label: '智谱 GLM', base: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-flash', embed: 'embedding-3' },
-  { label: 'Kimi（月之暗面）', base: 'https://api.moonshot.cn/v1', model: 'moonshot-v1-8k', embed: '' },
-  { label: 'OpenAI', base: 'https://api.openai.com/v1', model: 'gpt-4o-mini', embed: 'text-embedding-3-small' },
-  { label: 'OpenRouter', base: 'https://openrouter.ai/api/v1', model: 'openai/gpt-4o-mini', embed: '' },
+  { label: 'DeepSeek', base: 'https://api.deepseek.com/v1', model: 'deepseek-chat', deep: 'deepseek-reasoner', embed: '' },
+  { label: '通义千问（兼容模式）', base: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus', deep: 'qwen-max', embed: 'text-embedding-v3' },
+  { label: '硅基流动（SiliconFlow）', base: 'https://api.siliconflow.cn/v1', model: 'deepseek-ai/DeepSeek-V3', deep: 'deepseek-ai/DeepSeek-R1', embed: 'BAAI/bge-m3' },
+  { label: '豆包 / 火山方舟', base: 'https://ark.cn-beijing.volces.com/api/v3', model: 'doubao-1-5-pro-32k-250115', deep: '', embed: '' },
+  { label: '智谱 GLM', base: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-flash', deep: 'glm-4-plus', embed: 'embedding-3' },
+  { label: 'Kimi（月之暗面）', base: 'https://api.moonshot.cn/v1', model: 'moonshot-v1-8k', deep: 'moonshot-v1-32k', embed: '' },
+  { label: 'OpenAI', base: 'https://api.openai.com/v1', model: 'gpt-4o-mini', deep: 'gpt-4o', embed: 'text-embedding-3-small' },
+  { label: 'OpenRouter', base: 'https://openrouter.ai/api/v1', model: 'openai/gpt-4o-mini', deep: 'openai/gpt-4o', embed: '' },
 ];
 const CUSTOM_PROVIDER_LABEL = '自定义 OpenAI 兼容服务';
 const MODES = [
@@ -183,6 +184,7 @@ async function save() {
     await saveAiConfig(payload);
     message.success('已保存');
     await load();
+    refreshTenantAiHealth(true);
   } finally {
     saving.value = false;
   }
@@ -197,6 +199,7 @@ async function test() {
     }
     const answer = await testAiConfig(payload);
     message.success(`连接成功，模型（${form.llmModel || '默认'}）回复：${answer}`);
+    refreshTenantAiHealth(true);
   } finally {
     testing.value = false;
   }
@@ -208,6 +211,7 @@ function useProvider(label: string) {
   if (p) {
     form.llmBaseUrl = p.base;
     form.llmModel = p.model;
+    form.deepModel = p.deep;
     form.embeddingModel = p.embed;
   }
 }
@@ -410,12 +414,24 @@ onMounted(() => {
                   </FormItem>
                 </Col>
               </Row>
-              <FormItem
-                label="向量模型（知识库语义检索，可留空）"
-                extra="填写后，客户换一种说法提问也能找到对应资料。修改后到知识库点「建立语义索引」。"
-              >
-                <Input v-model:value="form.embeddingModel" placeholder="text-embedding-v3" />
-              </FormItem>
+              <Row :gutter="16">
+                <Col :span="12">
+                  <FormItem
+                    label="深度思考模型（可选，同 Key 双档）"
+                    extra="用于官网背调、护价议价与经营诊断；留空默认复用主模型。"
+                  >
+                    <Input v-model:value="form.deepModel" placeholder="如 deepseek-reasoner / qwen-max" />
+                  </FormItem>
+                </Col>
+                <Col :span="12">
+                  <FormItem
+                    label="向量模型（语义检索，可留空）"
+                    extra="填写后支持换说法命中知识库，改后去知识库点「建立语义索引」。"
+                  >
+                    <Input v-model:value="form.embeddingModel" placeholder="text-embedding-v3" />
+                  </FormItem>
+                </Col>
+              </Row>
             </Col>
           </Row>
         </div>

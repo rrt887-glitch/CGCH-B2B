@@ -241,7 +241,8 @@ public class ChannelResearchService {
         }
         // 4. 大模型整理（资料不足时可补充自身掌握的公开知识，单独标注）
         try {
-            LlmClient.Result res = LlmClient.chat(cfg.getLlmBaseUrl(), cfg.getLlmApiKey(), cfg.getLlmModel(), List.of(
+            String model = cn.iocoder.yudao.module.channel.service.ai.ChannelAgentSettings.resolveDeepModel(cfg);
+            LlmClient.Result res = LlmClient.chat(cfg.getLlmBaseUrl(), cfg.getLlmApiKey(), model, List.of(
                     LlmClient.Message.system(systemPrompt()), LlmClient.Message.user(userPrompt(r, pages, history, hits, siteNote))), 0.2);
             JsonNode report = parseReport(res.content());
             channelAiUsageService.consume("research", id, r.getUserId(), res.promptTokens() + res.completionTokens(), "深度背调");

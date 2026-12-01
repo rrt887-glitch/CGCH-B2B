@@ -9,7 +9,10 @@ import cn.iocoder.yudao.module.channel.controller.admin.ai.vo.ChannelAiDraftResp
 import cn.iocoder.yudao.module.channel.dal.dataobject.ai.ChannelAiConfigDO;
 import cn.iocoder.yudao.module.channel.dal.dataobject.ai.ChannelAiForbiddenWordDO;
 import cn.iocoder.yudao.module.channel.dal.dataobject.ai.ChannelAiKnowledgeDO;
+import cn.iocoder.yudao.module.channel.service.ai.ChannelAgentSettings;
 import cn.iocoder.yudao.module.channel.service.ai.ChannelAgentSettingsService;
+import cn.iocoder.yudao.module.channel.service.ai.ChannelAiAssistService;
+import cn.iocoder.yudao.module.channel.service.ai.ChannelAiHealthTracker;
 import cn.iocoder.yudao.module.channel.service.ai.ChannelAiService;
 import cn.iocoder.yudao.module.channel.service.ai.ChannelKnowledgeFileService;
 import cn.iocoder.yudao.module.channel.dal.dataobject.ai.ChannelAiKnowledgeFileDO;
@@ -42,6 +45,8 @@ public class ChannelAiController {
     private ChannelAgentSettingsService agentSettingsService;
     @Resource
     private ChannelKnowledgeFileService knowledgeFileService;
+    @Resource
+    private ChannelAiAssistService aiAssistService;
 
     // ===== 智能体：配技能、转人工、固定开场白、学习真人销售 =====
 
@@ -131,6 +136,7 @@ public class ChannelAiController {
         ChannelAiConfigVO vo = BeanUtils.toBean(c, ChannelAiConfigVO.class);
         vo.setHasApiKey(StrUtil.isNotBlank(c.getLlmApiKey()));
         vo.setLlmApiKeyMasked(maskApiKey(c.getLlmApiKey()));
+        vo.setDeepModel(StrUtil.nullToEmpty(ChannelAgentSettings.skills(c).getDeepModel()));
         vo.setLlmApiKey(null);
         return success(vo);
     }
@@ -160,6 +166,9 @@ public class ChannelAiController {
     @PreAuthorize("@ss.hasPermission('channel:ai:config')")
     public CommonResult<Boolean> saveConfig(@Valid @RequestBody ChannelAiConfigVO req) {
         aiService.saveConfig(BeanUtils.toBean(req, ChannelAiConfigDO.class));
+        if (req.getDeepModel() != null) {
+            aiService.saveDeepModel(req.getDeepModel());
+        }
         return success(true);
     }
 
@@ -319,6 +328,58 @@ public class ChannelAiController {
     public CommonResult<Boolean> close(@RequestParam("id") Long id, @RequestParam("used") Boolean used) {
         aiService.closeDraft(id, Boolean.TRUE.equals(used));
         return success(true);
+    }
+
+    // ===== 2.0 租户自配 AI 健康哨兵与全站业务帮写协同 =====
+
+    @GetMapping("/health")
+    @Operation(summary = "获取租户大模型接入状态与运行期欠费/鉴权异常哨兵（全员可读）")
+    @PreAuthorize("@ss.hasAnyPermissions('channel:wa-message:query', 'channel:mail-message:query', 'crm:customer:query', 'channel:dashboard:query', 'channel:ai:config', 'channel:ai:draft')")
+    public CommonResult<Map<String, Object>> getHealth() {
+        return success(aiAssistService.getHealthStatus());
+    }
+
+    @PostMapping("/health/dismiss")
+    @Operation(summary = "手动解除当前租户大模型预警提示")
+    @PreAuthorize("@ss.hasAnyPermissions('channel:ai:config', 'channel:wa-message:query', 'crm:customer:query')")
+    public CommonResult<Boolean> dismissHealthAlert() {
+        ChannelAiHealthTracker.clearCurrentTenant();
+        return success(true);
+    }
+
+    @PostMapping("/assist/polish")
+    @Operation(summary = "会话/邮件输入框商务改写与外贸场景帮写")
+    @PreAuthorize("@ss.hasAnyPermissions('channel:wa-message:send', 'channel:mail-message:send', 'channel:ai:draft', 'channel:ai:config')")
+    public CommonResult<Map<String, Object>> assistPolish(@RequestBody ChannelAiAssistService.PolishReq req) {
+        return success(aiAssistService.polish(getLoginUserId(), req));
+    }
+
+    @PostMapping("/assist/summarize")
+    @Operation(summary = "会话3行交接总结与客户核心交易备忘提炼")
+    @PreAuthorize("@ss.hasAnyPermissions('channel:wa-message:query', 'channel:mail-message:query', 'crm:customer:query', 'channel:ai:draft', 'channel:ai:config')")
+    public CommonResult<Map<String, Object>> assistSummarize(@RequestBody ChannelAiAssistService.SummarizeReq req) {
+        return success(aiAssistService.summarize(getLoginUserId(), req));
+    }
+
+    @PostMapping("/assist/followup")
+    @Operation(summary = "CRM客户阶段感知追单破冰话术生成")
+    @PreAuthorize("@ss.hasAnyPermissions('crm:customer:query', 'channel:wa-message:send', 'channel:mail-message:send', 'channel:ai:draft', 'channel:ai:config')")
+    public CommonResult<Map<String, Object>> assistFollowup(@RequestBody ChannelAiAssistService.FollowupReq req) {
+        return success(aiAssistService.followupPitch(getLoginUserId(), req));
+    }
+
+    @PostMapping("/assist/learn-faq")
+    @Operation(summary = "改稿即教学：从修改后的定稿自动提炼可复用问答规则并沉淀入库")
+    @PreAuthorize("@ss.hasAnyPermissions('channel:wa-message:send', 'channel:mail-message:send', 'channel:ai:knowledge', 'channel:ai:config')")
+    public CommonResult<Map<String, Object>> assistLearnFaq(@RequestBody ChannelAiAssistService.LearnFaqReq req) {
+        return success(aiAssistService.learnFaqFromEdit(getLoginUserId(), req));
+    }
+
+    @PostMapping("/assist/auto-win-case")
+    @Operation(summary = "签单即沉淀：客户登记成交后自动脱敏生成待审核赢单案例")
+    @PreAuthorize("@ss.hasAnyPermissions('crm:customer:update', 'crm:contract:create', 'channel:ai:case', 'channel:ai:config')")
+    public CommonResult<Map<String, Object>> assistAutoWinCase(@RequestParam("customerId") Long customerId) {
+        return success(aiAssistService.autoWinCase(getLoginUserId(), customerId));
     }
 
 }

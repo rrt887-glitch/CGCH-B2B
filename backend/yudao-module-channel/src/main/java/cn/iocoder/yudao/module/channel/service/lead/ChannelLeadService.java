@@ -501,14 +501,110 @@ public class ChannelLeadService {
         }
     }
 
+    private static final Pattern TRADE_QUOTE_HINT = Pattern.compile(
+            "(?i)\\b(FOB|CIF|CFR|EXW|DDP|DDU)\\b[^\\n;|]{0,45}|(?:US\\$|USD|EUR|€|\\$)\\s?\\d[\\d,.]*(?:\\s*/\\s*(?:pc|pcs|unit|set))?");
+    private static final Pattern SAMPLE_COURIER_HINT = Pattern.compile(
+            "(?i)\\b(DHL|FedEx|UPS|SF|EMS)\\s*[:#]?\\s*[A-Z0-9-]{8,22}\\b");
+    private static final Pattern QTY_HINT = Pattern.compile(
+            "(?i)\\b(?:MOQ\\s*[:=]?\\s*)?(\\d[\\d,]*)\\s*(pcs|pieces|units|sets|cartons|boxes|件|台|套|个)\\b");
+
     private void touchCustomerLastContact(CrmCustomerDO customer, LocalDateTime msgTime, String content) {
         LocalDateTime ts = msgTime != null ? msgTime : LocalDateTime.now();
+        CrmCustomerDO upd = new CrmCustomerDO().setId(customer.getId());
+        boolean changed = false;
         if (customer.getContactLastTime() == null || !ts.isBefore(customer.getContactLastTime())) {
-            crmCustomerMapper.updateById(new CrmCustomerDO()
-                    .setId(customer.getId())
-                    .setContactLastTime(ts)
-                    .setContactLastContent(content));
+            upd.setContactLastTime(ts).setContactLastContent(content);
+            changed = true;
         }
+        String enrichedRemark = enrichRemarkDealBoard(customer.getRemark(), content);
+        if (enrichedRemark != null && !Objects.equals(enrichedRemark, customer.getRemark())) {
+            upd.setRemark(enrichedRemark);
+            changed = true;
+        }
+        if (changed) {
+            crmCustomerMapper.updateById(upd);
+        }
+    }
+
+    /** 2.0 零点击无感回填：当已建档客户在沟通中提及明确数量、FOB/CIF 报价条款或寄样快递单号时，自动补入 [商务黑板] 空槽位 */
+    static String enrichRemarkDealBoard(String rawRemark, String msgText) {
+        if (StrUtil.isBlank(msgText)) {
+            return rawRemark;
+        }
+        ChannelPlatformLeadService.Lead labeled = ChannelPlatformLeadService.parseLabels(msgText, null);
+        String qty = StrUtil.trimToNull(labeled.quantity());
+        if (qty == null) {
+            java.util.regex.Matcher qm = QTY_HINT.matcher(msgText);
+            if (qm.find()) {
+                qty = qm.group().trim();
+            }
+        }
+        String prod = StrUtil.trimToNull(labeled.product());
+        String prodQty = prod != null && qty != null ? prod + " · " + qty : (prod != null ? prod : qty);
+
+        java.util.regex.Matcher tm = TRADE_QUOTE_HINT.matcher(msgText);
+        String quote = tm.find() ? tm.group().replaceAll("\\s+", " ").trim() : null;
+
+        java.util.regex.Matcher sm = SAMPLE_COURIER_HINT.matcher(msgText);
+        String sample = sm.find() ? sm.group().replaceAll("\\s+", " ").trim() : null;
+
+        if (prodQty == null && quote == null && sample == null) {
+            return rawRemark;
+        }
+
+        String existing = StrUtil.nullToEmpty(rawRemark);
+        String[] lines = existing.isEmpty() ? new String[0] : existing.split("\\r?\\n");
+        int boardIdx = -1;
+        Map<String, String> kv = new LinkedHashMap<>();
+        for (int i = 0; i < lines.length; i++) {
+            String t = lines[i].trim();
+            if (t.startsWith("[商务黑板]")) {
+                boardIdx = i;
+                for (String seg : t.substring("[商务黑板]".length()).trim().split("\\|")) {
+                    int colon = seg.indexOf(':');
+                    if (colon > 0) {
+                        kv.put(seg.substring(0, colon).trim(), seg.substring(colon + 1).trim());
+                    }
+                }
+                break;
+            }
+        }
+
+        boolean added = false;
+        if (prodQty != null && StrUtil.isBlank(kv.get("产品")) && !existing.contains("需求：")) {
+            kv.put("产品", cleanBoardVal(prodQty, 60));
+            added = true;
+        }
+        if (quote != null && StrUtil.isBlank(kv.get("报价"))) {
+            kv.put("报价", cleanBoardVal(quote, 60));
+            added = true;
+        }
+        if (sample != null && StrUtil.isBlank(kv.get("样品"))) {
+            kv.put("样品", cleanBoardVal(sample, 50));
+            added = true;
+        }
+        if (!added) {
+            return rawRemark;
+        }
+
+        StringBuilder boardLine = new StringBuilder("[商务黑板] ");
+        List<String> parts = new ArrayList<>();
+        kv.forEach((k, v) -> {
+            if (StrUtil.isNotBlank(v)) {
+                parts.add(k + ":" + v);
+            }
+        });
+        boardLine.append(String.join(" | ", parts));
+
+        if (boardIdx >= 0) {
+            lines[boardIdx] = boardLine.toString();
+            return StrUtil.maxLength(String.join("\n", lines), 1000);
+        }
+        return StrUtil.maxLength(existing.isEmpty() ? boardLine.toString() : boardLine + "\n" + existing, 1000);
+    }
+
+    private static String cleanBoardVal(String s, int maxLen) {
+        return StrUtil.maxLength(s.replace('|', '/').replaceAll("\\r?\\n", " ").trim(), maxLen);
     }
 
     @Resource

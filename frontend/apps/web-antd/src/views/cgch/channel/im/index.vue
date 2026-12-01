@@ -7,14 +7,21 @@ import { fmtDateTime } from '#/utils/datetime';
 import type { ChannelWaApi } from '#/api/channel/whatsapp';
 import { createCustomer, getCustomerPage, updateCustomerStage } from '#/api/crm/customer';
 import { getCluePage, transformClue } from '#/api/crm/clue';
-import type { ChannelAiApi } from '#/api/channel/ai';
+import type { AiPolishScene, ChannelAiApi } from '#/api/channel/ai';
 import { loadTranslatePrefs, translateTexts } from '#/api/channel/translate';
 import {
+  assistLearnFaq,
+  assistPolish,
+  assistSummarize,
   closeDraft,
   DRAFT_REASON,
   draftWhatsApp,
   getPendingDraft,
 } from '#/api/channel/ai';
+import AiHealthBanner, {
+  refreshTenantAiHealth,
+  useTenantAiStatus,
+} from '#/components/apple/AiHealthBanner.vue';
 
 import {
   computed,
@@ -33,6 +40,7 @@ import { useUserStore } from '@vben/stores';
 
 import {
   Button,
+  Checkbox,
   Empty,
   Input,
   InputNumber,
@@ -70,6 +78,7 @@ import {
   countryFlag,
   countryFromPhoneDigits,
   CURRENCIES,
+  detectSuggestedFollowUpDate,
   extractStructuredLeadFromChat,
   formatDealMoney,
   getBuyerLocalClock,
@@ -495,9 +504,32 @@ onMounted(async () => {
     accountsLoading.value = false;
   }
   await loadConversations(); // 没有自己的号码也可能有同事转交过来的会话
-  // 从工作报告等页面跳转过来时，直接打开指定会话：/channel-msg/im?conversationId=123
+  // 从工作报告或 CRM 追单话术跳转过来时，直接打开指定会话并可预填 AI 追单话术
   const cid = props.openId || Number(route.query.conversationId);
-  if (cid) await openConversation(await getWaConversation(cid));
+  if (cid) {
+    await openConversation(await getWaConversation(cid));
+  } else if (route.query.customerId) {
+    const targetCustId = Number(route.query.customerId);
+    const matched =
+      conversations.value.find((x) => x.customerId === targetCustId) ||
+      (
+        await getWaConversationPage({
+          pageNo: 1,
+          pageSize: 1,
+          customerId: targetCustId,
+        }).catch(() => ({ list: [] as ChannelWaApi.Conversation[] }))
+      ).list?.[0];
+    if (matched) await openConversation(matched);
+  }
+  try {
+    const imPrefill = sessionStorage.getItem('cgch_ai_im_prefill');
+    if (imPrefill) {
+      sessionStorage.removeItem('cgch_ai_im_prefill');
+      text.value = imPrefill;
+    }
+  } catch {
+    // ignore
+  }
   stopRealtime = onChannelRealtime(onRealtime, (v) => (live.value = v));
   schedulePoll();
 });
@@ -1019,11 +1051,16 @@ async function sendGroup() {
 }
 
 
+const { aiHealth } = useTenantAiStatus();
+
 const transferOpen = ref(false);
 const transferTo = ref<number>();
+const transferWithAiSummary = ref(true);
+const transferSubmitting = ref(false);
 const users = ref<{ id?: number; nickname: string }[]>([]);
 async function openTransfer() {
   transferTo.value = undefined;
+  transferWithAiSummary.value = Boolean(aiHealth.value.configured && messages.value.length >= 2);
   transferOpen.value = true;
   if (users.value.length === 0) users.value = await getSimpleUserList();
 }
@@ -1032,11 +1069,37 @@ async function doTransfer() {
     message.warning('请选择同事');
     return;
   }
-  await transferWaConversation(current.value.id, transferTo.value);
-  message.success('已转交，对方会在会话列表里看到');
-  transferOpen.value = false;
-  current.value = undefined;
-  await loadConversations(true);
+  transferSubmitting.value = true;
+  try {
+    if (transferWithAiSummary.value && aiHealth.value.configured && messages.value.length >= 2) {
+      try {
+        const sum = await assistSummarize({
+          channel: 'whatsapp',
+          refId: current.value.id,
+          customerId: current.value.customerId,
+        });
+        if (sum?.handoffNote) {
+          await addWaConversationNote(
+            current.value.id,
+            `📋 [AI 交接便利贴]\n${sum.handoffNote}`,
+          );
+        }
+      } catch {
+        // AI 交接卡生成超时或失败时不阻塞正常转交
+      }
+    }
+    await transferWaConversation(current.value.id, transferTo.value);
+    message.success(
+      transferWithAiSummary.value && aiHealth.value.configured
+        ? '已转交并附上 3 行 AI 交接便利贴'
+        : '已转交，对方会在会话列表里看到',
+    );
+    transferOpen.value = false;
+    current.value = undefined;
+    await loadConversations(true);
+  } finally {
+    transferSubmitting.value = false;
+  }
 }
 // ===== 会话状态、优先级（参考 Chatwoot） =====
 async function setStatus(st: ChannelWaApi.ConversationStatus) {
@@ -1141,12 +1204,52 @@ watch(
   },
 );
 
-// ===== AI 起草 =====
+// ===== AI 起草、2.0 商务改写、前情总结、约时间提醒与改稿自学习 =====
+const AI_POLISH_OPTIONS: { desc: string; label: string; scene: AiPolishScene }[] = [
+  { scene: 'polish', label: '🌐 中译地道商务外语', desc: '将草稿改写为自然得体的外贸买手表达' },
+  { scene: 'hold_price', label: '🛡️ 委婉护价给阶梯方案', desc: '守住底价同时给出试单/阶梯优惠折中方案' },
+  { scene: 'chase_sample', label: '📦 寄样后催测款反馈', desc: '询问样品签收与实测感受，推动正式报价' },
+  { scene: 'follow_quote', label: '💬 报价后破冰追单', desc: '不施压确认报价条款与排期切入点' },
+];
 const aiDraft = ref<ChannelAiApi.Draft>();
 const aiLoading = ref(false);
+const aiMenuOpen = ref(false);
 const usedDraftId = ref<number>();
+const originalAiDraftText = ref('');
+const editLearnCandidate = ref<{
+  customerQuestion: string;
+  editedSent: string;
+  originalDraft: string;
+}>();
+const learningFaq = ref(false);
+
+const imSummarizing = ref(false);
+const imSummaryCard = ref('');
+const aiBoardExtracting = ref(false);
+const scheduledMsgIds = reactive<Record<number, boolean>>({});
+const schedulingMsgId = ref<number>();
+
+watch(
+  () => current.value?.id,
+  () => {
+    imSummaryCard.value = '';
+    originalAiDraftText.value = '';
+  },
+);
+
+watch(
+  () => text.value,
+  (v) => {
+    if (v.trim().toLowerCase() === '/ai') {
+      text.value = '';
+      aiMenuOpen.value = true;
+    }
+  },
+);
+
 async function aiCompose() {
   if (!current.value) return;
+  aiMenuOpen.value = false;
   aiLoading.value = true;
   try {
     const d = await draftWhatsApp(current.value.id);
@@ -1157,15 +1260,153 @@ async function aiCompose() {
     }
     text.value = d.content;
     usedDraftId.value = d.id;
+    originalAiDraftText.value = (d.content || '').trim();
     aiDraft.value = undefined;
+  } catch (e) {
+    refreshTenantAiHealth(true);
+    throw e;
   } finally {
     aiLoading.value = false;
   }
 }
+
+async function runImPolish(scene: AiPolishScene) {
+  if (!current.value) return;
+  aiMenuOpen.value = false;
+  aiLoading.value = true;
+  try {
+    const res = await assistPolish({
+      channel: 'whatsapp',
+      conversationId: current.value.id,
+      customerId: current.value.customerId,
+      scene,
+      text: text.value.trim(),
+    });
+    if (res?.content) {
+      text.value = res.content;
+      originalAiDraftText.value = res.content.trim();
+      message.success(res.deep ? '已用深度思考模型生成商务话术' : '已生成地道外贸表达');
+    }
+  } catch (e) {
+    refreshTenantAiHealth(true);
+    throw e;
+  } finally {
+    aiLoading.value = false;
+  }
+}
+
+async function summarizeChatNow() {
+  if (!current.value) return;
+  imSummarizing.value = true;
+  try {
+    const res = await assistSummarize({
+      channel: 'whatsapp',
+      refId: current.value.id,
+      customerId: current.value.customerId,
+    });
+    imSummaryCard.value = res?.handoffNote || '暂无更多要点';
+  } catch (e) {
+    refreshTenantAiHealth(true);
+    throw e;
+  } finally {
+    imSummarizing.value = false;
+  }
+}
+
+async function extractImBoardByAi() {
+  if (!current.value || !customer.value?.id) return;
+  aiBoardExtracting.value = true;
+  try {
+    const res = await assistSummarize({
+      channel: 'whatsapp',
+      refId: current.value.id,
+      customerId: customer.value.id,
+    });
+    const curBoard = parseDealBoard(customer.value.remark);
+    const nextProduct = res.productQty || curBoard.productQty;
+    const nextQuote = res.quoteTerms || curBoard.quoteTerms;
+    const nextSample = res.sampleInfo || curBoard.sampleInfo;
+    if (!nextProduct && !nextQuote && !nextSample) {
+      message.info('当前对话暂未提及明确的产品数量、报价条款或寄样信息');
+      return;
+    }
+    await saveCustomerDealBoard(customer.value as any, {
+      currency: curBoard.currency || 'USD',
+      amount: curBoard.amount,
+      productQty: nextProduct,
+      quoteTerms: nextQuote,
+      sampleInfo: nextSample,
+    });
+    message.success('AI 已从对话提炼并更新交易备忘');
+  } catch (e) {
+    refreshTenantAiHealth(true);
+    throw e;
+  } finally {
+    aiBoardExtracting.value = false;
+  }
+}
+
+function suggestedFollowUpForMsg(m: ChannelWaApi.Message) {
+  if (m.direction !== 1 || !m.textBody || !current.value?.customerId) return undefined;
+  const sug = detectSuggestedFollowUpDate(m.textBody, m.messageTime);
+  if (!sug || sug.timestamp <= Date.now()) return undefined;
+  return sug;
+}
+
+async function quickScheduleFollowUp(
+  m: ChannelWaApi.Message,
+  sug: { dateStr: string; label: string; timestamp: number },
+) {
+  const cid = current.value?.customerId;
+  if (!cid || schedulingMsgId.value) return;
+  schedulingMsgId.value = m.id;
+  try {
+    await requestClient.post('/crm/follow-up-record/create', {
+      bizType: 2,
+      bizId: cid,
+      type: isWa(current.value) ? 5 : 4,
+      content: `买家在会话中约定 ${sug.label} 继续沟通：「${(m.textBody || '').slice(0, 100)}」`,
+      nextTime: sug.timestamp,
+      businessIds: [],
+      contactIds: [],
+      picUrls: [],
+      fileUrls: [],
+    });
+    scheduledMsgIds[m.id] = true;
+    if (customer.value) {
+      customer.value = {
+        ...customer.value,
+        contactNextTime: sug.timestamp,
+      };
+    }
+    message.success(`已设置跟进提醒：${sug.label}`);
+  } finally {
+    schedulingMsgId.value = undefined;
+  }
+}
+
+async function saveEditAsFaq() {
+  const cand = editLearnCandidate.value;
+  if (!cand) return;
+  learningFaq.value = true;
+  try {
+    const saved = await assistLearnFaq({
+      originalDraft: cand.originalDraft,
+      editedSent: cand.editedSent,
+      customerQuestion: cand.customerQuestion,
+    });
+    editLearnCandidate.value = undefined;
+    message.success(`已记住本次修改要点：「${saved.title}」`);
+  } finally {
+    learningFaq.value = false;
+  }
+}
+
 function useDraft() {
   if (!aiDraft.value) return;
   text.value = aiDraft.value.content;
   usedDraftId.value = aiDraft.value.id;
+  originalAiDraftText.value = (aiDraft.value.content || '').trim();
   aiDraft.value = undefined;
 }
 async function sendDraftNow() {
@@ -1262,14 +1503,29 @@ function useTranslation() {
 const sending = ref(false);
 async function sendText() {
   if (!current.value || !text.value.trim()) return;
+  const sentBody = text.value.trim();
+  const baseDraft = originalAiDraftText.value;
   sending.value = true;
   try {
     await sendWaMessage({
       conversationId: current.value.id,
-      text: text.value.trim(),
+      text: sentBody,
     });
     if (usedDraftId.value) await closeDraft(usedDraftId.value, true);
+    if (
+      baseDraft &&
+      sentBody !== baseDraft &&
+      Math.abs(sentBody.length - baseDraft.length) >= 4 &&
+      aiHealth.value.configured
+    ) {
+      editLearnCandidate.value = {
+        originalDraft: baseDraft,
+        editedSent: sentBody,
+        customerQuestion: customerSample.value,
+      };
+    }
     usedDraftId.value = undefined;
+    originalAiDraftText.value = '';
     text.value = '';
     inputTranslation.value = '';
     await refreshCurrent();
@@ -2143,6 +2399,17 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
               >
 
               <button
+                v-if="aiHealth.configured && messages.length >= 4"
+                type="button"
+                class="im-pill-action im-pill-action--soft"
+                :disabled="imSummarizing"
+                title="AI 提炼 3 行前情与卡点摘要"
+                @click="summarizeChatNow"
+              >
+                {{ imSummarizing ? '提炼中…' : '✦ 总结前情' }}
+              </button>
+
+              <button
                 v-if="!readOnly"
                 type="button"
                 class="im-pill-action im-pill-action--soft"
@@ -2215,6 +2482,28 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
             ref="chatBox"
             class="im-messages flex-1 overflow-auto bg-[#F5F5F8] px-6 py-5"
           >
+            <AiHealthBanner />
+            <div
+              v-if="imSummaryCard"
+              class="mb-4 rounded-2xl border border-solid border-[#8B5CF6]/25 bg-white p-3.5 text-[13px] shadow-sm"
+            >
+              <div class="mb-1.5 flex items-center justify-between text-xs font-semibold text-[#7C3AED]">
+                <span class="inline-flex items-center gap-1">
+                  <IconifyIcon icon="lucide:sparkles" class="size-3.5" />
+                  AI 前情与交接要点
+                </span>
+                <button
+                  type="button"
+                  class="cursor-pointer border-0 bg-transparent text-xs font-normal text-[#86868B] hover:text-[#1D1D1F]"
+                  @click="imSummaryCard = ''"
+                >
+                  收起
+                </button>
+              </div>
+              <div class="whitespace-pre-wrap leading-relaxed text-[#1D1D1F]">
+                {{ imSummaryCard }}
+              </div>
+            </div>
             <Spin :spinning="chatLoading">
               <template v-for="it in timeline" :key="it.key">
                 <div
@@ -2404,6 +2693,32 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                       </span>
                     </Tooltip>
                   </div>
+                  <!-- 2.0 零点击时间识别器：买家提及未来跟进时间时一键设提醒 -->
+                  <div
+                    v-if="suggestedFollowUpForMsg(it.m)"
+                    class="mt-1.5 flex items-center"
+                  >
+                    <span
+                      v-if="scheduledMsgIds[it.m.id]"
+                      class="inline-flex items-center gap-1 rounded-full bg-[#EAF9EE] px-2.5 py-0.5 text-[11.5px] font-medium text-[#15803D]"
+                    >
+                      <IconifyIcon icon="lucide:check" class="size-3" />
+                      已预约 {{ suggestedFollowUpForMsg(it.m)!.label }} 跟进
+                    </span>
+                    <button
+                      v-else
+                      type="button"
+                      class="inline-flex cursor-pointer items-center gap-1 rounded-full border border-solid border-[#007AFF]/25 bg-white px-2.5 py-0.5 text-[11.5px] text-[#0071E3] shadow-sm transition hover:bg-[#E8F2FF]"
+                      :disabled="schedulingMsgId === it.m.id"
+                      @click="quickScheduleFollowUp(it.m, suggestedFollowUpForMsg(it.m)!)"
+                    >
+                      <IconifyIcon icon="lucide:calendar-clock" class="size-3" />
+                      <span>
+                        识别到买家约 {{ suggestedFollowUpForMsg(it.m)!.label }} 沟通 ·
+                        <b>{{ schedulingMsgId === it.m.id ? '设置中…' : '一键设跟进提醒' }}</b>
+                      </span>
+                    </button>
+                  </div>
                 </div>
               </template>
             </Spin>
@@ -2460,6 +2775,33 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                   不用
                 </button>
               </div>
+            </div>
+          </div>
+
+          <!-- 2.0 改稿即教学：人工修订 AI 草稿发出后轻提示沉淀进问答库 -->
+          <div
+            v-if="editLearnCandidate"
+            class="mx-4 mb-1.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-solid border-[#8B5CF6]/25 bg-[#FAF8FF] px-3 py-1.5 text-[12px] text-[#5B21B6]"
+          >
+            <span class="min-w-0 truncate">
+              💡 要让 AI 记住刚才修改的话术口径并加入问答库吗？
+            </span>
+            <div class="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                class="cursor-pointer rounded-full border-0 bg-[#7C3AED] px-2.5 py-0.5 text-[11.5px] font-medium text-white hover:bg-[#6D28D9]"
+                :disabled="learningFaq"
+                @click="saveEditAsFaq"
+              >
+                {{ learningFaq ? '提炼中…' : '一键记住' }}
+              </button>
+              <button
+                type="button"
+                class="cursor-pointer border-0 bg-transparent p-0 text-[11.5px] text-[#86868B] hover:text-[#1D1D1F]"
+                @click="editLearnCandidate = undefined"
+              >
+                忽略
+              </button>
             </div>
           </div>
 
@@ -2637,17 +2979,49 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                       <IconifyIcon icon="lucide:file-text" class="size-4" />
                     </button>
                   </Tooltip>
-                  <Tooltip title="AI 起草">
-                    <button
-                      type="button"
-                      class="im-tool-btn im-tool-btn--ai"
-                      :disabled="aiLoading"
-                      aria-label="AI 起草"
-                      @click="aiCompose"
-                    >
-                      <IconifyIcon icon="lucide:sparkles" class="size-4" />
-                    </button>
-                  </Tooltip>
+                  <Popover
+                    v-model:open="aiMenuOpen"
+                    trigger="click"
+                    placement="topLeft"
+                  >
+                    <template #content>
+                      <div class="flex w-64 flex-col gap-0.5 p-0.5">
+                        <div class="px-2 py-1 text-[11px] font-semibold text-[#86868B]">
+                          ✦ 租户自配 AI 商务助手（可敲 /ai 唤起）
+                        </div>
+                        <button
+                          type="button"
+                          class="flex cursor-pointer flex-col rounded-lg border-0 bg-transparent px-2.5 py-1.5 text-left transition hover:bg-[#F5F3FF]"
+                          :disabled="aiLoading"
+                          @click="aiCompose"
+                        >
+                          <span class="text-[12.5px] font-semibold text-[#7C3AED]">✦ 根据上下文自动起草回复</span>
+                          <span class="text-[11px] text-[#86868B]">结合企业知识库与本厂成交案例起草</span>
+                        </button>
+                        <button
+                          v-for="opt in AI_POLISH_OPTIONS"
+                          :key="opt.scene"
+                          type="button"
+                          class="flex cursor-pointer flex-col rounded-lg border-0 bg-transparent px-2.5 py-1.5 text-left transition hover:bg-[#F5F5F7]"
+                          :disabled="aiLoading"
+                          @click="runImPolish(opt.scene)"
+                        >
+                          <span class="text-[12.5px] font-medium text-[#1D1D1F]">{{ opt.label }}</span>
+                          <span class="text-[11px] text-[#86868B]">{{ opt.desc }}</span>
+                        </button>
+                      </div>
+                    </template>
+                    <Tooltip title="AI 起草 / 商务改写（支持敲 /ai）">
+                      <button
+                        type="button"
+                        class="im-tool-btn im-tool-btn--ai"
+                        :disabled="aiLoading"
+                        aria-label="AI 帮写"
+                      >
+                        <IconifyIcon icon="lucide:sparkles" class="size-4" :class="{ 'animate-pulse': aiLoading }" />
+                      </button>
+                    </Tooltip>
+                  </Popover>
                   <Tooltip title="写内部备注（客户看不到）">
                     <button
                       type="button"
@@ -2971,8 +3345,19 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                     </div>
                   </div>
                 </template>
-                <a class="text-[11.5px] text-[#0071E3]">编辑</a>
-              </Popover>
+                  <div class="flex items-center gap-2">
+                    <button
+                      v-if="aiHealth.configured && messages.length >= 2"
+                      type="button"
+                      class="cursor-pointer border-0 bg-transparent p-0 text-[11.5px] font-medium text-[#7C3AED] hover:underline"
+                      :disabled="aiBoardExtracting"
+                      @click="extractImBoardByAi"
+                    >
+                      {{ aiBoardExtracting ? '提炼中…' : '✦ AI 提炼' }}
+                    </button>
+                    <a class="text-[11.5px] text-[#0071E3]">编辑</a>
+                  </div>
+                </Popover>
             </div>
             <div
               v-if="
@@ -3212,6 +3597,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
       ok-text="确认转交"
       :width="460"
       wrap-class-name="ap-modal-sheet"
+      :confirm-loading="transferSubmitting"
       @ok="doTransfer"
     >
       <div class="ap-sheet-lead">
@@ -3233,6 +3619,17 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
             placeholder="搜索并选择同事姓名"
             :options="users.map((u) => ({ value: u.id, label: u.nickname }))"
           />
+        </div>
+        <div
+          v-if="aiHealth.configured && messages.length >= 2"
+          class="rounded-xl bg-[#FAF8FF] px-3 py-2.5 text-[12.5px]"
+        >
+          <Checkbox v-model:checked="transferWithAiSummary">
+            <span class="font-medium text-[#5B21B6]">✦ 自动附带 3 行 AI 交接便利贴</span>
+          </Checkbox>
+          <div class="mt-0.5 pl-6 text-[11.5px] text-[#86868B]">
+            自动在内部备注生成买家背景、意向产品/报价与当前卡点，接手同事 5 秒看懂。
+          </div>
         </div>
       </div>
     </Modal>

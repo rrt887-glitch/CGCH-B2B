@@ -5,11 +5,17 @@
  */
 import { fmtDateTime } from '#/utils/datetime';
 import type { ChannelMailApi } from '#/api/channel/mail';
-import type { ChannelAiApi } from '#/api/channel/ai';
+import type { AiPolishScene, ChannelAiApi } from '#/api/channel/ai';
 import type { MailTemplateApi } from '#/api/channel/mail-template';
 import { getMailTemplates } from '#/api/channel/mail-template';
+import AiHealthBanner, {
+  refreshTenantAiHealth,
+  useTenantAiStatus,
+} from '#/components/apple/AiHealthBanner.vue';
 import { Tinymce } from '#/components/tinymce';
 import {
+  assistLearnFaq,
+  assistPolish,
   closeDraft,
   draftMail,
   DRAFT_REASON,
@@ -33,6 +39,7 @@ import {
   Modal,
   Pagination,
   Popconfirm,
+  Popover,
   Select,
   Spin,
   Tag,
@@ -230,12 +237,31 @@ function removeFile(target: ChannelMailApi.Attachment[], id: number) {
   if (i !== -1) target.splice(i, 1);
 }
 
-// ===== AI 起草 =====
+// ===== AI 起草、商务帮写与改稿自学习 =====
+const { aiHealth } = useTenantAiStatus();
+const MAIL_POLISH_OPTIONS: { desc: string; label: string; scene: AiPolishScene }[] = [
+  { scene: 'polish', label: '🌐 中译地道商务邮件', desc: '将草稿润色为地道专业的海外买手商务邮件' },
+  { scene: 'hold_price', label: '🛡️ 委婉护价给阶梯方案', desc: '守住底价并给出试单/阶梯报价折中方案' },
+  { scene: 'chase_sample', label: '📦 寄样后催测款反馈', desc: '礼貌跟进样品签收与实测意见' },
+  { scene: 'follow_quote', label: '💬 报价后破冰追单', desc: '不催促施压，确认条款并给排期切入点' },
+];
 const aiDraft = ref<ChannelAiApi.Draft>();
 const aiLoading = ref(false);
+const replyAiMenuOpen = ref(false);
+const composeAiMenuOpen = ref(false);
+const composeAiLoading = ref(false);
 const usedDraftId = ref<number>();
+const originalReplyAiDraft = ref('');
+const mailLearnCandidate = ref<{
+  customerQuestion: string;
+  editedSent: string;
+  originalDraft: string;
+}>();
+const mailLearningFaq = ref(false);
+
 async function aiCompose() {
   if (!current.value) return;
+  replyAiMenuOpen.value = false;
   aiLoading.value = true;
   try {
     const d = await draftMail(current.value.id);
@@ -246,15 +272,94 @@ async function aiCompose() {
     }
     replyText.value = d.content;
     usedDraftId.value = d.id;
+    originalReplyAiDraft.value = (d.content || '').trim();
     aiDraft.value = undefined;
+  } catch (e) {
+    refreshTenantAiHealth(true);
+    throw e;
   } finally {
     aiLoading.value = false;
   }
 }
+
+async function runReplyPolish(scene: AiPolishScene) {
+  if (!current.value) return;
+  replyAiMenuOpen.value = false;
+  aiLoading.value = true;
+  try {
+    const res = await assistPolish({
+      channel: 'mail',
+      mailId: current.value.id,
+      customerId: current.value.customerId,
+      scene,
+      text: replyText.value.trim(),
+    });
+    if (res?.content) {
+      replyText.value = res.content;
+      originalReplyAiDraft.value = res.content.trim();
+      message.success(res.deep ? '已用深度思考模型生成商务回信' : '已生成地道外贸邮件');
+    }
+  } catch (e) {
+    refreshTenantAiHealth(true);
+    throw e;
+  } finally {
+    aiLoading.value = false;
+  }
+}
+
+async function runComposePolish(scene: AiPolishScene) {
+  composeAiMenuOpen.value = false;
+  composeAiLoading.value = true;
+  try {
+    const rawDraft = compose.html || templateId.value
+      ? compose.html.replaceAll(/<[^>]+>/g, ' ').trim()
+      : compose.text.trim();
+    const res = await assistPolish({
+      channel: 'mail',
+      scene,
+      text: rawDraft || compose.subject.trim(),
+    });
+    if (res?.content) {
+      if (compose.html || templateId.value) {
+        compose.html = res.content
+          .split(/\r?\n/)
+          .map((line) => (line.trim() ? `<p>${line}</p>` : '<p><br/></p>'))
+          .join('');
+      } else {
+        compose.text = res.content;
+      }
+      message.success('AI 已生成商务邮件正文');
+    }
+  } catch (e) {
+    refreshTenantAiHealth(true);
+    throw e;
+  } finally {
+    composeAiLoading.value = false;
+  }
+}
+
+async function saveMailEditAsFaq() {
+  const cand = mailLearnCandidate.value;
+  if (!cand) return;
+  mailLearningFaq.value = true;
+  try {
+    const saved = await assistLearnFaq({
+      originalDraft: cand.originalDraft,
+      editedSent: cand.editedSent,
+      customerQuestion: cand.customerQuestion,
+    });
+    mailLearnCandidate.value = undefined;
+    message.success(`已记住本次修改要点：「${saved.title}」`);
+  } finally {
+    mailLearningFaq.value = false;
+  }
+}
+
 function useDraft() {
   if (!aiDraft.value) return;
   replyText.value = aiDraft.value.content;
   usedDraftId.value = aiDraft.value.id;
+  originalReplyAiDraft.value = (aiDraft.value.content || '').trim();
   aiDraft.value = undefined;
 }
 async function discardDraft() {
@@ -265,6 +370,15 @@ async function discardDraft() {
 
 // ===== 回复 =====
 const replyText = ref('');
+watch(
+  () => replyText.value,
+  (v) => {
+    if (v.trim().toLowerCase() === '/ai') {
+      replyText.value = '';
+      replyAiMenuOpen.value = true;
+    }
+  },
+);
 const replySending = ref(false);
 const replyFiles = ref<ChannelMailApi.Attachment[]>([]);
 /** 每封邮件各自暂存未发送的回复（含该邮件已采用的 AI 草稿） */
@@ -345,6 +459,8 @@ async function reply() {
     message.warning('附件还在上传，请等上传完成再发送');
     return;
   }
+  const sentBody = replyText.value.trim();
+  const baseDraft = originalReplyAiDraft.value;
   replySending.value = true;
   try {
     const subject = /^re:/i.test(m.subject || '')
@@ -360,6 +476,19 @@ async function reply() {
     });
     // 只关闭这封邮件对应的草稿（usedDraftId 随邮件恢复，不会误标别人）
     if (usedDraftId.value) await closeDraft(usedDraftId.value, true);
+    if (
+      baseDraft &&
+      sentBody !== baseDraft &&
+      Math.abs(sentBody.length - baseDraft.length) >= 4 &&
+      aiHealth.value.configured
+    ) {
+      mailLearnCandidate.value = {
+        originalDraft: baseDraft,
+        editedSent: sentBody,
+        customerQuestion: m.subject || m.snippet || '',
+      };
+    }
+    originalReplyAiDraft.value = '';
     replyDrafts.clear(m.id);
     resetReply();
     message.success('已发送');
@@ -470,6 +599,25 @@ function mailAvatarBg(m: ChannelMailApi.Message) {
 onMounted(async () => {
   await loadAccounts();
   await loadList();
+  // 支持从 CRM 追单话术一键带入写新邮件
+  try {
+    const rawPrefill = sessionStorage.getItem('cgch_ai_mail_prefill');
+    if (rawPrefill) {
+      sessionStorage.removeItem('cgch_ai_mail_prefill');
+      const pf = JSON.parse(rawPrefill);
+      if (pf?.to || pf?.body) {
+        await openCompose();
+        compose.to = pf.to || '';
+        if (pf.subject) compose.subject = pf.subject;
+        templateId.value = undefined;
+        compose.html = '';
+        compose.text = pf.body || '';
+        return;
+      }
+    }
+  } catch {
+    // ignore
+  }
   // 从工作报告等页面跳转过来时，直接打开指定邮件：/channel-msg/mail?id=123
   const id = props.openId || Number(route.query.id);
   // 链接里的邮件已删除 / 无权限时静默失败：留在列表页即可，不要整页报错
@@ -763,6 +911,34 @@ onMounted(async () => {
 
       <!-- 右：正文与回复 -->
       <div class="mail-reader flex min-w-0 flex-1 flex-col bg-white">
+        <div class="px-5 pt-2 empty:hidden">
+          <AiHealthBanner />
+          <div
+            v-if="mailLearnCandidate"
+            class="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-solid border-[#8B5CF6]/25 bg-[#FAF8FF] px-3 py-1.5 text-[12px] text-[#5B21B6]"
+          >
+            <span class="min-w-0 truncate">
+              💡 要让 AI 记住刚才修改的邮件回复口径并加入问答库吗？
+            </span>
+            <div class="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                class="cursor-pointer rounded-full border-0 bg-[#7C3AED] px-2.5 py-0.5 text-[11.5px] font-medium text-white hover:bg-[#6D28D9]"
+                :disabled="mailLearningFaq"
+                @click="saveMailEditAsFaq"
+              >
+                {{ mailLearningFaq ? '提炼中…' : '一键记住' }}
+              </button>
+              <button
+                type="button"
+                class="cursor-pointer border-0 bg-transparent p-0 text-[11.5px] text-[#86868B] hover:text-[#1D1D1F]"
+                @click="mailLearnCandidate = undefined"
+              >
+                忽略
+              </button>
+            </div>
+          </div>
+        </div>
         <Spin :spinning="detailLoading" class="h-full">
           <div
             v-if="!current"
@@ -994,17 +1170,47 @@ onMounted(async () => {
                         <span>附件</span>
                       </button>
                     </Tooltip>
-                    <Tooltip title="AI 根据上下文自动起草回信">
+                    <Popover
+                      v-model:open="replyAiMenuOpen"
+                      trigger="click"
+                      placement="topLeft"
+                    >
+                      <template #content>
+                        <div class="flex w-64 flex-col gap-0.5 p-0.5">
+                          <div class="px-2 py-1 text-[11px] font-semibold text-[#86868B]">
+                            ✦ 租户自配 AI 邮件助手（可敲 /ai 唤起）
+                          </div>
+                          <button
+                            type="button"
+                            class="flex cursor-pointer flex-col rounded-lg border-0 bg-transparent px-2.5 py-1.5 text-left transition hover:bg-[#F5F3FF]"
+                            :disabled="aiLoading"
+                            @click="aiCompose"
+                          >
+                            <span class="text-[12.5px] font-semibold text-[#7C3AED]">✦ 根据来信自动起草回复</span>
+                            <span class="text-[11px] text-[#86868B]">结合企业知识库与本厂成交案例起草</span>
+                          </button>
+                          <button
+                            v-for="opt in MAIL_POLISH_OPTIONS"
+                            :key="opt.scene"
+                            type="button"
+                            class="flex cursor-pointer flex-col rounded-lg border-0 bg-transparent px-2.5 py-1.5 text-left transition hover:bg-[#F5F5F7]"
+                            :disabled="aiLoading"
+                            @click="runReplyPolish(opt.scene)"
+                          >
+                            <span class="text-[12.5px] font-medium text-[#1D1D1F]">{{ opt.label }}</span>
+                            <span class="text-[11px] text-[#86868B]">{{ opt.desc }}</span>
+                          </button>
+                        </div>
+                      </template>
                       <button
                         type="button"
                         class="mail-tool-btn mail-tool-btn--ai"
                         :disabled="aiLoading"
-                        @click="aiCompose"
                       >
-                        <IconifyIcon icon="lucide:sparkles" class="size-3.5" />
-                        <span>{{ aiLoading ? '起草中…' : 'AI 起草' }}</span>
+                        <IconifyIcon icon="lucide:sparkles" class="size-3.5" :class="{ 'animate-pulse': aiLoading }" />
+                        <span>{{ aiLoading ? '生成中…' : 'AI 帮写' }}</span>
                       </button>
-                    </Tooltip>
+                    </Popover>
                   </div>
                   <Button
                     type="primary"
@@ -1130,6 +1336,39 @@ onMounted(async () => {
             <IconifyIcon icon="lucide:paperclip" class="size-3.5" />
             <span>{{ uploading ? '上传中…' : '添加附件' }}</span>
           </button>
+          <Popover
+            v-if="aiHealth.configured"
+            v-model:open="composeAiMenuOpen"
+            trigger="click"
+            placement="topLeft"
+          >
+            <template #content>
+              <div class="flex w-64 flex-col gap-0.5 p-0.5">
+                <div class="px-2 py-1 text-[11px] font-semibold text-[#86868B]">
+                  ✦ AI 开发信 / 跟进邮件帮写
+                </div>
+                <button
+                  v-for="opt in MAIL_POLISH_OPTIONS"
+                  :key="opt.scene"
+                  type="button"
+                  class="flex cursor-pointer flex-col rounded-lg border-0 bg-transparent px-2.5 py-1.5 text-left transition hover:bg-[#F5F5F7]"
+                  :disabled="composeAiLoading"
+                  @click="runComposePolish(opt.scene)"
+                >
+                  <span class="text-[12.5px] font-medium text-[#1D1D1F]">{{ opt.label }}</span>
+                  <span class="text-[11px] text-[#86868B]">{{ opt.desc }}</span>
+                </button>
+              </div>
+            </template>
+            <button
+              type="button"
+              class="mail-tool-btn mail-tool-btn--ai"
+              :disabled="composeAiLoading"
+            >
+              <IconifyIcon icon="lucide:sparkles" class="size-3.5" :class="{ 'animate-pulse': composeAiLoading }" />
+              <span>{{ composeAiLoading ? '生成中…' : 'AI 帮写' }}</span>
+            </button>
+          </Popover>
           <Tag
             v-for="a in composeFiles"
             :key="a.id"

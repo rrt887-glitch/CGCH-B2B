@@ -115,7 +115,8 @@ public class ChannelAiReportService {
         ChannelAiConfigDO cfg = channelAiService.getConfig();
         if (StrUtil.isAllNotBlank(cfg.getLlmBaseUrl(), cfg.getLlmApiKey(), cfg.getLlmModel()) && channelAiUsageService.hasBalance()) {
             try {
-                LlmClient.Result res = LlmClient.chat(cfg.getLlmBaseUrl(), cfg.getLlmApiKey(), cfg.getLlmModel(), List.of(
+                String model = cn.iocoder.yudao.module.channel.service.ai.ChannelAgentSettings.resolveDeepModel(cfg);
+                LlmClient.Result res = LlmClient.chat(cfg.getLlmBaseUrl(), cfg.getLlmApiKey(), model, List.of(
                         LlmClient.Message.system(llmSystem(cfg)),
                         LlmClient.Message.user(llmUser(type, p, cur, prev, pending, handoffs, gaps))), 0.3);
                 channelAiUsageService.consume("report", r.getId(), userId,

@@ -910,3 +910,150 @@ export function extractStructuredLeadFromChat(rawText?: null | string): Structur
     requirements,
   };
 }
+
+export interface SuggestedFollowUpDate {
+  dateStr: string;
+  label: string;
+  timestamp: number;
+}
+
+const EN_WEEKDAYS: Record<string, { idx: number; zh: string }> = {
+  sunday: { idx: 0, zh: '周日' },
+  sun: { idx: 0, zh: '周日' },
+  monday: { idx: 1, zh: '周一' },
+  mon: { idx: 1, zh: '周一' },
+  tuesday: { idx: 2, zh: '周二' },
+  tue: { idx: 2, zh: '周二' },
+  tues: { idx: 2, zh: '周二' },
+  wednesday: { idx: 3, zh: '周三' },
+  wed: { idx: 3, zh: '周三' },
+  thursday: { idx: 4, zh: '周四' },
+  thu: { idx: 4, zh: '周四' },
+  thur: { idx: 4, zh: '周四' },
+  thurs: { idx: 4, zh: '周四' },
+  friday: { idx: 5, zh: '周五' },
+  fri: { idx: 5, zh: '周五' },
+  saturday: { idx: 6, zh: '周六' },
+  sat: { idx: 6, zh: '周六' },
+};
+
+const ZH_WEEKDAYS: Record<string, number> = {
+  一: 1,
+  二: 2,
+  三: 3,
+  四: 4,
+  五: 5,
+  六: 6,
+  日: 0,
+  天: 0,
+};
+
+const EN_NUM_WORDS: Record<string, number> = {
+  one: 1,
+  two: 2,
+  three: 3,
+  four: 4,
+  five: 5,
+  six: 6,
+  seven: 7,
+  ten: 10,
+};
+
+/**
+ * 2.0 零点击时间识别器：从买家来信中识别约定跟进日期（如 next Monday / in 3 days / tomorrow / 下周二），
+ * 供气泡下方轻提示一键设为下次跟进提醒。
+ */
+export function detectSuggestedFollowUpDate(
+  rawText?: null | string,
+  baseTime?: Date | number | string,
+): SuggestedFollowUpDate | undefined {
+  if (!rawText?.trim()) return undefined;
+  const text = rawText.trim();
+  const base = baseTime && dayjs(baseTime).isValid() ? dayjs(baseTime) : dayjs();
+
+  const build = (target: dayjs.Dayjs, desc: string): SuggestedFollowUpDate => {
+    const atTen = target.hour(10).minute(0).second(0).millisecond(0);
+    return {
+      dateStr: atTen.format('YYYY-MM-DD'),
+      label: `${desc} (${atTen.format('MM-DD')})`,
+      timestamp: atTen.valueOf(),
+    };
+  };
+
+  // 1. 英文星期：next Monday / this Friday / on Tuesday
+  const enWeekMatch = text.match(
+    /\b(next|this|on)\s+(monday|mon|tuesday|tues?|wednesday|wed|thursday|thurs?|thu|friday|fri|saturday|sat|sunday|sun)\b/i,
+  );
+  if (enWeekMatch) {
+    const prefix = enWeekMatch[1]!.toLowerCase();
+    const wk = EN_WEEKDAYS[enWeekMatch[2]!.toLowerCase()];
+    if (wk) {
+      let diff = (wk.idx - base.day() + 7) % 7;
+      if (diff === 0) diff = 7;
+      if (prefix === 'next' && diff < 3) diff += 7;
+      return build(base.add(diff, 'day'), prefix === 'next' ? `下${wk.zh}` : wk.zh);
+    }
+  }
+
+  // 2. 中文星期：下周一 / 这周五 / 本周三
+  const zhWeekMatch = text.match(/(下周|本周|这周|周|星期)([一二三四五六日天])/);
+  if (zhWeekMatch) {
+    const prefix = zhWeekMatch[1]!;
+    const idx = ZH_WEEKDAYS[zhWeekMatch[2]!];
+    if (idx !== undefined) {
+      let diff = (idx - base.day() + 7) % 7;
+      if (diff === 0) diff = 7;
+      if (prefix === '下周' && diff < 3) diff += 7;
+      return build(base.add(diff, 'day'), `${prefix.startsWith('下') ? '下周' : '周'}${zhWeekMatch[2]}`);
+    }
+  }
+
+  // 3. in X days / weeks 或 X天后 / 周后（注意排除发货交期 within two weeks 等我方/订单交期短语）
+  const enRelMatch = text.match(
+    /\b(?:in|after)\s+(\d{1,2}|one|two|three|four|five|six|seven|ten)\s+(days?|weeks?)\b/i,
+  );
+  if (enRelMatch) {
+    const rawNum = enRelMatch[1]!.toLowerCase();
+    const n = EN_NUM_WORDS[rawNum] ?? Number(rawNum);
+    const isWeek = enRelMatch[2]!.toLowerCase().startsWith('week');
+    if (n > 0 && n <= 60) {
+      const days = isWeek ? n * 7 : n;
+      return build(base.add(days, 'day'), isWeek ? `${n} 周后` : `${n} 天后`);
+    }
+  }
+
+  const zhRelMatch = text.match(/(\d{1,2}|[两三四五七])\s*(天|日|周|星期)(?:之?后|以?后)/);
+  if (zhRelMatch) {
+    const zhNumMap: Record<string, number> = { 两: 2, 三: 3, 四: 4, 五: 5, 七: 7 };
+    const n = zhNumMap[zhRelMatch[1]!] ?? Number(zhRelMatch[1]);
+    const isWeek = zhRelMatch[2] === '周' || zhRelMatch[2] === '星期';
+    if (n > 0 && n <= 60) {
+      const days = isWeek ? n * 7 : n;
+      return build(base.add(days, 'day'), isWeek ? `${n} 周后` : `${n} 天后`);
+    }
+  }
+
+  // 4. next week / 下周
+  if (/\bnext\s+week\b/i.test(text) || /下个?星期|下周(?!([一二三四五六日天]))/.test(text)) {
+    const daysToMon = ((1 - base.day() + 7) % 7) || 7;
+    const add = daysToMon < 3 ? daysToMon + 7 : daysToMon;
+    return build(base.add(add, 'day'), '下周一');
+  }
+
+  // 5. day after tomorrow / 后天
+  if (/\bday\s+after\s+tomorrow\b/i.test(text) || /后天/.test(text)) {
+    return build(base.add(2, 'day'), '后天');
+  }
+
+  // 6. tomorrow / 明天
+  if (/\b(tomorrow|tmrw)\b/i.test(text) || /明天|明日/.test(text)) {
+    return build(base.add(1, 'day'), '明天');
+  }
+
+  // 7. next month / 下个月
+  if (/\bnext\s+month\b/i.test(text) || /下个?月/.test(text)) {
+    return build(base.add(30, 'day'), '下月');
+  }
+
+  return undefined;
+}

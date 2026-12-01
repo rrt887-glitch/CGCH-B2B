@@ -4,15 +4,23 @@
  * 左侧毛玻璃步骤轨（身份头卡 + 弹簧滑块 + 步骤图标），中间透明画布承载配置白卡，
  * 右侧常驻实时对话模拟器（窄屏自动切换为悬浮「模拟测试」抽屉）。
  */
-import { computed, defineAsyncComponent, markRaw, onMounted, ref } from 'vue';
+import type { ChannelAiApi } from '#/api/channel/ai';
+
+import { computed, defineAsyncComponent, markRaw, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import { IconifyIcon } from '@vben/icons';
 
-import { Drawer } from 'ant-design-vue';
+import { Button, Drawer, Input, InputPassword, message, Select, Tooltip } from 'ant-design-vue';
 
-import { getAiConfig } from '#/api/channel/ai';
+import {
+  getAiConfig,
+  revealAiApiKey,
+  saveAiConfig,
+  testAiConfig,
+} from '#/api/channel/ai';
 import { ApSkeleton } from '#/components/apple';
+import AiHealthBanner, { refreshTenantAiHealth } from '#/components/apple/AiHealthBanner.vue';
 import { useSlidingIndicator } from '#/utils/motion';
 
 import TestChat from './test-chat.vue';
@@ -110,18 +118,172 @@ const { style: indicatorStyle } = useSlidingIndicator(
   '.on',
 );
 
-const currentModel = ref('');
-const hasModelKey = ref(false);
+const PROVIDERS = [
+  { label: 'DeepSeek', base: 'https://api.deepseek.com/v1', model: 'deepseek-chat', deep: 'deepseek-reasoner', embed: '' },
+  { label: '通义千问（兼容模式）', base: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus', deep: 'qwen-max', embed: 'text-embedding-v3' },
+  { label: '硅基流动（SiliconFlow）', base: 'https://api.siliconflow.cn/v1', model: 'deepseek-ai/DeepSeek-V3', deep: 'deepseek-ai/DeepSeek-R1', embed: 'BAAI/bge-m3' },
+  { label: '豆包 / 火山方舟', base: 'https://ark.cn-beijing.volces.com/api/v3', model: 'doubao-1-5-pro-32k-250115', deep: '', embed: '' },
+  { label: '智谱 GLM', base: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-flash', deep: 'glm-4-plus', embed: 'embedding-3' },
+  { label: 'Kimi（月之暗面）', base: 'https://api.moonshot.cn/v1', model: 'moonshot-v1-8k', deep: 'moonshot-v1-32k', embed: '' },
+  { label: 'OpenAI', base: 'https://api.openai.com/v1', model: 'gpt-4o-mini', deep: 'gpt-4o', embed: 'text-embedding-3-small' },
+  { label: 'OpenRouter', base: 'https://openrouter.ai/api/v1', model: 'openai/gpt-4o-mini', deep: 'openai/gpt-4o', embed: '' },
+];
+const CUSTOM_PROVIDER_LABEL = '自定义 OpenAI 兼容服务';
 
-onMounted(async () => {
+const currentModel = ref('');
+const currentDeepModel = ref('');
+const hasModelKey = ref(false);
+const modelDrawerOpen = ref(false);
+const modelForm = reactive<ChannelAiApi.Config>({});
+const editingKey = ref(false);
+const keyRevealed = ref(false);
+const revealedPlainKey = ref('');
+const revealingKey = ref(false);
+const savingModel = ref(false);
+const testingModel = ref(false);
+
+const normalizeBase = (u?: string) => (u || '').trim().replace(/\/+$/, '').toLowerCase();
+
+const matchedProvider = computed(() => {
+  const cur = normalizeBase(modelForm.llmBaseUrl);
+  if (!cur) return undefined;
+  const hit = PROVIDERS.find((p) => normalizeBase(p.base) === cur);
+  if (hit) return hit.label;
+  if (cur.includes('deepseek.com')) return 'DeepSeek';
+  if (cur.includes('dashscope.aliyuncs.com')) return '通义千问（兼容模式）';
+  if (cur.includes('siliconflow')) return '硅基流动（SiliconFlow）';
+  if (cur.includes('volces.com')) return '豆包 / 火山方舟';
+  if (cur.includes('bigmodel.cn')) return '智谱 GLM';
+  if (cur.includes('moonshot.cn')) return 'Kimi（月之暗面）';
+  if (cur.includes('openai.com')) return 'OpenAI';
+  if (cur.includes('openrouter.ai')) return 'OpenRouter';
+  return CUSTOM_PROVIDER_LABEL;
+});
+
+const providerSelectOptions = computed(() => [
+  ...PROVIDERS.map((p) => ({ value: p.label, label: `${p.label}（${p.model}）` })),
+  { value: CUSTOM_PROVIDER_LABEL, label: CUSTOM_PROVIDER_LABEL },
+]);
+
+const savedKeyDisplay = computed(() => {
+  if (keyRevealed.value && revealedPlainKey.value) return revealedPlainKey.value;
+  if (modelForm.llmApiKeyMasked) return modelForm.llmApiKeyMasked;
+  return 'sk-••••••••••••••••（已安全保存有效密钥）';
+});
+
+async function loadModelConfig() {
   try {
     const cfg = await getAiConfig();
+    Object.assign(modelForm, cfg, { llmApiKey: '' });
     currentModel.value = cfg.llmModel || '';
+    currentDeepModel.value = cfg.deepModel || '';
     hasModelKey.value = Boolean(cfg.hasApiKey);
+    editingKey.value = !cfg.hasApiKey;
+    keyRevealed.value = false;
+    revealedPlainKey.value = '';
   } catch {
     // 忽略无配置权限时的静默降级
   }
+}
+
+function openModelDrawer() {
+  loadModelConfig();
+  modelDrawerOpen.value = true;
+}
+
+function useProvider(label: string) {
+  if (label === CUSTOM_PROVIDER_LABEL) return;
+  const p = PROVIDERS.find((x) => x.label === label);
+  if (p) {
+    modelForm.llmBaseUrl = p.base;
+    modelForm.llmModel = p.model;
+    modelForm.deepModel = p.deep;
+    modelForm.embeddingModel = p.embed;
+  }
+}
+
+async function toggleRevealKey() {
+  if (keyRevealed.value) {
+    keyRevealed.value = false;
+    return;
+  }
+  if (revealedPlainKey.value) {
+    keyRevealed.value = true;
+    return;
+  }
+  revealingKey.value = true;
+  try {
+    const plain = await revealAiApiKey();
+    if (plain) {
+      revealedPlainKey.value = plain;
+      keyRevealed.value = true;
+    }
+  } catch {
+    message.info('已保存有效密钥，可点「测试连接」验证连通性或点「更换」重新填写');
+  } finally {
+    revealingKey.value = false;
+  }
+}
+
+async function copySavedKey() {
+  let plain = revealedPlainKey.value;
+  if (!plain) {
+    try {
+      plain = await revealAiApiKey();
+      if (plain) revealedPlainKey.value = plain;
+    } catch {
+      plain = '';
+    }
+  }
+  if (!plain) {
+    message.warning('当前可点「更换」重新填写密钥');
+    return;
+  }
+  await navigator.clipboard.writeText(plain);
+  message.success('API Key 已复制到剪贴板');
+}
+
+async function handleTestModel() {
+  testingModel.value = true;
+  try {
+    const payload = { ...modelForm };
+    if (!editingKey.value) payload.llmApiKey = '';
+    const ans = await testAiConfig(payload);
+    message.success(`连接正常，模型（${modelForm.llmModel || '默认'}）回复：${ans}`);
+    refreshTenantAiHealth(true);
+  } finally {
+    testingModel.value = false;
+  }
+}
+
+async function handleSaveModel() {
+  savingModel.value = true;
+  try {
+    const payload = { ...modelForm };
+    if (!editingKey.value) payload.llmApiKey = '';
+    await saveAiConfig(payload);
+    message.success('租户大模型双档引擎配置已保存并立即生效');
+    await loadModelConfig();
+    refreshTenantAiHealth(true);
+    modelDrawerOpen.value = false;
+  } finally {
+    savingModel.value = false;
+  }
+}
+
+onMounted(async () => {
+  await loadModelConfig();
+  if (route.query.openModel === '1') {
+    modelDrawerOpen.value = true;
+  }
 });
+
+watch(
+  () => route.query.openModel,
+  (v) => {
+    if (v === '1') openModelDrawer();
+  },
+);
 
 function goStep(key: string) {
   if (key !== step.value.key) router.replace({ query: { tab: key } });
@@ -172,8 +334,8 @@ function goStep(key: string) {
         <button
           type="button"
           class="mb-2 flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-solid border-black/[0.07] bg-white/80 px-3 py-2 text-left text-[12px] transition hover:border-[#0071E3]/40 hover:bg-white"
-          title="查看或更换租户接入的大模型与 API Key"
-          @click="router.push({ path: '/v3/settings', query: { tab: 'ai' } })"
+          title="查看或更换租户接入的大模型与双档引擎"
+          @click="openModelDrawer"
         >
           <span class="min-w-0 truncate">
             <span
@@ -183,12 +345,12 @@ function goStep(key: string) {
             <span class="font-medium text-[#1D1D1F]">
               {{
                 hasModelKey && currentModel
-                  ? `模型：${currentModel}`
+                  ? `${currentModel}${currentDeepModel ? ' + 深度档' : ''}`
                   : '未接入大模型'
               }}
             </span>
           </span>
-          <span class="shrink-0 text-[11px] font-medium text-[#0071E3]">配置 ›</span>
+          <span class="shrink-0 text-[11px] font-medium text-[#0071E3]">引擎 ›</span>
         </button>
         <div class="agent__live-pill">
           <span class="agent__live-dot"></span>
@@ -199,6 +361,9 @@ function goStep(key: string) {
 
     <!-- 中间配置主区 -->
     <section class="agent__main">
+      <div class="mx-auto max-w-[860px]">
+        <AiHealthBanner inline-config @open-config="openModelDrawer" />
+      </div>
       <div :key="step.key" class="agent__view">
         <component :is="step.view" />
       </div>
@@ -230,6 +395,119 @@ function goStep(key: string) {
       <TestChat
         :suggestions="SUGGESTIONS[step.key] ?? SUGGESTIONS.knowledge!"
       />
+    </Drawer>
+
+    <!-- 租户自配大模型双档引擎直配抽屉 -->
+    <Drawer
+      v-model:open="modelDrawerOpen"
+      title="租户大模型引擎连接（BYOK 双档分流）"
+      width="440"
+    >
+      <div class="flex flex-col gap-4 text-[13px]">
+        <div class="rounded-xl bg-[#F5F7FA] p-3 text-[12px] leading-relaxed text-[#4E5969]">
+          只需填写 <b>1 个服务商 API Key</b>：日常翻译、初筛与输入框润色走<b>极速主模型</b>；官网深度背调、议价策略与经营诊断自动调用<b>深度思考模型</b>，速度更快且节省约 70% Token 账单。
+        </div>
+
+        <div>
+          <div class="mb-1.5 font-medium text-[#1D1D1F]">服务商快速识别 / 一键填充</div>
+          <Select
+            class="w-full"
+            :value="matchedProvider"
+            placeholder="选择服务商自动填充地址与推荐模型"
+            :options="providerSelectOptions"
+            @change="(v: any) => useProvider(String(v))"
+          />
+        </div>
+
+        <div>
+          <div class="mb-1.5 font-medium text-[#1D1D1F]">接口地址（OpenAI 兼容）</div>
+          <Input v-model:value="modelForm.llmBaseUrl" placeholder="https://api.deepseek.com/v1" />
+        </div>
+
+        <div>
+          <div class="mb-1.5 font-medium text-[#1D1D1F]">
+            {{ modelForm.hasApiKey && !editingKey ? 'API Key（已安全保存）' : 'API Key' }}
+          </div>
+          <div
+            v-if="modelForm.hasApiKey && !editingKey"
+            class="flex h-9 items-center justify-between gap-2 rounded-lg border border-solid border-[#D9D9D9] bg-[#FAFAFA] px-3"
+          >
+            <span class="min-w-0 flex-1 truncate font-mono text-[12.5px] text-[#1D1D1F]">
+              {{ savedKeyDisplay }}
+            </span>
+            <div class="flex shrink-0 items-center gap-2">
+              <Tooltip :title="keyRevealed ? '隐藏密钥' : '查看已保存密钥'">
+                <button
+                  type="button"
+                  class="inline-flex cursor-pointer items-center border-0 bg-transparent p-0.5 text-[#6E6E73] hover:text-[#0071E3]"
+                  :disabled="revealingKey"
+                  @click="toggleRevealKey"
+                >
+                  <IconifyIcon :icon="keyRevealed ? 'lucide:eye-off' : 'lucide:eye'" class="size-4" />
+                </button>
+              </Tooltip>
+              <Tooltip title="复制密钥">
+                <button
+                  type="button"
+                  class="inline-flex cursor-pointer items-center border-0 bg-transparent p-0.5 text-[#6E6E73] hover:text-[#0071E3]"
+                  @click="copySavedKey"
+                >
+                  <IconifyIcon icon="lucide:copy" class="size-4" />
+                </button>
+              </Tooltip>
+              <button
+                type="button"
+                class="cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-[#0071E3] hover:underline"
+                @click="editingKey = true; modelForm.llmApiKey = ''"
+              >
+                更换
+              </button>
+            </div>
+          </div>
+          <div v-else class="flex items-center gap-2">
+            <InputPassword
+              v-model:value="modelForm.llmApiKey"
+              class="flex-1"
+              placeholder="粘贴服务商 API Key（如 sk-...）"
+              autocomplete="new-password"
+            />
+            <button
+              v-if="modelForm.hasApiKey"
+              type="button"
+              class="shrink-0 cursor-pointer border-0 bg-transparent px-1 text-xs text-[#6E6E73] hover:text-[#1D1D1F]"
+              @click="editingKey = false; modelForm.llmApiKey = ''"
+            >
+              取消
+            </button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <div class="mb-1.5 font-medium text-[#1D1D1F]">⚡ 极速主模型</div>
+            <Input v-model:value="modelForm.llmModel" placeholder="deepseek-chat" />
+            <div class="mt-1 text-[11px] text-[#86868B]">秒级翻译、初筛与帮写润色</div>
+          </div>
+          <div>
+            <div class="mb-1.5 font-medium text-[#1D1D1F]">🧠 深度思考模型（可选）</div>
+            <Input v-model:value="modelForm.deepModel" placeholder="deepseek-reasoner" />
+            <div class="mt-1 text-[11px] text-[#86868B]">留空则默认复用极速主模型</div>
+          </div>
+        </div>
+
+        <div>
+          <div class="mb-1.5 font-medium text-[#1D1D1F]">向量模型（知识库语义检索，可留空）</div>
+          <Input v-model:value="modelForm.embeddingModel" placeholder="text-embedding-v3" />
+        </div>
+
+        <div class="mt-2 flex items-center justify-between border-t border-black/[0.06] pt-4">
+          <Button :loading="testingModel" @click="handleTestModel">测试连接</Button>
+          <div class="flex items-center gap-2">
+            <Button @click="modelDrawerOpen = false">关闭</Button>
+            <Button type="primary" :loading="savingModel" @click="handleSaveModel">保存生效</Button>
+          </div>
+        </div>
+      </div>
     </Drawer>
   </div>
 </template>

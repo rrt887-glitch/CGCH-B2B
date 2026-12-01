@@ -12,6 +12,7 @@ export namespace ChannelAiApi {
     llmBaseUrl?: string;
     llmApiKey?: string;
     llmModel?: string;
+    deepModel?: string;
     embeddingModel?: string;
     mailMode?: Mode;
     waMode?: Mode;
@@ -144,4 +145,95 @@ export const testAgentReply = (channel: 'mail' | 'whatsapp', messages: { content
   requestClient.post<{ content: string; files?: string[]; forbidden?: string; handoff: boolean; knowledgeHits: number }>(
     '/channel/ai/test-reply',
     { channel, messages },
+  );
+
+// ===== 2.0 租户自配 AI 健康哨兵与全站业务帮写协同 =====
+
+export interface TenantAiHealth {
+  configured: boolean;
+  deepModel?: string;
+  detail?: string;
+  errorType?: 'auth_error' | 'quota_error' | string;
+  healthy: boolean;
+  model?: string;
+  time?: string;
+  title?: string;
+}
+
+export type AiPolishScene =
+  | 'chase_sample'
+  | 'follow_quote'
+  | 'hold_price'
+  | 'polish';
+
+export interface AiPolishReq {
+  channel?: 'mail' | 'whatsapp';
+  conversationId?: number;
+  customerId?: number;
+  mailId?: number;
+  scene?: AiPolishScene;
+  targetLang?: string;
+  text?: string;
+}
+
+export interface AiSummarizeResp {
+  blockerLine?: string;
+  buyerLine?: string;
+  dealLine?: string;
+  handoffNote: string;
+  productQty?: string;
+  quoteTerms?: string;
+  sampleInfo?: string;
+  suggestedStage?: string;
+}
+
+export interface AiFollowupResp {
+  deep?: boolean;
+  message: string;
+  model?: string;
+  strategyNote?: string;
+  subject?: string;
+}
+
+export const getAiHealth = () =>
+  requestClient.get<TenantAiHealth>('/channel/ai/health');
+
+export const dismissAiHealth = () =>
+  requestClient.post<boolean>('/channel/ai/health/dismiss');
+
+export const assistPolish = (data: AiPolishReq) =>
+  requestClient.post<{ content: string; deep?: boolean; model?: string }>(
+    '/channel/ai/assist/polish',
+    data,
+  );
+
+export const assistSummarize = (data: {
+  channel?: 'crm' | 'mail' | 'whatsapp';
+  customerId?: number;
+  refId?: number;
+}) => requestClient.post<AiSummarizeResp>('/channel/ai/assist/summarize', data);
+
+export const assistFollowup = (data: {
+  angle?: string;
+  customerId: number;
+  stage?: string;
+}) => requestClient.post<AiFollowupResp>('/channel/ai/assist/followup', data);
+
+export const assistLearnFaq = (data: {
+  customerQuestion?: string;
+  editedSent: string;
+  originalDraft: string;
+  saveToEnterprise?: boolean;
+}) =>
+  requestClient.post<{
+    category: string;
+    content: string;
+    id: number;
+    scope: string;
+    title: string;
+  }>('/channel/ai/assist/learn-faq', data);
+
+export const assistAutoWinCase = (customerId: number) =>
+  requestClient.post<{ caseId?: number; generated: boolean; reason?: string }>(
+    `/channel/ai/assist/auto-win-case?customerId=${customerId}`,
   );

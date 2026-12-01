@@ -20,6 +20,7 @@ import {
 } from 'ant-design-vue';
 import dayjs from 'dayjs';
 
+import { assistAutoWinCase } from '#/api/channel/ai';
 import { createContract, updateContract } from '#/api/crm/contract';
 import {
   getCustomerSimpleList,
@@ -193,11 +194,20 @@ async function handleSubmit() {
       message.success('订单信息已更新');
     } else {
       await createContract(payload);
+      const wonCustomerId = form.customerId;
       if (form.syncStageWon) {
         await Promise.allSettled([
-          updateCustomerStage(form.customerId, 5),
-          updateCustomerDealStatus(form.customerId, true),
+          updateCustomerStage(wonCustomerId, 5),
+          updateCustomerDealStatus(wonCustomerId, true),
         ]);
+        // 2.0 签单自进化飞轮：后台异步脱敏提炼「本厂赢单话术案例」，不阻塞当前保存
+        void assistAutoWinCase(wonCustomerId)
+          .then((res) => {
+            if (res?.generated) {
+              message.info('✦ AI 已自动从本单对话脱敏提炼出一条「本厂赢单话术案例」（可在智能体 · 教话术中启用）');
+            }
+          })
+          .catch(() => {});
       }
       message.success('成交订单已登记');
     }

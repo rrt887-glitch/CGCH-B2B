@@ -119,6 +119,8 @@ public final class ChannelAgentSettings {
         private List<Grade> grades = new ArrayList<>(List.of(
                 new Grade(1, "A类客户", "成熟的品牌客户"), new Grade(2, "B类客户", "初创的品牌客户"),
                 new Grade(3, "C类客户", "创业者"), new Grade(4, "D类客户", "自用")));
+        /** 深度推理模型（可选，共用同一 API Key；用于客户背调、议价策略与经营诊断，留空自动使用主模型） */
+        private String deepModel = "";
     }
 
     @Data
@@ -224,6 +226,15 @@ public final class ChannelAgentSettings {
 
     public static Learn learn(ChannelAiConfigDO c) {
         return read(c == null ? null : c.getLearnJson(), Learn.class);
+    }
+
+    /** 深度思考场景优先使用可选的推理模型，未填时无缝回退至主模型 */
+    public static String resolveDeepModel(ChannelAiConfigDO c) {
+        if (c == null) {
+            return null;
+        }
+        String deep = StrUtil.trimToNull(skills(c).getDeepModel());
+        return StrUtil.blankToDefault(deep, c.getLlmModel());
     }
 
 }

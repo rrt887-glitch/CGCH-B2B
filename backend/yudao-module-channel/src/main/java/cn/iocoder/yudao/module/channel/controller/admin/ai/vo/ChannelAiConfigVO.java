@@ -26,8 +26,11 @@ public class ChannelAiConfigVO {
     @Schema(description = "大模型 API Key")
     private String llmApiKey;
 
-    @Schema(description = "模型名称", example = "deepseek-chat")
+    @Schema(description = "模型名称（高频极速主模型）", example = "deepseek-chat")
     private String llmModel;
+
+    @Schema(description = "深度推理模型（可选，共用同一 API Key，用于官网背调、议价策略与经营诊断）", example = "deepseek-reasoner")
+    private String deepModel;
 
     @Schema(description = "向量模型，为空时知识库按关键词检索", example = "text-embedding-v3")
     private String embeddingModel;

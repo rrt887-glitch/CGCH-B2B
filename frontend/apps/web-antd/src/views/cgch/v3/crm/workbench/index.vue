@@ -44,6 +44,7 @@ import {
 import dayjs from 'dayjs';
 
 import { createResearch, getLatestResearch } from '#/api/channel/research';
+import AiHealthBanner from '#/components/apple/AiHealthBanner.vue';
 import { getTagList } from '#/api/crm/cgch';
 import { getCluePage } from '#/api/crm/clue';
 import {
@@ -910,6 +911,7 @@ onBeforeUnmount(() => {
   <ClawView v-if="isSalesmind" />
 
   <div v-else class="wb-page">
+    <AiHealthBanner />
     <!-- ==================== 1. 顶部主导航与动作栏 ==================== -->
     <header class="wb-top">
       <div class="flex flex-wrap items-center gap-3">

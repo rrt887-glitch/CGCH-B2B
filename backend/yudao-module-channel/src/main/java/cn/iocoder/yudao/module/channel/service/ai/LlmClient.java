@@ -71,6 +71,7 @@ public final class LlmClient {
             if (resp.statusCode() >= 300 || json.has("error")) {
                 JsonNode err = json.path("error");
                 String msg = err.isTextual() ? err.asText() : err.path("message").asText("HTTP " + resp.statusCode());
+                ChannelAiHealthTracker.recordHttpFailure(resp.statusCode(), msg, baseUrl);
                 throw new LlmException("向量模型调用失败：" + msg);
             }
             float[][] out = new float[inputs.size()][];
@@ -92,6 +93,7 @@ public final class LlmClient {
                     throw new LlmException("向量模型返回的数据不完整");
                 }
             }
+            ChannelAiHealthTracker.recordSuccess();
             JsonNode usage = json.path("usage");
             return new Embeddings(java.util.Arrays.asList(out), usage.path("total_tokens").asInt(usage.path("prompt_tokens").asInt(0)));
         } catch (LlmException e) {
@@ -136,6 +138,7 @@ public final class LlmClient {
             if (resp.statusCode() >= 300 || json.has("error")) {
                 JsonNode err = json.path("error");
                 String msg = err.isTextual() ? err.asText() : err.path("message").asText("HTTP " + resp.statusCode());
+                ChannelAiHealthTracker.recordHttpFailure(resp.statusCode(), msg, baseUrl);
                 throw new LlmException("大模型调用失败：" + msg);
             }
             JsonNode msg = json.path("choices").path(0).path("message");
@@ -145,6 +148,7 @@ public final class LlmClient {
             if (calls.isEmpty() && StrUtil.isBlank(content)) {
                 throw new LlmException("大模型没有返回内容");
             }
+            ChannelAiHealthTracker.recordSuccess();
             JsonNode usage = json.path("usage");
             return new ToolTurn(msg, content.trim(), calls, usage.path("prompt_tokens").asInt(0), usage.path("completion_tokens").asInt(0));
         } catch (LlmException e) {
@@ -179,12 +183,14 @@ public final class LlmClient {
             if (resp.statusCode() >= 300 || json.has("error")) {
                 JsonNode err = json.path("error");
                 String msg = err.isTextual() ? err.asText() : err.path("message").asText("HTTP " + resp.statusCode());
+                ChannelAiHealthTracker.recordHttpFailure(resp.statusCode(), msg, baseUrl);
                 throw new LlmException("大模型调用失败：" + msg);
             }
             String content = json.path("choices").path(0).path("message").path("content").asText("");
             if (StrUtil.isBlank(content)) {
                 throw new LlmException("大模型没有返回内容");
             }
+            ChannelAiHealthTracker.recordSuccess();
             JsonNode usage = json.path("usage");
             return new Result(content.trim(), usage.path("prompt_tokens").asInt(0), usage.path("completion_tokens").asInt(0));
         } catch (LlmException e) {

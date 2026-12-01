@@ -112,6 +112,23 @@ public class ChannelAiService {
             req.setId(old.getId());
             channelAiConfigMapper.updateById(req);
         }
+        ChannelAiHealthTracker.clearCurrentTenant();
+    }
+
+    /** 保存可选的深度推理模型（与主模型共用同一 API Key，留空表示回退主模型） */
+    public void saveDeepModel(String deepModel) {
+        if (deepModel == null) {
+            return;
+        }
+        ChannelAiConfigDO cur = channelAiConfigMapper.selectCurrent();
+        if (cur == null) {
+            return;
+        }
+        ChannelAgentSettings.Skills skills = ChannelAgentSettings.skills(cur);
+        skills.setDeepModel(StrUtil.maxLength(deepModel.trim(), 120));
+        channelAiConfigMapper.updateById(new ChannelAiConfigDO()
+                .setId(cur.getId())
+                .setSkillsJson(ChannelAgentSettings.write(skills)));
     }
 
     private static String normalizeMode(String m) {
@@ -121,10 +138,15 @@ public class ChannelAiService {
     /** 用一句话测试大模型配置；req 中 Key 为空时用已保存的 */
     public String testConfig(ChannelAiConfigDO req) {
         ChannelAiConfigDO saved = channelAiConfigMapper.selectCurrent();
-        String key = StrUtil.isNotBlank(req.getLlmApiKey()) ? req.getLlmApiKey() : saved == null ? null : saved.getLlmApiKey();
+        boolean usingSavedKey = StrUtil.isBlank(req.getLlmApiKey());
+        String key = !usingSavedKey ? req.getLlmApiKey() : saved == null ? null : saved.getLlmApiKey();
         try {
-            LlmClient.Result r = LlmClient.chat(req.getLlmBaseUrl(), key, req.getLlmModel(),
-                    List.of(LlmClient.Message.user("Reply with the single word: OK")), 0);
+            LlmClient.Result r = ChannelAiHealthTracker.runUntracked(() ->
+                    LlmClient.chat(req.getLlmBaseUrl(), key, req.getLlmModel(),
+                            List.of(LlmClient.Message.user("Reply with the single word: OK")), 0));
+            if (usingSavedKey) {
+                ChannelAiHealthTracker.clearCurrentTenant();
+            }
             return r.content();
         } catch (LlmClient.LlmException e) {
             throw exception(AI_LLM_FAIL, e.getMessage());

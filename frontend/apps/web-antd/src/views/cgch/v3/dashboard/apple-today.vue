@@ -1,16 +1,23 @@
 <script setup lang="ts">
 import type { ChannelDashboardV3Api } from '#/api/channel/dashboard';
 import type { ChannelMailApi } from '#/api/channel/mail';
+import type { ChannelReportApi } from '#/api/channel/report';
 import type { ChannelWaApi } from '#/api/channel/whatsapp';
 
 import { computed, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 
 import { IconifyIcon } from '@vben/icons';
+import { message } from 'ant-design-vue';
 
 import { getMailAccountList } from '#/api/channel/mail';
+import { generateReport, getReport, getReportPage } from '#/api/channel/report';
 import { getWaAccountList } from '#/api/channel/whatsapp';
 import { ApNumber } from '#/components/apple';
+import AiHealthBanner, {
+  refreshTenantAiHealth,
+  useTenantAiStatus,
+} from '#/components/apple/AiHealthBanner.vue';
 import { fmtDateTime } from '#/utils/datetime';
 import { crmAvatarBg, crmInitial } from '#/views/cgch/v3/crm/components/shared';
 
@@ -20,11 +27,54 @@ const emit = defineEmits<{
   open: [item: ChannelDashboardV3Api.SupportItem];
 }>();
 const router = useRouter();
+const { aiHealth } = useTenantAiStatus();
 const accounts = ref<ChannelWaApi.Account[]>();
 const mail = ref<ChannelMailApi.Account[]>();
 const showAllSupport = ref(false);
+const latestBrief = ref<ChannelReportApi.Report | null>(null);
+const briefExpanded = ref(false);
+const generatingBrief = ref(false);
+
+async function loadLatestBrief() {
+  try {
+    const page = await getReportPage({ pageNo: 1, pageSize: 1 });
+    const first = page?.list?.[0];
+    if (first?.id) {
+      latestBrief.value = await getReport(first.id).catch(() => first);
+    }
+  } catch {
+    // 无工作报告权限时静默跳过
+  }
+}
+
+async function handleGenerateBrief() {
+  generatingBrief.value = true;
+  try {
+    const id = await generateReport('daily');
+    if (id) {
+      latestBrief.value = await getReport(id);
+      briefExpanded.value = true;
+      message.success('✦ AI 今日经营诊断已更新');
+    }
+  } catch (e) {
+    refreshTenantAiHealth(true);
+    throw e;
+  } finally {
+    generatingBrief.value = false;
+  }
+}
+
+const briefGapCount = computed(
+  () => latestBrief.value?.stats?.gaps?.length ?? 0,
+);
+const briefOneLiner = computed(() => {
+  const s = (latestBrief.value?.summary || '').trim();
+  if (!s) return '';
+  return s.replaceAll(/\s+/g, ' ').slice(0, 110) + (s.length > 110 ? '…' : '');
+});
 
 onMounted(async () => {
+  void loadLatestBrief();
   const [imResult, mailResult] = await Promise.allSettled([
     getWaAccountList(),
     getMailAccountList(),
@@ -237,6 +287,76 @@ const channels = computed(() => [
 
 <template>
   <div class="apple-today">
+    <!-- 顶部横跨：租户 AI 健康哨兵 + 一句话今日经营诊断与知识库缺口提醒 -->
+    <div class="col-span-full empty:hidden">
+      <AiHealthBanner />
+      <div
+        v-if="aiHealth.configured || latestBrief"
+        class="rounded-2xl border border-solid border-[#8B5CF6]/15 bg-white/95 px-4 py-3 shadow-[0_1px_4px_rgba(15,23,42,0.04)]"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex min-w-0 flex-1 items-center gap-2 text-[13px]">
+            <span class="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#F5F0FF] px-2.5 py-0.5 text-[11.5px] font-semibold text-[#7C3AED]">
+              <IconifyIcon icon="lucide:sparkles" class="size-3.5" />
+              AI 经营简报
+            </span>
+            <span v-if="latestBrief && !briefExpanded" class="min-w-0 truncate text-[#3A3A3C]">
+              {{ briefOneLiner }}
+            </span>
+            <span v-else-if="!latestBrief" class="text-[#86868B]">
+              结合今日进线、AI 接待与知识库命中情况，一键生成主管经营诊断与优先追单建议。
+            </span>
+          </div>
+          <div class="flex shrink-0 items-center gap-2">
+            <button
+              v-if="briefGapCount > 0"
+              type="button"
+              class="cursor-pointer rounded-full border-0 bg-[#FFF4E5] px-2.5 py-1 text-[11.5px] font-medium text-[#B45309] hover:bg-[#FFE8CC]"
+              @click="router.push({ path: '/v3/agent', query: { tab: 'knowledge' } })"
+            >
+              {{ briefGapCount }} 个知识库缺口待补齐 ›
+            </button>
+            <button
+              v-if="latestBrief"
+              type="button"
+              class="cursor-pointer border-0 bg-transparent px-1.5 py-0.5 text-[12px] text-[#0071E3] hover:underline"
+              @click="briefExpanded = !briefExpanded"
+            >
+              {{ briefExpanded ? '收起' : '展开详情' }}
+            </button>
+            <button
+              v-if="aiHealth.configured"
+              type="button"
+              class="cursor-pointer rounded-full border-0 bg-[#F2F2F7] px-2.5 py-1 text-[11.5px] font-medium text-[#1D1D1F] transition hover:bg-[#E5E5EA]"
+              :disabled="generatingBrief"
+              @click="handleGenerateBrief"
+            >
+              {{ generatingBrief ? '诊断中…' : latestBrief ? '刷新今日诊断' : '✦ 生成今日诊断' }}
+            </button>
+          </div>
+        </div>
+        <div
+          v-if="latestBrief && briefExpanded"
+          class="mt-2.5 border-0 border-t border-solid border-black/[0.06] pt-2.5 text-[12.5px] leading-relaxed text-[#3A3A3C]"
+        >
+          <div class="whitespace-pre-wrap">{{ latestBrief.summary }}</div>
+          <div
+            v-if="latestBrief.stats?.gaps?.length"
+            class="mt-2 flex flex-wrap items-center gap-1.5 text-[11.5px]"
+          >
+            <span class="font-semibold text-[#6E6E73]">客户高频未命中问题：</span>
+            <span
+              v-for="(g, gi) in latestBrief.stats.gaps.slice(0, 3)"
+              :key="gi"
+              class="max-w-xs truncate rounded-full bg-[#F5F5F7] px-2.5 py-0.5 text-[#3A3A3C]"
+            >
+              “{{ g.question }}”
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- 左上：Apple Watch 三环 AI 接待总览 -->
     <section class="today-card ai-performance ap-rise">
       <header>

@@ -118,7 +118,8 @@ public class ChannelAiCaseService {
         }
         LlmClient.Result r;
         try {
-            r = LlmClient.chat(cfg.getLlmBaseUrl(), cfg.getLlmApiKey(), cfg.getLlmModel(), List.of(
+            String model = cn.iocoder.yudao.module.channel.service.ai.ChannelAgentSettings.resolveDeepModel(cfg);
+            r = LlmClient.chat(cfg.getLlmBaseUrl(), cfg.getLlmApiKey(), model, List.of(
                     LlmClient.Message.system(generatePrompt()),
                     LlmClient.Message.user("客户：" + c.getName() + (StrUtil.isBlank(c.getCompanyName()) ? "" : "（" + c.getCompanyName() + "）")
                             + "\n国家：" + StrUtil.nullToEmpty(c.getCountryCode()) + "\n\n## 往来记录（按时间先后）\n" + String.join("\n", history))), 0.3);

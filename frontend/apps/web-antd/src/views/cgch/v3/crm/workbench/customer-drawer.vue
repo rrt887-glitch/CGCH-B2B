@@ -5,6 +5,7 @@
  * - 去黑话：将晦涩的“商务黑板”与“智能提取”简化为直白的「核心交易备忘（意向产品 · 报价/样品 · 预估金额）」
  * - 暂缓一键切换，无需繁琐必选原因；备用联系人默认收起，保持页面清爽一眼到底
  */
+import type { AiFollowupResp } from '#/api/channel/ai';
 import type { ChannelResearchApi } from '#/api/channel/research';
 import type { CgchCrmApi } from '#/api/crm/cgch';
 
@@ -45,11 +46,19 @@ import {
 import dayjs from 'dayjs';
 
 import {
+  assistFollowup,
+  assistSummarize,
+} from '#/api/channel/ai';
+import {
   applyResearch,
   createResearch,
   getResearch,
   getResearchPage,
 } from '#/api/channel/research';
+import {
+  refreshTenantAiHealth,
+  useTenantAiStatus,
+} from '#/components/apple/AiHealthBanner.vue';
 import { updateCustomerTags } from '#/api/crm/cgch';
 import {
   createContact,
@@ -137,9 +146,15 @@ const loading = ref(false);
 const detail = ref<null | Record<string, any>>(null);
 const subTab = ref<'orders' | 'profile' | 'research' | 'timeline'>('timeline');
 
-// 核心交易备忘编辑态
+const { aiHealth } = useTenantAiStatus();
+
+// 核心交易备忘编辑态 & 2.0 AI 提炼/追单助手
 const boardEditing = ref(false);
 const boardSaving = ref(false);
+const boardAiExtracting = ref(false);
+const pitchOpen = ref(false);
+const pitchLoading = ref(false);
+const pitchResult = ref<AiFollowupResp | null>(null);
 const boardForm = reactive({
   currency: 'USD' as CurrencyCode,
   amount: undefined as number | undefined,
@@ -619,6 +634,107 @@ async function handleSaveBoard() {
   }
 }
 
+/** 2.0 租户 AI 一键从往来对话提炼核心交易备忘 */
+async function handleAiExtractBoard() {
+  if (!detail.value?.id) return;
+  boardAiExtracting.value = true;
+  try {
+    const res = await assistSummarize({
+      channel: 'crm',
+      customerId: detail.value.id,
+    });
+    const nextProd = res.productQty || boardForm.productQty;
+    const nextQuote = res.quoteTerms || boardForm.quoteTerms;
+    const nextSample = res.sampleInfo || boardForm.sampleInfo;
+    if (!nextProd && !nextQuote && !nextSample) {
+      message.info('当前沟通记录暂未提及明确的产品数量、报价或寄样单号');
+      return;
+    }
+    boardForm.productQty = nextProd || '';
+    boardForm.quoteTerms = nextQuote || '';
+    boardForm.sampleInfo = nextSample || '';
+    await saveCustomerDealBoard(detail.value, {
+      currency: boardForm.currency,
+      amount: boardForm.amount ?? undefined,
+      productQty: boardForm.productQty,
+      quoteTerms: boardForm.quoteTerms,
+      sampleInfo: boardForm.sampleInfo,
+    });
+    message.success('✦ AI 已提炼并更新核心交易备忘');
+    emit('changed');
+  } catch (e) {
+    refreshTenantAiHealth(true);
+    throw e;
+  } finally {
+    boardAiExtracting.value = false;
+  }
+}
+
+/** 2.0 租户 AI 生成阶段感知追单破冰话术 */
+async function handleGeneratePitch(angle?: string) {
+  if (!detail.value?.id) return;
+  pitchLoading.value = true;
+  try {
+    const res = await assistFollowup({
+      customerId: detail.value.id,
+      stage: stageMeta.value.label,
+      angle,
+    });
+    pitchResult.value = res;
+  } catch (e) {
+    refreshTenantAiHealth(true);
+    throw e;
+  } finally {
+    pitchLoading.value = false;
+  }
+}
+
+function openPitchPopover(open: boolean) {
+  pitchOpen.value = open;
+  if (open && !pitchResult.value && !pitchLoading.value) {
+    void handleGeneratePitch();
+  }
+}
+
+function sendPitchViaIm() {
+  if (!pitchResult.value?.message || !detail.value) return;
+  try {
+    sessionStorage.setItem('cgch_ai_im_prefill', pitchResult.value.message);
+  } catch {
+    // ignore
+  }
+  pitchOpen.value = false;
+  if (latestImConvId.value) {
+    router.push({
+      path: '/v3/conversation',
+      query: { channel: 'whatsapp', ref: String(latestImConvId.value) },
+    });
+  } else {
+    router.push({
+      path: '/v3/conversation',
+      query: { customerId: String(detail.value.id) },
+    });
+  }
+}
+
+function sendPitchViaMail() {
+  if (!pitchResult.value?.message || !detail.value) return;
+  try {
+    sessionStorage.setItem(
+      'cgch_ai_mail_prefill',
+      JSON.stringify({
+        to: detail.value.email || '',
+        subject: pitchResult.value.subject || `Following up — ${detail.value.companyName || detail.value.name}`,
+        body: pitchResult.value.message,
+      }),
+    );
+  } catch {
+    // ignore
+  }
+  pitchOpen.value = false;
+  router.push({ path: '/v3/conversation', query: { channel: 'mail' } });
+}
+
 /** 一键暂缓 / 一键恢复跟进（无需繁琐必选原因） */
 async function handleToggleArchive() {
   if (!detail.value) return;
@@ -848,6 +964,8 @@ watch(
     if (isOpen && cid) {
       boardEditing.value = false;
       contactAddOpen.value = false;
+      pitchResult.value = null;
+      pitchOpen.value = false;
       void loadCustomerAll(cid);
     } else if (!isOpen) {
       stopResearchPoll();
@@ -1019,6 +1137,81 @@ defineExpose({
               <span>登记订单</span>
             </button>
 
+            <!-- 2.0 租户 AI 阶段感知追单破冰话术（一键复制或带入会话/邮件） -->
+            <Popover
+              v-if="aiHealth.configured"
+              :open="pitchOpen"
+              trigger="click"
+              placement="bottomLeft"
+              @open-change="openPitchPopover"
+            >
+              <template #content>
+                <div class="w-80 p-1">
+                  <div class="mb-1.5 flex items-center justify-between">
+                    <span class="inline-flex items-center gap-1 text-[12px] font-bold text-[#7C3AED]">
+                      <IconifyIcon icon="lucide:sparkles" class="size-3.5" />
+                      AI 针对性追单话术（{{ stageMeta.label }}）
+                    </span>
+                    <button
+                      type="button"
+                      class="cursor-pointer border-0 bg-transparent p-0 text-[11px] font-medium text-[#0071E3] hover:underline"
+                      :disabled="pitchLoading"
+                      @click="handleGeneratePitch()"
+                    >
+                      {{ pitchLoading ? '生成中…' : '换一版' }}
+                    </button>
+                  </div>
+                  <div v-if="pitchLoading && !pitchResult" class="py-6 text-center text-xs text-[#86868B]">
+                    <Spin size="small" />
+                    <div class="mt-1.5">正在结合客户背调与本厂赢单经验撰写…</div>
+                  </div>
+                  <template v-else-if="pitchResult">
+                    <div
+                      v-if="pitchResult.strategyNote"
+                      class="mb-1.5 rounded-lg bg-[#FAF8FF] px-2.5 py-1.5 text-[11.5px] text-[#5B21B6]"
+                    >
+                      策略：{{ pitchResult.strategyNote }}
+                    </div>
+                    <div class="max-h-44 overflow-auto whitespace-pre-wrap rounded-xl border border-solid border-black/[0.06] bg-[#F9F9FB] p-2.5 text-[12.5px] leading-relaxed text-[#1D1D1F]">
+                      {{ pitchResult.message }}
+                    </div>
+                    <div class="mt-2.5 flex items-center justify-between gap-1.5">
+                      <button
+                        type="button"
+                        class="cd-mini-btn"
+                        @click="copyText(pitchResult.message, '追单话术')"
+                      >
+                        复制话术
+                      </button>
+                      <div class="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          class="cd-mini-btn"
+                          @click="sendPitchViaMail"
+                        >
+                          带入邮件 ›
+                        </button>
+                        <button
+                          type="button"
+                          class="cd-mini-btn cd-mini-btn--primary"
+                          @click="sendPitchViaIm"
+                        >
+                          带入会话 ›
+                        </button>
+                      </div>
+                    </div>
+                  </template>
+                </div>
+              </template>
+              <button
+                type="button"
+                class="cd-act !border-[#8B5CF6]/25 !bg-[#FAF5FF] !text-[#7C3AED]"
+              >
+                <IconifyIcon icon="lucide:sparkles" class="size-3.5" />
+                <span>AI 追单话术</span>
+              </button>
+            </Popover>
+
             <!-- 直观设置下次跟进提醒日期 -->
             <Popover
               v-model:open="headerRemindOpen"
@@ -1187,6 +1380,15 @@ defineExpose({
                 核心交易备忘
               </span>
               <div class="flex items-center gap-1.5">
+                <button
+                  v-if="!boardEditing && aiHealth.configured && channelItems.length > 0"
+                  type="button"
+                  class="cd-mini-btn !text-[#7C3AED]"
+                  :disabled="boardAiExtracting"
+                  @click="handleAiExtractBoard"
+                >
+                  {{ boardAiExtracting ? '提炼中…' : '✦ AI 提炼' }}
+                </button>
                 <button
                   v-if="!boardEditing"
                   type="button"

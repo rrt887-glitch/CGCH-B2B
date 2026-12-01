@@ -5,6 +5,7 @@ import {
   corporateDomain,
   countryFlag,
   countryFromPhoneDigits,
+  detectSuggestedFollowUpDate,
   extractDealHintsFromTexts,
   extractStructuredLeadFromChat,
   formatDealMoney,
@@ -114,5 +115,28 @@ describe('CRM foreign-trade deal-meta engine', () => {
     expect(lead.product).toBe('Hair growth cap');
     expect(lead.quantity).toBe('500 units');
     expect(lead.requirements).toContain('Custom logo');
+  });
+
+  it('detects buyer follow-up dates while ignoring order lead-time phrases', () => {
+    const base = '2026-12-01T09:00:00+08:00'; // Tuesday
+    const mon = detectSuggestedFollowUpDate(
+      'I will check with my partner next Monday and confirm.',
+      base,
+    );
+    expect(mon?.dateStr).toBe('2026-12-07');
+
+    const rel = detectSuggestedFollowUpDate('Please ping me in 3 days', base);
+    expect(rel?.dateStr).toBe('2026-12-04');
+
+    const zh = detectSuggestedFollowUpDate('我明天跟合伙人确认后回复你', base);
+    expect(zh?.dateStr).toBe('2026-12-02');
+
+    // Shipping requirement "within two weeks" should NOT false-trigger a follow-up date
+    expect(
+      detectSuggestedFollowUpDate(
+        'Purchase Requirements: Custom logo; shipment required within two weeks',
+        base,
+      ),
+    ).toBeUndefined();
   });
 });
