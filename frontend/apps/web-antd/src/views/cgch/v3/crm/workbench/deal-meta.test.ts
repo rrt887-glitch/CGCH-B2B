@@ -64,12 +64,29 @@ describe('CRM foreign-trade deal-meta engine', () => {
     expect(hints.sampleInfo).toContain('DHL');
   });
 
-  it('flags overdue and stagnant stages accurately', () => {
+  it('flags overdue reminders and respects clearedNextTime cleanly', () => {
     const overdue = analyzeCustomerHealth({
       stage: 2,
       contactNextTime: '2020-01-01T10:00:00Z',
     });
     expect(overdue.overdueDays).toBeGreaterThan(0);
     expect(overdue.nextTone).toBe('red');
+
+    const clearedBoard = parseDealBoard(
+      serializeDealBoard({
+        currency: 'USD',
+        productQty: '',
+        quoteTerms: '',
+        sampleInfo: '',
+        note: '',
+        clearedNextTime: '2020-01-01',
+      }),
+    );
+    const afterClear = analyzeCustomerHealth(
+      { stage: 2, contactNextTime: '2020-01-01T10:00:00Z' },
+      clearedBoard,
+    );
+    expect(afterClear.overdueDays).toBe(0);
+    expect(afterClear.nextLabel).toBe('');
   });
 });

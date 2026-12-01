@@ -1,9 +1,9 @@
 <script lang="ts" setup>
 /**
- * 右侧滑出式 360° 客户全景抽屉（Apple Inspector + Twenty CRM 深度打磨版）：
- * - 顶部名片：一键复制邮箱/WhatsApp、买家当地日夜时钟、星标关注、🔒 公海保护锁、AI 托管开关、键盘 ↑/↓ 秒切客户
- * - 中部常驻：6 步可点击阶段条 + 4 格「📌 商务黑板」（支持一键从聊天智能提取报价/数量/快递单号）
- * - 四合一页签：沟通与跟进时间轴 / AI 深度背调 / 档案与多决策人名片夹 / 成交订单（支持直接编辑订单）
+ * 右侧滑出式客户详情抽屉（极简清爽版）：
+ * - 头部减负：主按钮只保留 3 个核心高频动作（发消息 / 发邮件 / 记订单）+ 直观的「📅 跟进提醒日期」，其余低频操作全部收纳进「⋯ 更多」菜单
+ * - 去黑话：将晦涩的“商务黑板”与“智能提取”简化为直白的「核心交易备忘（意向产品 · 报价/样品 · 预估金额）」
+ * - 暂缓一键切换，无需繁琐必选原因；备用联系人默认收起，保持页面清爽一眼到底
  */
 import type { ChannelResearchApi } from '#/api/channel/research';
 import type { CgchCrmApi } from '#/api/crm/cgch';
@@ -27,16 +27,19 @@ import {
   Checkbox,
   DatePicker,
   Drawer,
+  Dropdown,
   Empty,
   Input,
   InputNumber,
+  Menu,
+  MenuDivider,
+  MenuItem,
   message,
   Modal,
   Popconfirm,
   Popover,
   Select,
   Spin,
-  Switch,
   Tooltip,
 } from 'ant-design-vue';
 import dayjs from 'dayjs';
@@ -87,13 +90,12 @@ import {
   corporateDomain,
   countryFlag,
   CURRENCIES,
-  extractDealHintsFromTexts,
   formatDealMoney,
   getBuyerLocalClock,
   getStageMeta,
-  LOST_REASONS,
   parseDealBoard,
   PIPELINE_STAGES,
+  serializeDealBoard,
 } from './deal-meta';
 
 interface TimelineChannelItem {
@@ -135,7 +137,7 @@ const loading = ref(false);
 const detail = ref<null | Record<string, any>>(null);
 const subTab = ref<'orders' | 'profile' | 'research' | 'timeline'>('timeline');
 
-// 商务黑板编辑态
+// 核心交易备忘编辑态
 const boardEditing = ref(false);
 const boardSaving = ref(false);
 const boardForm = reactive({
@@ -146,11 +148,12 @@ const boardForm = reactive({
   sampleInfo: '',
 });
 
-// 暂缓归档弹窗态
-const archivePopOpen = ref(false);
-const selectedLostReason = ref(LOST_REASONS[0]!);
+// 顶部快捷设置下次跟进日期浮窗
+const headerRemindOpen = ref(false);
+const headerRemindDate = ref('');
+const headerRemindSaving = ref(false);
 
-// 融合时间轴 & 5 秒极速跟进
+// 融合时间轴 & 写跟进
 const timelineLoading = ref(false);
 const channelItems = ref<TimelineChannelItem[]>([]);
 const followUpItems = ref<any[]>([]);
@@ -160,21 +163,13 @@ const followQuickKey = ref<'2w' | '3d' | 'custom' | 'mon' | 'tmr'>('3d');
 const followCustomDate = ref(dayjs().add(3, 'day').format('YYYY-MM-DD'));
 const submittingFollow = ref(false);
 
-const FOLLOW_TEMPLATES = [
-  '已发送产品目录与阶梯报价单，待买家反馈',
-  '买家询问定制 Logo 与包装起订量，已回复方案',
-  '样品已安排寄出并同步单号，提醒留意签收',
-  '已发送形式发票 PI，跟进首笔定金水单',
-  'WhatsApp 语音沟通顺畅，确认下周复盘采购计划',
-];
-
 // AI 背调
 const researchLoading = ref(false);
 const researchRunning = ref(false);
 const latestResearch = ref<ChannelResearchApi.Research | null>(null);
 let researchTimer: null | ReturnType<typeof setInterval> = null;
 
-// 客户档案编辑（精简掉冗余的「客户分组」，统一使用彩色标签）
+// 客户资料编辑
 const profileSaving = ref(false);
 const profileForm = reactive({
   name: '',
@@ -189,23 +184,17 @@ const profileForm = reactive({
   note: '',
 });
 
-// 企业多决策人名片夹（采购 / 老板 / 财务 / 工程师）
+// 备用联系人（默认收起，保持页面简洁）
 const contacts = ref<any[]>([]);
 const contactAddOpen = ref(false);
 const contactSaving = ref(false);
 const contactForm = reactive({
   name: '',
-  post: 'Purchasing Manager',
+  post: '',
   email: '',
   whatsapp: '',
   master: false,
 });
-const POST_PRESETS = [
-  'Purchasing Manager',
-  'CEO / Founder',
-  'Product / QC Engineer',
-  'Finance / Logistics',
-];
 
 // 订单列表
 const ordersLoading = ref(false);
@@ -245,7 +234,6 @@ const latestMailId = computed(
   () => channelItems.value.find((i) => i.channel === 'mail' && i.mailId)?.mailId,
 );
 
-/** 合并沟通记录与人工跟进记录，按时间倒序展示 */
 const unifiedStream = computed(() => {
   const merged: Array<{
     ai?: boolean;
@@ -269,10 +257,10 @@ const unifiedStream = computed(() => {
       whatsapp: 'WhatsApp',
       messenger: 'Facebook',
       instagram: 'Instagram',
-      web: '官网在线客服',
+      web: '官网客服',
       youtube: 'YouTube',
       tiktok: 'TikTok',
-      mail: '邮件往来',
+      mail: '邮件',
     };
     channelItems.value.forEach((m, idx) => {
       const ts = dayjs(m.time as any).isValid() ? dayjs(m.time as any).valueOf() : 0;
@@ -303,7 +291,7 @@ const unifiedStream = computed(() => {
         kind: 'followup',
         followupId: f.id,
         ts,
-        platformLabel: '业务跟进记录',
+        platformLabel: '跟进小记',
         creator: f.creatorName || '我方跟进',
         content: f.content || '',
         nextTime: f.nextTime,
@@ -335,6 +323,11 @@ function syncFormsFromDetail(d: Record<string, any>) {
   boardForm.productQty = b.productQty || '';
   boardForm.quoteTerms = b.quoteTerms || '';
   boardForm.sampleInfo = b.sampleInfo || '';
+
+  headerRemindDate.value =
+    d.contactNextTime && dayjs(d.contactNextTime).isValid()
+      ? dayjs(d.contactNextTime).format('YYYY-MM-DD')
+      : dayjs().add(3, 'day').format('YYYY-MM-DD');
 
   profileForm.name = d.name || '';
   profileForm.companyName = d.companyName || '';
@@ -393,7 +386,6 @@ async function handleCreateContact() {
       ownerUserId: detail.value.ownerUserId || userStore.userInfo?.id || 1,
       post: contactForm.post.trim() || undefined,
       email: rawEmail && rawEmail.includes('@') ? rawEmail : undefined,
-      // 借用无国内手机号正则限制的 wechat 字段安全存放海外 WhatsApp / 电话
       wechat: rawWa || undefined,
       master: contactForm.master,
     } as any);
@@ -401,7 +393,7 @@ async function handleCreateContact() {
     contactAddOpen.value = false;
     Object.assign(contactForm, {
       name: '',
-      post: 'Purchasing Manager',
+      post: '',
       email: '',
       whatsapp: '',
       master: false,
@@ -482,7 +474,7 @@ function startResearchPoll(researchId: number) {
         researchRunning.value = false;
         stopResearchPoll();
         if (r.status === 'done') {
-          message.success('AI 深度背调已完成');
+          message.success('AI 背调已完成');
           emit('changed');
         }
       }
@@ -514,6 +506,52 @@ async function handleDeleteOrder(orderId: number) {
   emit('changed');
 }
 
+/** 顶部直观修改下次跟进提醒日期 */
+async function handleSaveHeaderRemind(dateStr: string | null) {
+  if (!detail.value) return;
+  headerRemindSaving.value = true;
+  try {
+    const curBoard = parseDealBoard(detail.value.remark);
+    if (!dateStr) {
+      const clearedStamp = detail.value.contactNextTime
+        ? dayjs(detail.value.contactNextTime).format('YYYY-MM-DD')
+        : '';
+      const nextRemark = serializeDealBoard({
+        ...curBoard,
+        clearedNextTime: clearedStamp || undefined,
+      });
+      const payload = buildSafeCustomerPayload(detail.value, {
+        contactNextTime: null,
+        remark: nextRemark,
+      });
+      payload.contactNextTime = null;
+      await updateCustomer(payload as any);
+      detail.value.contactNextTime = null;
+      detail.value.remark = nextRemark;
+      headerRemindOpen.value = false;
+      message.success('已清除跟进提醒');
+      emit('changed');
+      return;
+    }
+    const nextMoment = dayjs(dateStr).hour(10).minute(0).second(0);
+    const cleanedRemark = curBoard.clearedNextTime
+      ? serializeDealBoard({ ...curBoard, clearedNextTime: undefined })
+      : detail.value.remark;
+    const payload = buildSafeCustomerPayload(detail.value, {
+      contactNextTime: nextMoment.toDate(),
+      remark: cleanedRemark,
+    });
+    await updateCustomer(payload as any);
+    detail.value.contactNextTime = nextMoment.toISOString();
+    detail.value.remark = cleanedRemark;
+    headerRemindOpen.value = false;
+    message.success(`已设提醒：${nextMoment.format('MM-DD')} 跟进`);
+    emit('changed');
+  } finally {
+    headerRemindSaving.value = false;
+  }
+}
+
 /** 切换阶段 */
 async function handleStageSelect(stageVal: number) {
   if (!detail.value) return;
@@ -534,34 +572,34 @@ async function handleToggleStar() {
   const next = !detail.value.starred;
   await toggleCustomerStarred(detail.value.id, next);
   detail.value.starred = next;
-  message.success(next ? '已设为星标重点客户' : '已取消星标');
+  message.success(next ? '已加入「星标重点」' : '已取消星标');
   emit('changed');
 }
 
-/** 🔒 公海保护锁（大单长周期豁免自动掉公海） */
+/** 公海保护锁（收纳在更多菜单中） */
 async function handleToggleLock() {
   if (!detail.value) return;
   const next = !detail.value.lockStatus;
   await lockCustomer(detail.value.id, next);
   detail.value.lockStatus = next;
   message.success(
-    next ? '已开启锁定保护，该客户不会自动掉入公海' : '已解除公海保护锁',
+    next ? '已锁定保护，该客户不会自动掉入公海' : '已解除公海锁定',
   );
   emit('changed');
 }
 
-/** AI 托管接待开关 */
-async function handleToggleAiHosted(checked: any) {
+/** AI 托管接待开关（收纳在更多菜单中） */
+async function handleToggleAiHosted() {
   if (!detail.value) return;
-  const val = Boolean(checked);
+  const val = !detail.value.aiHosted;
   const payload = buildSafeCustomerPayload(detail.value, { aiHosted: val });
   await updateCustomer(payload as any);
   detail.value.aiHosted = val;
-  message.success(val ? '已开启 AI 数字员工自动接待' : '已切换为人工优先接待');
+  message.success(val ? '已开启 AI 自动接待' : '已关闭 AI 自动接待');
   emit('changed');
 }
 
-/** 保存 4 格商务黑板 */
+/** 保存核心交易备忘 */
 async function handleSaveBoard() {
   if (!detail.value) return;
   boardSaving.value = true;
@@ -574,64 +612,25 @@ async function handleSaveBoard() {
       sampleInfo: boardForm.sampleInfo,
     });
     boardEditing.value = false;
-    message.success('商务黑板已保存');
+    message.success('交易备忘已保存');
     emit('changed');
   } finally {
     boardSaving.value = false;
   }
 }
 
-/** ✦ 一键从沟通记录与跟进中智能提取报价/数量/快递单号 */
-async function handleAutoExtractBoard() {
+/** 一键暂缓 / 一键恢复跟进（无需繁琐必选原因） */
+async function handleToggleArchive() {
   if (!detail.value) return;
-  const texts: string[] = [
-    detail.value.contactLastContent || '',
-    ...channelItems.value.map((i) => `${i.subject || ''} ${i.text || ''}`),
-    ...followUpItems.value.map((f) => f.content || ''),
-  ];
-  const hints = extractDealHintsFromTexts(texts);
-  if (
-    !hints.amount &&
-    !hints.productQty &&
-    !hints.quoteTerms &&
-    !hints.sampleInfo
-  ) {
-    boardEditing.value = true;
-    message.info('暂未在沟通文本中识别到明确报价/数量格式，您可直接手动填写');
-    return;
-  }
-  if (hints.currency) boardForm.currency = hints.currency;
-  if (hints.amount && !boardForm.amount) boardForm.amount = hints.amount;
-  if (hints.productQty && !boardForm.productQty) boardForm.productQty = hints.productQty;
-  if (hints.quoteTerms) boardForm.quoteTerms = hints.quoteTerms;
-  if (hints.sampleInfo) boardForm.sampleInfo = hints.sampleInfo;
-  boardEditing.value = true;
-  message.success('已从沟通记录提取关键线索，请核对后点保存');
-}
-
-/** 暂缓归档 / 恢复跟进 */
-async function handleArchiveConfirm() {
-  if (!detail.value) return;
+  const nextArchived = !board.value.archived;
   await saveCustomerDealBoard(detail.value, {
-    archived: true,
-    lostReason: selectedLostReason.value,
-  });
-  archivePopOpen.value = false;
-  message.success(`已归入「暂缓/流失」（原因：${selectedLostReason.value}）`);
-  emit('changed');
-}
-
-async function handleRestoreActive() {
-  if (!detail.value) return;
-  await saveCustomerDealBoard(detail.value, {
-    archived: false,
+    archived: nextArchived,
     lostReason: '',
   });
-  message.success('已恢复到活跃跟进管道');
+  message.success(nextArchived ? '已移入「已暂缓」列表' : '已恢复到正常跟进管道');
   emit('changed');
 }
 
-/** 计算下次跟进时间 */
 function resolveNextFollowTime(): dayjs.Dayjs {
   const base = dayjs().hour(10).minute(0).second(0);
   if (followQuickKey.value === 'tmr') return base.add(1, 'day');
@@ -646,11 +645,10 @@ function resolveNextFollowTime(): dayjs.Dayjs {
   return custom.isValid() ? custom : base.add(3, 'day');
 }
 
-/** 5 秒极速提交跟进记录 */
 async function handleAddFollowUp() {
   if (!detail.value) return;
   if (!followNote.value.trim()) {
-    message.warning('请输入简短跟进进展');
+    message.warning('请输入简短跟进内容');
     return;
   }
   submittingFollow.value = true;
@@ -664,7 +662,7 @@ async function handleAddFollowUp() {
     followNote.value = '';
     detail.value.contactNextTime = nextMoment.toISOString();
     detail.value.contactLastTime = new Date().toISOString();
-    message.success(`跟进已记录，下次提醒：${nextMoment.format('MM-DD')}`);
+    message.success(`跟进已保存，下次提醒：${nextMoment.format('MM-DD')}`);
     await loadTimeline(detail.value.id);
     emit('changed');
   } finally {
@@ -679,7 +677,6 @@ async function handleDeleteFollowUp(fuId?: number) {
   await loadTimeline(detail.value.id);
 }
 
-/** 发起与同步 AI 背调 */
 async function handleTriggerResearch() {
   if (!detail.value) return;
   researchRunning.value = true;
@@ -689,7 +686,7 @@ async function handleTriggerResearch() {
       companyName: detail.value.companyName || detail.value.name,
       website: detail.value.website || undefined,
     });
-    message.success('已启动 AI 深度背调，预计 15~30 秒完成');
+    message.success('已启动 AI 背调，预计 15~30 秒完成');
     if (rid) startResearchPoll(rid);
   } catch {
     researchRunning.value = false;
@@ -700,13 +697,12 @@ async function handleApplyResearch() {
   if (!latestResearch.value?.id || !detail.value) return;
   const updated = await applyResearch(latestResearch.value.id);
   message.success(
-    updated?.length ? `已补全字段：${updated.join('、')}` : '档案已是最新信息',
+    updated?.length ? `已补全字段：${updated.join('、')}` : '资料已是最新信息',
   );
   await loadCustomerAll(detail.value.id);
   emit('changed');
 }
 
-/** 保存客户档案与彩色标签 */
 async function handleSaveProfile() {
   if (!detail.value) return;
   if (!profileForm.name.trim()) {
@@ -742,14 +738,13 @@ async function handleSaveProfile() {
       detail.value = fresh;
       syncFormsFromDetail(fresh);
     }
-    message.success('客户档案与标签已保存');
+    message.success('客户资料已保存');
     emit('changed');
   } finally {
     profileSaving.value = false;
   }
 }
 
-/** 快捷跳转消息 / 邮件 */
 function jumpToIm() {
   if (latestImConvId.value) {
     router.push({
@@ -790,7 +785,6 @@ function jumpToMessageItem(item: {
   }
 }
 
-/** 放入公海 & 转交负责人 */
 async function handlePutPool() {
   if (!detail.value) return;
   await putCustomerPool(detail.value.id);
@@ -835,7 +829,6 @@ function fmtStreamTime(ts: number) {
     : d.format('YYYY-MM-DD HH:mm');
 }
 
-/** 键盘 ↑ / ↓ 连续批阅客户 */
 function onKeydown(e: KeyboardEvent) {
   if (!props.open) return;
   const tag = (e.target as HTMLElement | null)?.tagName;
@@ -880,7 +873,7 @@ defineExpose({
 <template>
   <Drawer
     :open="open"
-    :width="700"
+    :width="680"
     placement="right"
     :closable="false"
     root-class-name="crm-360-drawer"
@@ -888,7 +881,7 @@ defineExpose({
   >
     <Spin :spinning="loading" wrapper-class-name="cd-spin-root">
       <div v-if="detail" class="cd-shell">
-        <!-- ==================== 1. 顶部毛玻璃名片头 ==================== -->
+        <!-- ==================== 1. 清爽名片头 ==================== -->
         <header class="cd-header">
           <div class="flex items-start justify-between gap-3">
             <div class="flex min-w-0 items-center gap-3">
@@ -908,46 +901,26 @@ defineExpose({
                     type="button"
                     class="cd-star-btn"
                     :class="{ on: detail.starred }"
-                    :title="detail.starred ? '取消星标关注' : '设为星标重点客户'"
+                    :title="detail.starred ? '取消星标重点' : '设为星标重点客户'"
                     @click="handleToggleStar"
                   >
                     <IconifyIcon icon="lucide:star" class="size-4" />
                   </button>
-                  <Tooltip
-                    :title="
-                      detail.lockStatus
-                        ? '已开启公海保护锁（点击解锁）'
-                        : '点亮保护锁，防止长周期大客户自动掉入公海'
-                    "
-                  >
-                    <button
-                      type="button"
-                      class="cd-star-btn"
-                      :class="{ 'is-locked': detail.lockStatus }"
-                      @click="handleToggleLock"
-                    >
-                      <IconifyIcon
-                        :icon="detail.lockStatus ? 'lucide:lock' : 'lucide:lock-open'"
-                        class="size-3.5"
-                      />
-                    </button>
-                  </Tooltip>
                   <span
                     v-if="board.archived"
                     class="rounded-full bg-[#F2F2F7] px-2.5 py-0.5 text-[11px] font-semibold text-[#6E6E73]"
                   >
-                    ⏸ 已暂缓 · {{ board.lostReason || '归档' }}
+                    ⏸ 已暂缓跟进
                   </span>
                   <span
-                    v-else-if="health"
-                    class="cd-health-pill"
-                    :class="`cd-health-pill--${health.nextTone}`"
+                    v-if="detail.lockStatus"
+                    class="rounded-full bg-[#E8F2FF] px-2 py-0.5 text-[10.5px] font-semibold text-[#0071E3]"
                   >
-                    {{ health.nextLabel }}
+                    🔒 免掉公海
                   </span>
                 </div>
 
-                <!-- 公司、当地时钟、一键复制联系方式胶囊 -->
+                <!-- 公司、当地时间、一键复制邮箱/电话 -->
                 <div class="mt-1 flex flex-wrap items-center gap-1.5 text-[12px] text-[#6E6E73]">
                   <span v-if="detail.companyName" class="font-medium text-[#3A3A3C]">
                     {{ detail.companyName }}
@@ -969,10 +942,9 @@ defineExpose({
                     v-if="detail.email"
                     type="button"
                     class="cd-copy-pill"
-                    title="点击复制买家邮箱"
-                    @click="copyText(detail.email, '买家邮箱')"
+                    title="点击复制邮箱"
+                    @click="copyText(detail.email, '邮箱')"
                   >
-                    <IconifyIcon icon="lucide:mail" class="size-3" />
                     <span class="max-w-40 truncate">{{ detail.email }}</span>
                     <IconifyIcon icon="lucide:copy" class="size-2.5 opacity-60" />
                   </button>
@@ -981,10 +953,9 @@ defineExpose({
                     v-if="detail.whatsapp || detail.mobile"
                     type="button"
                     class="cd-copy-pill"
-                    title="点击复制 WhatsApp / 电话"
+                    title="点击复制号码"
                     @click="copyText(detail.whatsapp || detail.mobile, '号码')"
                   >
-                    <IconifyIcon icon="lucide:phone" class="size-3" />
                     <span>{{ detail.whatsapp || detail.mobile }}</span>
                     <IconifyIcon icon="lucide:copy" class="size-2.5 opacity-60" />
                   </button>
@@ -992,7 +963,6 @@ defineExpose({
               </div>
             </div>
 
-            <!-- 右上角翻页器（支持键盘 ↑ / ↓） & 关闭 -->
             <div class="flex shrink-0 items-center gap-1.5">
               <Tooltip title="上一位客户 (↑)">
                 <button
@@ -1017,7 +987,7 @@ defineExpose({
               <button
                 type="button"
                 class="cd-icon-btn"
-                title="关闭抽屉 (Esc)"
+                title="关闭"
                 @click="emit('update:open', false)"
               >
                 <IconifyIcon icon="lucide:x" class="size-4" />
@@ -1025,21 +995,20 @@ defineExpose({
             </div>
           </div>
 
-          <!-- 同企业撞单预警横幅 -->
           <div v-if="board.collisionHint" class="cd-collision-alert">
             <IconifyIcon icon="lucide:shield-alert" class="size-4 shrink-0" />
-            <span>防撞单提醒：{{ board.collisionHint }}（企业域名 {{ corpDomain || '相同' }}）</span>
+            <span>同企业提醒：{{ board.collisionHint }}（{{ corpDomain || '相同域名' }}）</span>
           </div>
 
-          <!-- 快捷动作胶囊条 -->
-          <div class="mt-3 flex flex-wrap items-center gap-1.5">
+          <!-- 精简主操作栏：3 个核心按钮 + 直观「📅 跟进提醒」 + 「⋯ 更多」收纳菜单 -->
+          <div class="mt-3 flex flex-wrap items-center gap-2">
             <button type="button" class="cd-act cd-act--primary" @click="jumpToIm">
               <IconifyIcon icon="lucide:message-circle" class="size-3.5" />
-              <span>进会话</span>
+              <span>发消息</span>
             </button>
             <button type="button" class="cd-act" @click="jumpToMail">
               <IconifyIcon icon="lucide:mail" class="size-3.5" />
-              <span>写邮件</span>
+              <span>发邮件</span>
             </button>
             <button
               type="button"
@@ -1049,101 +1018,140 @@ defineExpose({
               <IconifyIcon icon="lucide:receipt" class="size-3.5" />
               <span>登记订单</span>
             </button>
-            <button
-              type="button"
-              class="cd-act cd-act--purple"
-              @click="router.push({ path: '/v3/crm', query: { tab: 'salesmind', sub: 'wake' } })"
-            >
-              <IconifyIcon icon="lucide:sparkles" class="size-3.5" />
-              <span>AI 唤醒</span>
-            </button>
 
-            <!-- 暂缓归档 / 恢复 -->
-            <button
-              v-if="board.archived"
-              type="button"
-              class="cd-act"
-              @click="handleRestoreActive"
-            >
-              <IconifyIcon icon="lucide:rotate-ccw" class="size-3.5" />
-              <span>恢复跟进</span>
-            </button>
+            <!-- 直观设置下次跟进提醒日期 -->
             <Popover
-              v-else
-              v-model:open="archivePopOpen"
+              v-model:open="headerRemindOpen"
               trigger="click"
-              placement="bottomRight"
+              placement="bottom"
             >
               <template #content>
-                <div class="w-64 p-1">
-                  <div class="mb-2 text-[12px] font-semibold text-[#1D1D1F]">
-                    选择暂缓原因（沉淀供后续 AI 唤醒）
+                <div class="w-60 p-1">
+                  <div class="mb-1.5 text-[12px] font-bold text-[#1D1D1F]">
+                    预约下次跟进提醒
                   </div>
-                  <div class="flex flex-col gap-1">
+                  <div class="grid grid-cols-4 gap-1">
                     <button
-                      v-for="r in LOST_REASONS"
-                      :key="r"
+                      v-for="d in [
+                        { l: '明天', v: 1 },
+                        { l: '3天后', v: 3 },
+                        { l: '一周后', v: 7 },
+                        { l: '两周后', v: 14 },
+                      ]"
+                      :key="d.v"
                       type="button"
-                      class="rounded-lg px-2.5 py-1.5 text-left text-[12px] transition"
-                      :class="
-                        selectedLostReason === r
-                          ? 'bg-[#E8F2FF] font-semibold text-[#0071E3]'
-                          : 'text-[#3A3A3C] hover:bg-[#F2F2F7]'
+                      class="cd-quick-day"
+                      :disabled="headerRemindSaving"
+                      @click="
+                        handleSaveHeaderRemind(
+                          dayjs().add(d.v, 'day').format('YYYY-MM-DD'),
+                        )
                       "
-                      @click="selectedLostReason = r"
                     >
-                      {{ r }}
+                      {{ d.l }}
                     </button>
                   </div>
-                  <div class="mt-2.5 flex justify-end gap-1.5">
+                  <div class="mt-2 flex gap-1.5">
+                    <DatePicker
+                      v-model:value="headerRemindDate"
+                      size="small"
+                      value-format="YYYY-MM-DD"
+                      format="YYYY-MM-DD"
+                      :allow-clear="false"
+                      class="flex-1"
+                    />
                     <button
                       type="button"
-                      class="cd-act"
-                      @click="archivePopOpen = false"
+                      class="cd-act cd-act--primary !h-7"
+                      :disabled="headerRemindSaving"
+                      @click="handleSaveHeaderRemind(headerRemindDate)"
                     >
-                      取消
+                      确定
                     </button>
+                  </div>
+                  <div v-if="health?.nextLabel && !board.archived" class="mt-1.5 text-right">
                     <button
                       type="button"
-                      class="cd-act cd-act--primary"
-                      @click="handleArchiveConfirm"
+                      class="cursor-pointer border-none bg-transparent p-0 text-[11px] text-[#86868B] hover:text-[#D70015]"
+                      @click="handleSaveHeaderRemind(null)"
                     >
-                      确认归档
+                      清除提醒
                     </button>
                   </div>
                 </div>
               </template>
-              <button type="button" class="cd-act">
-                <IconifyIcon icon="lucide:pause-circle" class="size-3.5" />
-                <span>暂缓</span>
+              <button
+                type="button"
+                class="cd-act"
+                :class="{
+                  'cd-act--red': health?.nextTone === 'red',
+                  'cd-act--amber': health?.nextTone === 'amber',
+                }"
+              >
+                <IconifyIcon icon="lucide:calendar-clock" class="size-3.5" />
+                <span>
+                  {{ health?.nextLabel || '设跟进提醒' }}
+                </span>
               </button>
             </Popover>
 
-            <button type="button" class="cd-act" @click="openTransferModal">
-              <IconifyIcon icon="lucide:arrow-right-left" class="size-3.5" />
-              <span>转交</span>
-            </button>
-
-            <Popconfirm
-              title="确定将该客户放回公海池吗？"
-              ok-text="放回公海"
-              cancel-text="取消"
-              @confirm="handlePutPool"
-            >
-              <button type="button" class="cd-act cd-act--subtle">
-                <IconifyIcon icon="lucide:globe" class="size-3.5" />
-                <span>退公海</span>
+            <!-- 低频管理操作全部收纳进右侧「更多」菜单 -->
+            <Dropdown trigger="click" placement="bottomRight">
+              <button type="button" class="cd-act ml-auto">
+                <IconifyIcon icon="lucide:ellipsis" class="size-4" />
+                <span>更多</span>
               </button>
-            </Popconfirm>
-
-            <div class="ml-auto flex items-center gap-1.5 text-[11.5px] text-[#6E6E73]">
-              <span>AI 托管</span>
-              <Switch
-                size="small"
-                :checked="Boolean(detail.aiHosted)"
-                @change="handleToggleAiHosted"
-              />
-            </div>
+              <template #overlay>
+                <Menu>
+                  <MenuItem key="transfer" @click="openTransferModal">
+                    <span class="inline-flex items-center gap-2">
+                      <IconifyIcon icon="lucide:arrow-right-left" class="size-3.5" />
+                      转交给其他成员（当前：{{ detail.ownerUserName || '未分配' }}）
+                    </span>
+                  </MenuItem>
+                  <MenuItem key="archive" @click="handleToggleArchive">
+                    <span class="inline-flex items-center gap-2">
+                      <IconifyIcon
+                        :icon="board.archived ? 'lucide:rotate-ccw' : 'lucide:pause-circle'"
+                        class="size-3.5"
+                      />
+                      {{ board.archived ? '恢复到正常跟进管道' : '标记为已暂缓客户' }}
+                    </span>
+                  </MenuItem>
+                  <MenuItem key="ai" @click="handleToggleAiHosted">
+                    <span class="inline-flex items-center gap-2">
+                      <IconifyIcon icon="lucide:bot" class="size-3.5" />
+                      {{ detail.aiHosted ? '关闭 AI 自动接待（当前已开启）' : '开启 AI 自动接待' }}
+                    </span>
+                  </MenuItem>
+                  <MenuItem key="lock" @click="handleToggleLock">
+                    <span class="inline-flex items-center gap-2">
+                      <IconifyIcon
+                        :icon="detail.lockStatus ? 'lucide:lock-open' : 'lucide:lock'"
+                        class="size-3.5"
+                      />
+                      {{ detail.lockStatus ? '解除免掉公海保护' : '锁定客户（免自动掉入公海）' }}
+                    </span>
+                  </MenuItem>
+                  <MenuItem
+                    key="wake"
+                    @click="router.push({ path: '/v3/crm', query: { tab: 'salesmind', sub: 'wake' } })"
+                  >
+                    <span class="inline-flex items-center gap-2">
+                      <IconifyIcon icon="lucide:sparkles" class="size-3.5" />
+                      去 AI 客户唤醒发信
+                    </span>
+                  </MenuItem>
+                  <MenuDivider />
+                  <MenuItem key="pool" @click="handlePutPool">
+                    <span class="inline-flex items-center gap-2 text-[#D70015]">
+                      <IconifyIcon icon="lucide:globe" class="size-3.5" />
+                      退回客户公海池
+                    </span>
+                  </MenuItem>
+                </Menu>
+              </template>
+            </Dropdown>
           </div>
 
           <!-- 6 步可点击阶段进度条 -->
@@ -1172,30 +1180,20 @@ defineExpose({
 
         <!-- ==================== 2. 滚动主体区 ==================== -->
         <div class="cd-scroll">
-          <!-- 📌 4 格商务黑板（Deal Snapshot） -->
+          <!-- 直白简洁的「交易备忘」（去掉晦涩的“商务黑板”与鸡肋的“智能提取”） -->
           <section class="cd-board-card">
             <div class="mb-2 flex items-center justify-between">
+              <span class="text-[12.5px] font-bold text-[#1D1D1F]">
+                核心交易备忘
+              </span>
               <div class="flex items-center gap-1.5">
-                <IconifyIcon icon="lucide:layout-grid" class="size-3.5 text-[#0071E3]" />
-                <span class="text-[12.5px] font-bold text-[#1D1D1F]">商务黑板</span>
-                <span class="text-[11px] text-[#86868B]">单值 · 产品 · 条款 · 样品</span>
-              </div>
-              <div class="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  class="cd-mini-link"
-                  @click="handleAutoExtractBoard"
-                >
-                  <IconifyIcon icon="lucide:wand-sparkles" class="size-3" />
-                  <span>从聊天智能提取</span>
-                </button>
                 <button
                   v-if="!boardEditing"
                   type="button"
                   class="cd-mini-btn"
                   @click="boardEditing = true"
                 >
-                  编辑
+                  修改
                 </button>
                 <template v-else>
                   <button
@@ -1217,36 +1215,41 @@ defineExpose({
               </div>
             </div>
 
-            <div v-if="!boardEditing" class="grid grid-cols-2 gap-2" @click="boardEditing = true">
+            <div v-if="!boardEditing" class="grid grid-cols-3 gap-2" @click="boardEditing = true">
               <div class="cd-tile">
-                <span class="cd-tile-label">💰 预估单值</span>
+                <span class="cd-tile-label">意向产品与数量</span>
+                <span class="cd-tile-val">
+                  {{ board.productQty || '点击填写产品/数量…' }}
+                </span>
+              </div>
+              <div class="cd-tile">
+                <span class="cd-tile-label">报价 / 寄样进度</span>
+                <span class="cd-tile-val">
+                  {{
+                    [board.quoteTerms, board.sampleInfo].filter(Boolean).join(' · ') ||
+                    '点击填写报价或寄样单号…'
+                  }}
+                </span>
+              </div>
+              <div class="cd-tile">
+                <span class="cd-tile-label">预估订单金额</span>
                 <span class="cd-tile-val" :class="{ 'text-[#0071E3] font-bold': board.amount }">
-                  {{ board.amount ? formatDealMoney(board.amount, board.currency) : '点击填写预估单值…' }}
-                </span>
-              </div>
-              <div class="cd-tile">
-                <span class="cd-tile-label">📦 意向产品与数量</span>
-                <span class="cd-tile-val">
-                  {{ board.productQty || '点击填写产品与采购量…' }}
-                </span>
-              </div>
-              <div class="cd-tile">
-                <span class="cd-tile-label">📄 最新报价条款</span>
-                <span class="cd-tile-val">
-                  {{ board.quoteTerms || '例如 FOB Shenzhen $18.5…' }}
-                </span>
-              </div>
-              <div class="cd-tile">
-                <span class="cd-tile-label">🚚 寄样进展与单号</span>
-                <span class="cd-tile-val">
-                  {{ board.sampleInfo || '例如 DHL 单号或测款反馈…' }}
+                  {{ board.amount ? formatDealMoney(board.amount, board.currency) : '点击填写金额…' }}
                 </span>
               </div>
             </div>
 
             <div v-else class="grid grid-cols-2 gap-2.5 pt-1">
               <div>
-                <div class="mb-1 text-[11px] font-medium text-[#6E6E73]">预估单值与币种</div>
+                <div class="mb-1 text-[11px] font-medium text-[#6E6E73]">意向产品与数量</div>
+                <Input
+                  v-model:value="boardForm.productQty"
+                  size="small"
+                  placeholder="如：高速吹风机 2000台"
+                />
+              </div>
+              <div>
+                <div class="mb-1 text-[11px] font-medium text-[#6E6E73]">预估订单金额</div>
                 <div class="flex gap-1.5">
                   <Select
                     v-model:value="boardForm.currency"
@@ -1264,27 +1267,19 @@ defineExpose({
                 </div>
               </div>
               <div>
-                <div class="mb-1 text-[11px] font-medium text-[#6E6E73]">意向产品与数量</div>
-                <Input
-                  v-model:value="boardForm.productQty"
-                  size="small"
-                  placeholder="如：高速吹风机 · 2000 pcs"
-                />
-              </div>
-              <div>
                 <div class="mb-1 text-[11px] font-medium text-[#6E6E73]">最新报价条款</div>
                 <Input
                   v-model:value="boardForm.quoteTerms"
                   size="small"
-                  placeholder="如：FOB Shenzhen $18.5 · 30% T/T"
+                  placeholder="如：FOB $18.5 · 30%定金"
                 />
               </div>
               <div>
-                <div class="mb-1 text-[11px] font-medium text-[#6E6E73]">寄样进展与单号</div>
+                <div class="mb-1 text-[11px] font-medium text-[#6E6E73]">寄样进度 / 快递单号</div>
                 <Input
                   v-model:value="boardForm.sampleInfo"
                   size="small"
-                  placeholder="如：DHL 5829103812 已签收"
+                  placeholder="如：DHL 5829103812 已寄出"
                 />
               </div>
             </div>
@@ -1298,8 +1293,7 @@ defineExpose({
               :class="{ on: subTab === 'timeline' }"
               @click="subTab = 'timeline'"
             >
-              <IconifyIcon icon="lucide:history" class="size-3.5" />
-              <span>沟通与跟进</span>
+              <span>跟进与聊天</span>
               <span class="cd-subcount">{{ unifiedStream.length }}</span>
             </button>
             <button
@@ -1308,8 +1302,7 @@ defineExpose({
               :class="{ on: subTab === 'research' }"
               @click="subTab = 'research'"
             >
-              <IconifyIcon icon="lucide:radar" class="size-3.5" />
-              <span>AI 深度背调</span>
+              <span>AI 背调</span>
               <span
                 v-if="latestResearch?.status === 'done'"
                 class="size-1.5 rounded-full bg-[#34C759]"
@@ -1321,11 +1314,7 @@ defineExpose({
               :class="{ on: subTab === 'profile' }"
               @click="subTab = 'profile'"
             >
-              <IconifyIcon icon="lucide:contact-round" class="size-3.5" />
-              <span>档案与联系人</span>
-              <span v-if="contacts.length" class="cd-subcount">
-                {{ contacts.length }}
-              </span>
+              <span>客户资料</span>
             </button>
             <button
               type="button"
@@ -1333,7 +1322,6 @@ defineExpose({
               :class="{ on: subTab === 'orders' }"
               @click="subTab = 'orders'"
             >
-              <IconifyIcon icon="lucide:receipt" class="size-3.5" />
               <span>成交订单</span>
               <span v-if="customerOrders.length" class="cd-subcount">
                 {{ customerOrders.length }}
@@ -1341,35 +1329,24 @@ defineExpose({
             </button>
           </nav>
 
-          <!-- ========== Tab 1: 沟通与跟进时间轴 ========== -->
+          <!-- ========== Tab 1: 跟进与聊天 ========== -->
           <div v-if="subTab === 'timeline'" class="flex flex-col gap-3">
             <div class="cd-composer">
               <Input.TextArea
                 v-model:value="followNote"
                 :rows="2"
-                placeholder="一句话记下跟进要点（例如：客户确认样品颜色，等周五内部会议批预算）…"
+                placeholder="记一句本次沟通要点（如：已发报价单，客户反馈下周确认样品）…"
               />
-              <div class="mt-2 flex flex-wrap gap-1">
-                <button
-                  v-for="tpl in FOLLOW_TEMPLATES"
-                  :key="tpl"
-                  type="button"
-                  class="cd-tpl-chip"
-                  @click="followNote = tpl"
-                >
-                  + {{ tpl.slice(0, 12) }}…
-                </button>
-              </div>
-              <div class="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[#F2F2F7] pt-2">
+              <div class="mt-2.5 flex flex-wrap items-center justify-between gap-2">
                 <div class="flex flex-wrap items-center gap-1 text-[11.5px] text-[#6E6E73]">
-                  <span>下次提醒：</span>
+                  <span>下次跟进提醒：</span>
                   <button
                     v-for="opt in [
                       { k: 'tmr', l: '明天' },
                       { k: '3d', l: '3天后' },
                       { k: 'mon', l: '下周一' },
                       { k: '2w', l: '两周后' },
-                      { k: 'custom', l: '自选日期' },
+                      { k: 'custom', l: '选日期' },
                     ]"
                     :key="opt.k"
                     type="button"
@@ -1395,8 +1372,7 @@ defineExpose({
                   :disabled="submittingFollow"
                   @click="handleAddFollowUp"
                 >
-                  <IconifyIcon icon="lucide:send" class="size-3.5" />
-                  <span>记录跟进</span>
+                  <span>保存跟进</span>
                 </button>
               </div>
             </div>
@@ -1405,8 +1381,8 @@ defineExpose({
               <div class="flex gap-1">
                 <button
                   v-for="f in [
-                    { k: 'all', l: '全部动态' },
-                    { k: 'message', l: `渠道往来 (${channelItems.length})` },
+                    { k: 'all', l: '全部记录' },
+                    { k: 'message', l: `聊天与邮件 (${channelItems.length})` },
                     { k: 'followup', l: `跟进小记 (${followUpItems.length})` },
                   ]"
                   :key="f.k"
@@ -1431,7 +1407,7 @@ defineExpose({
               <Empty
                 v-if="!timelineLoading && unifiedStream.length === 0"
                 :image="Empty.PRESENTED_IMAGE_SIMPLE"
-                description="暂无沟通与跟进记录"
+                description="暂无聊天与跟进记录"
               />
               <div v-else class="cd-stream">
                 <div
@@ -1464,7 +1440,7 @@ defineExpose({
                         {{ item.platformLabel }}
                       </span>
                       <span v-if="item.kind === 'message'" class="font-medium text-[#3A3A3C]">
-                        {{ item.direction === 1 ? '买家来信' : item.ai ? 'AI 数字员工回复' : '我方发出' }}
+                        {{ item.direction === 1 ? '客户发来' : item.ai ? 'AI 回复' : '我方发出' }}
                       </span>
                       <span v-else class="font-medium text-[#3A3A3C]">
                         {{ item.creator }}
@@ -1477,7 +1453,7 @@ defineExpose({
                         class="ml-auto cursor-pointer border-none bg-transparent p-0 text-[11.5px] font-medium text-[#0071E3] hover:underline"
                         @click="jumpToMessageItem(item)"
                       >
-                        {{ item.channel === 'mail' ? '打开邮件 ›' : '打开会话 ›' }}
+                        {{ item.channel === 'mail' ? '查看邮件 ›' : '进入会话 ›' }}
                       </button>
                       <Popconfirm
                         v-else-if="item.kind === 'followup' && item.followupId"
@@ -1505,7 +1481,7 @@ defineExpose({
                       v-if="item.nextTime && dayjs(item.nextTime).isValid()"
                       class="mt-1.5 text-[11px] text-[#0071E3]"
                     >
-                      📅 约定下次联系：{{ dayjs(item.nextTime).format('YYYY-MM-DD') }}
+                      📅 预约下次跟进：{{ dayjs(item.nextTime).format('YYYY-MM-DD') }}
                     </div>
                   </div>
                 </div>
@@ -1513,16 +1489,16 @@ defineExpose({
             </Spin>
           </div>
 
-          <!-- ========== Tab 2: AI 深度背调 ========== -->
+          <!-- ========== Tab 2: AI 背调 ========== -->
           <div v-else-if="subTab === 'research'" class="cd-card-box">
             <Spin :spinning="researchLoading">
               <div class="mb-3 flex items-center justify-between">
                 <div>
                   <h4 class="m-0 text-[14px] font-bold text-[#1D1D1F]">
-                    AI 买家背景与采购力情报
+                    AI 买家背景调查
                   </h4>
                   <p class="m-0 text-[12px] text-[#86868B]">
-                    自动抓取官网、社媒与公开贸易线索，判断终端/贸易商属性并给出报价策略
+                    分析官网与公开商业信息，识别终端品牌/贸易商身份与主营品类
                   </p>
                 </div>
                 <div class="flex gap-2">
@@ -1532,8 +1508,7 @@ defineExpose({
                     class="cd-act"
                     @click="handleApplyResearch"
                   >
-                    <IconifyIcon icon="lucide:file-down" class="size-3.5" />
-                    <span>补全客户档案</span>
+                    <span>同步到资料</span>
                   </button>
                   <button
                     type="button"
@@ -1543,14 +1518,14 @@ defineExpose({
                   >
                     <IconifyIcon icon="lucide:sparkles" class="size-3.5" />
                     <span>
-                      {{ researchRunning ? '背调分析中…' : latestResearch ? '重新背调' : '发起 AI 背调' }}
+                      {{ researchRunning ? '分析中…' : latestResearch ? '重新背调' : '一键 AI 背调' }}
                     </span>
                   </button>
                 </div>
               </div>
 
               <div v-if="researchRunning" class="rounded-xl bg-[#F0F7FF] p-4 text-[13px] text-[#0071E3]">
-                正在检索买家官网与全球公开商业情报并由大模型研判，预计 15~30 秒自动呈现结果…
+                正在检索客户官网与公开商业信息，预计 15~30 秒自动呈现结果…
               </div>
 
               <div
@@ -1564,7 +1539,7 @@ defineExpose({
                         latestResearch.report.buyerKind?.kind === 'end_user'
                           ? '🏭 终端品牌 / 制造客户'
                           : latestResearch.report.buyerKind?.kind === 'trader'
-                            ? '🚢 进口批发 / 贸易分销商'
+                            ? '🚢 进口批发 / 分销商'
                             : latestResearch.report.businessType || '海外采购商'
                       }}
                     </span>
@@ -1585,7 +1560,7 @@ defineExpose({
                     v-if="latestResearch.report.quoteAdvice"
                     class="rounded-xl border border-[#E5E5EA] p-3"
                   >
-                    <div class="mb-1 text-[11.5px] font-bold text-[#0071E3]">💡 报价切入建议</div>
+                    <div class="mb-1 text-[11.5px] font-bold text-[#0071E3]">💡 报价建议</div>
                     <div class="text-[12.5px] text-[#3A3A3C]">
                       {{ latestResearch.report.quoteAdvice }}
                     </div>
@@ -1594,7 +1569,7 @@ defineExpose({
                     v-if="latestResearch.report.paymentAdvice"
                     class="rounded-xl border border-[#E5E5EA] p-3"
                   >
-                    <div class="mb-1 text-[11.5px] font-bold text-[#248A3D]">🛡️ 付款风控建议</div>
+                    <div class="mb-1 text-[11.5px] font-bold text-[#248A3D]">🛡️ 付款建议</div>
                     <div class="text-[12.5px] text-[#3A3A3C]">
                       {{ latestResearch.report.paymentAdvice }}
                     </div>
@@ -1605,7 +1580,7 @@ defineExpose({
                   v-if="latestResearch.report.talkingPoints?.length"
                   class="rounded-xl border border-[#E5E5EA] p-3"
                 >
-                  <div class="mb-1.5 text-[12px] font-bold text-[#1D1D1F]">🎯 破冰与跟进话术要点</div>
+                  <div class="mb-1.5 text-[12px] font-bold text-[#1D1D1F]">🎯 沟通切入点</div>
                   <ul class="m-0 list-disc space-y-1 pl-4 text-[12.5px] text-[#3A3A3C]">
                     <li v-for="(tp, idx) in latestResearch.report.talkingPoints" :key="idx">
                       {{ tp }}
@@ -1619,49 +1594,135 @@ defineExpose({
                 :image="Empty.PRESENTED_IMAGE_SIMPLE"
                 :description="
                   latestResearch?.status === 'failed'
-                    ? `上次背调未完成：${latestResearch.reasonDetail || '请检查公司名或官网后重试'}`
-                    : '尚未对该客户执行深度背调，点击右上角一键启动'
+                    ? `上次背调未完成：${latestResearch.reasonDetail || '请补充公司名或官网后重试'}`
+                    : '点击右上角「一键 AI 背调」即可调查该买家背景'
                 "
               />
             </Spin>
           </div>
 
-          <!-- ========== Tab 3: 档案与企业多角色联系人名片夹 ========== -->
+          <!-- ========== Tab 3: 客户资料（主表单置顶清晰，备用联系人按需折叠） ========== -->
           <div v-else-if="subTab === 'profile'" class="flex flex-col gap-3">
-            <!-- 企业多决策人名片夹（采购 / 老板 / 工程师 / 财务） -->
             <div class="cd-card-box">
-              <div class="mb-2.5 flex items-center justify-between">
+              <div class="grid grid-cols-2 gap-3">
                 <div>
-                  <h4 class="m-0 text-[13.5px] font-bold text-[#1D1D1F]">
-                    企业决策人与对接团队 ({{ contacts.length }})
-                  </h4>
-                  <p class="m-0 text-[11.5px] text-[#86868B]">
-                    同一海外公司的采购、老板、工程师与财务跟单统一归档防丢
-                  </p>
+                  <label class="cd-lbl">客户姓名 / 称呼 *</label>
+                  <Input v-model:value="profileForm.name" placeholder="客户姓名或称呼" />
                 </div>
+                <div>
+                  <label class="cd-lbl">公司名称</label>
+                  <Input v-model:value="profileForm.companyName" placeholder="海外公司名称" />
+                </div>
+                <div>
+                  <label class="cd-lbl">国家 / 地区</label>
+                  <Select
+                    v-model:value="profileForm.countryCode"
+                    show-search
+                    allow-clear
+                    option-filter-prop="label"
+                    :options="COUNTRY_OPTIONS"
+                    placeholder="选择国家/地区"
+                    class="w-full"
+                  />
+                </div>
+                <div>
+                  <label class="cd-lbl">WhatsApp / 电话</label>
+                  <Input v-model:value="profileForm.whatsapp" placeholder="+1 415 555 0199" />
+                </div>
+                <div>
+                  <label class="cd-lbl">电子邮箱</label>
+                  <Input v-model:value="profileForm.email" placeholder="buyer@company.com" />
+                </div>
+                <div>
+                  <label class="cd-lbl">公司官网</label>
+                  <Input v-model:value="profileForm.website" placeholder="https://www.example.com" />
+                </div>
+                <div>
+                  <label class="cd-lbl">客户等级</label>
+                  <Select
+                    v-model:value="profileForm.level"
+                    allow-clear
+                    :options="levelOptions"
+                    placeholder="选择等级"
+                    class="w-full"
+                  />
+                </div>
+                <div>
+                  <label class="cd-lbl">来源渠道</label>
+                  <Select
+                    v-model:value="profileForm.source"
+                    allow-clear
+                    :options="sourceOptions"
+                    placeholder="选择来源渠道"
+                    class="w-full"
+                  />
+                </div>
+                <div class="col-span-2">
+                  <label class="cd-lbl">客户标签</label>
+                  <Select
+                    v-model:value="profileForm.tagIds"
+                    mode="multiple"
+                    allow-clear
+                    :options="(tags || []).map((t) => ({ label: t.name, value: t.id }))"
+                    placeholder="选择标签"
+                    class="w-full"
+                  />
+                </div>
+                <div class="col-span-2">
+                  <label class="cd-lbl">客户备注</label>
+                  <Input.TextArea
+                    v-model:value="profileForm.note"
+                    :rows="3"
+                    placeholder="记录客户采购偏好、账期习惯等备注…"
+                  />
+                </div>
+              </div>
+
+              <div class="mt-4 flex items-center justify-between border-t border-[#F2F2F7] pt-3">
+                <span class="text-[11.5px] text-[#86868B]">
+                  建档：{{ detail.createTime ? dayjs(detail.createTime).format('YYYY-MM-DD') : '—' }}
+                  · 等级：{{ levelLabel(detail.level) }} · 来源：{{ sourceLabel(detail.source) }}
+                </span>
                 <button
                   type="button"
-                  class="cd-mini-btn cd-mini-btn--primary"
+                  class="cd-act cd-act--primary"
+                  :disabled="profileSaving"
+                  @click="handleSaveProfile"
+                >
+                  <span>保存资料</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- 同公司其他联系人（默认轻量化，不喧宾夺主） -->
+            <div class="cd-card-box">
+              <div class="flex items-center justify-between">
+                <span class="text-[13px] font-bold text-[#1D1D1F]">
+                  同公司其他联系人 {{ contacts.length ? `(${contacts.length})` : '' }}
+                </span>
+                <button
+                  type="button"
+                  class="cd-mini-btn"
                   @click="contactAddOpen = !contactAddOpen"
                 >
-                  {{ contactAddOpen ? '收起' : '+ 添加对接人' }}
+                  {{ contactAddOpen ? '取消' : '+ 添加联系人' }}
                 </button>
               </div>
 
               <div
                 v-if="contactAddOpen"
-                class="mb-3 rounded-xl bg-[#F5F5F7] p-3"
+                class="mt-2.5 rounded-xl bg-[#F5F5F7] p-3"
               >
-                <div class="grid grid-cols-2 gap-2.5">
+                <div class="grid grid-cols-2 gap-2">
                   <Input
                     v-model:value="contactForm.name"
                     size="small"
-                    placeholder="姓名（如 Anna Weber）*"
+                    placeholder="姓名 *"
                   />
                   <Input
                     v-model:value="contactForm.post"
                     size="small"
-                    placeholder="职务（如 Purchasing Manager）"
+                    placeholder="职位（如采购、财务）"
                   />
                   <Input
                     v-model:value="contactForm.email"
@@ -1674,20 +1735,9 @@ defineExpose({
                     placeholder="WhatsApp / 电话"
                   />
                 </div>
-                <div class="mt-2 flex flex-wrap gap-1">
-                  <button
-                    v-for="p in POST_PRESETS"
-                    :key="p"
-                    type="button"
-                    class="cd-tpl-chip !bg-white"
-                    @click="contactForm.post = p"
-                  >
-                    {{ p }}
-                  </button>
-                </div>
-                <div class="mt-2.5 flex items-center justify-between">
+                <div class="mt-2 flex items-center justify-between">
                   <Checkbox v-model:checked="contactForm.master">
-                    <span class="text-[12px] text-[#3A3A3C]">👑 标记为关键拍板决策人</span>
+                    <span class="text-[12px] text-[#3A3A3C]">关键决策人</span>
                   </Checkbox>
                   <button
                     type="button"
@@ -1695,12 +1745,12 @@ defineExpose({
                     :disabled="contactSaving"
                     @click="handleCreateContact"
                   >
-                    保存联系人
+                    添加
                   </button>
                 </div>
               </div>
 
-              <div v-if="contacts.length" class="grid grid-cols-2 gap-2">
+              <div v-if="contacts.length" class="mt-2.5 grid grid-cols-2 gap-2">
                 <div
                   v-for="ct in contacts"
                   :key="ct.id"
@@ -1715,7 +1765,7 @@ defineExpose({
                         v-if="ct.master"
                         class="rounded bg-[#FFF4E0] px-1.5 py-0.5 text-[10px] font-bold text-[#9A4400]"
                       >
-                        👑 决策人
+                        决策人
                       </span>
                     </div>
                     <div v-if="ct.post" class="text-[11px] text-[#6E6E73]">
@@ -1753,102 +1803,6 @@ defineExpose({
                   </Popconfirm>
                 </div>
               </div>
-              <div v-else-if="!contactAddOpen" class="text-[12px] text-[#86868B]">
-                当前使用主档案联系方式，若对方有多位采购/财务同事可点击右上角补充。
-              </div>
-            </div>
-
-            <!-- 客户主档案与彩色标签 -->
-            <div class="cd-card-box">
-              <div class="grid grid-cols-2 gap-3">
-                <div>
-                  <label class="cd-lbl">主联系人 / 客户名称 *</label>
-                  <Input v-model:value="profileForm.name" placeholder="客户姓名或称呼" />
-                </div>
-                <div>
-                  <label class="cd-lbl">海外公司名称</label>
-                  <Input v-model:value="profileForm.companyName" placeholder="如 Acme Global Trading Ltd." />
-                </div>
-                <div>
-                  <label class="cd-lbl">国家 / 地区（联动时区日夜时钟）</label>
-                  <Select
-                    v-model:value="profileForm.countryCode"
-                    show-search
-                    allow-clear
-                    option-filter-prop="label"
-                    :options="COUNTRY_OPTIONS"
-                    placeholder="选择买家国家/地区"
-                    class="w-full"
-                  />
-                </div>
-                <div>
-                  <label class="cd-lbl">WhatsApp / 国际电话</label>
-                  <Input v-model:value="profileForm.whatsapp" placeholder="如 +1 415 555 0199" />
-                </div>
-                <div>
-                  <label class="cd-lbl">买家主邮箱</label>
-                  <Input v-model:value="profileForm.email" placeholder="buyer@company.com" />
-                </div>
-                <div>
-                  <label class="cd-lbl">公司官网</label>
-                  <Input v-model:value="profileForm.website" placeholder="https://www.example.com" />
-                </div>
-                <div>
-                  <label class="cd-lbl">客户意向等级</label>
-                  <Select
-                    v-model:value="profileForm.level"
-                    allow-clear
-                    :options="levelOptions"
-                    placeholder="选择等级"
-                    class="w-full"
-                  />
-                </div>
-                <div>
-                  <label class="cd-lbl">询盘渠道来源</label>
-                  <Select
-                    v-model:value="profileForm.source"
-                    allow-clear
-                    :options="sourceOptions"
-                    placeholder="选择来源渠道"
-                    class="w-full"
-                  />
-                </div>
-                <div class="col-span-2">
-                  <label class="cd-lbl">彩色客户标签（多选）</label>
-                  <Select
-                    v-model:value="profileForm.tagIds"
-                    mode="multiple"
-                    allow-clear
-                    :options="(tags || []).map((t) => ({ label: t.name, value: t.id }))"
-                    placeholder="选择标签（如：欧美大客、OEM定制）"
-                    class="w-full"
-                  />
-                </div>
-                <div class="col-span-2">
-                  <label class="cd-lbl">客户长期背景备注</label>
-                  <Input.TextArea
-                    v-model:value="profileForm.note"
-                    :rows="3"
-                    placeholder="记录客户采购偏好、认证要求、账期习惯等长期档案…"
-                  />
-                </div>
-              </div>
-
-              <div class="mt-4 flex items-center justify-between border-t border-[#F2F2F7] pt-3">
-                <span class="text-[11.5px] text-[#86868B]">
-                  建档：{{ detail.createTime ? dayjs(detail.createTime).format('YYYY-MM-DD') : '—' }}
-                  · 等级：{{ levelLabel(detail.level) }} · 来源：{{ sourceLabel(detail.source) }}
-                </span>
-                <button
-                  type="button"
-                  class="cd-act cd-act--primary"
-                  :disabled="profileSaving"
-                  @click="handleSaveProfile"
-                >
-                  <IconifyIcon icon="lucide:check" class="size-3.5" />
-                  <span>保存档案修改</span>
-                </button>
-              </div>
             </div>
           </div>
 
@@ -1857,10 +1811,10 @@ defineExpose({
             <div class="mb-3 flex items-center justify-between">
               <div>
                 <div class="text-[14px] font-bold text-[#1D1D1F]">
-                  历史成交订单（{{ customerOrders.length }} 笔）
+                  成交订单（{{ customerOrders.length }} 笔）
                 </div>
                 <div v-if="customerOrders.length" class="text-[12px] font-semibold text-[#1E7E34]">
-                  累计签约金额：{{ formatDealMoney(totalOrderAmount, board.currency) }}
+                  累计金额：{{ formatDealMoney(totalOrderAmount, board.currency) }}
                 </div>
               </div>
               <button
@@ -1869,7 +1823,7 @@ defineExpose({
                 @click="emit('open-order-modal', detail)"
               >
                 <IconifyIcon icon="lucide:plus" class="size-3.5" />
-                <span>登记新订单 / PI</span>
+                <span>登记订单</span>
               </button>
             </div>
 
@@ -1877,7 +1831,7 @@ defineExpose({
               <Empty
                 v-if="!ordersLoading && customerOrders.length === 0"
                 :image="Empty.PRESENTED_IMAGE_SIMPLE"
-                description="该客户暂未登记成交订单"
+                description="暂未登记成交订单"
               />
               <div v-else class="flex flex-col gap-2">
                 <div
@@ -1890,7 +1844,7 @@ defineExpose({
                       {{ ord.name || ord.no }}
                     </div>
                     <div class="mt-0.5 text-[11.5px] tabular-nums text-[#6E6E73]">
-                      单号：{{ ord.no || '—' }} · 签单日：{{
+                      单号：{{ ord.no || '—' }} · 日期：{{
                         ord.orderDate ? dayjs(ord.orderDate).format('YYYY-MM-DD') : '—'
                       }}
                     </div>
@@ -1991,12 +1945,12 @@ defineExpose({
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
-  width: 44px;
-  height: 44px;
-  font-size: 18px;
+  width: 42px;
+  height: 42px;
+  font-size: 17px;
   font-weight: 700;
   color: #fff;
-  border-radius: 13px;
+  border-radius: 12px;
   box-shadow: 0 4px 12px rgb(0 0 0 / 10%);
 }
 
@@ -2017,43 +1971,6 @@ defineExpose({
 .cd-star-btn.on,
 .cd-star-btn:hover {
   color: #ff9500;
-}
-
-.cd-star-btn.is-locked {
-  color: #0071e3;
-  background: #e8f2ff;
-}
-
-.cd-health-pill {
-  padding: 2px 8px;
-  font-size: 11px;
-  font-weight: 600;
-  border-radius: 999px;
-}
-
-.cd-health-pill--red {
-  color: #d70015;
-  background: #ffeceb;
-}
-
-.cd-health-pill--amber {
-  color: #b25000;
-  background: #fff4e0;
-}
-
-.cd-health-pill--blue {
-  color: #0071e3;
-  background: #e8f2ff;
-}
-
-.cd-health-pill--green {
-  color: #248a3d;
-  background: #eaf9ee;
-}
-
-.cd-health-pill--gray {
-  color: #6e6e73;
-  background: #f2f2f7;
 }
 
 .cd-clock-chip {
@@ -2133,8 +2050,8 @@ defineExpose({
   display: inline-flex;
   gap: 5px;
   align-items: center;
-  height: 29px;
-  padding: 0 10px;
+  height: 30px;
+  padding: 0 11px;
   font-size: 12px;
   font-weight: 600;
   color: #3a3a3c;
@@ -2167,23 +2084,30 @@ defineExpose({
   background: #d6f5df;
 }
 
-.cd-act--purple {
-  color: #5856d6;
-  background: #ededfc;
-}
-
-.cd-act--purple:hover {
-  background: #dfe0fa;
-}
-
-.cd-act--subtle {
-  color: #86868b;
-  background: transparent;
-}
-
-.cd-act--subtle:hover {
+.cd-act--red {
   color: #d70015;
   background: #ffeceb;
+}
+
+.cd-act--amber {
+  color: #9a4400;
+  background: #fff4e0;
+}
+
+.cd-quick-day {
+  height: 26px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #3a3a3c;
+  cursor: pointer;
+  background: #f2f2f7;
+  border: none;
+  border-radius: 6px;
+}
+
+.cd-quick-day:hover:not(:disabled) {
+  color: #0071e3;
+  background: #e8f2ff;
 }
 
 .cd-stage-track {
@@ -2251,24 +2175,6 @@ defineExpose({
   border: 0.5px solid rgb(60 60 67 / 10%);
   border-radius: 14px;
   box-shadow: 0 1px 3px rgb(0 0 0 / 3%);
-}
-
-.cd-mini-link {
-  display: inline-flex;
-  gap: 4px;
-  align-items: center;
-  padding: 3px 8px;
-  font-size: 11px;
-  font-weight: 600;
-  color: #5856d6;
-  cursor: pointer;
-  background: #ededfc;
-  border: none;
-  border-radius: 6px;
-}
-
-.cd-mini-link:hover {
-  background: #e0dff9;
 }
 
 .cd-mini-btn {
@@ -2361,21 +2267,6 @@ defineExpose({
   background: #fff;
   border: 0.5px solid rgb(60 60 67 / 10%);
   border-radius: 14px;
-}
-
-.cd-tpl-chip {
-  padding: 2px 8px;
-  font-size: 11px;
-  color: #6e6e73;
-  cursor: pointer;
-  background: #f5f5f7;
-  border: none;
-  border-radius: 999px;
-}
-
-.cd-tpl-chip:hover {
-  color: #0071e3;
-  background: #e8f2ff;
 }
 
 .cd-date-pill {

@@ -1,9 +1,9 @@
 <script lang="ts" setup>
 /**
- * 外贸 B2B 客户管理主工作台（含租户管理员全套分流派单与巡检能力）：
- * - 筛选栏支持「按负责人筛选」（选同事时自动切换全团队可见范围），看板卡片显示负责人归属角标与一键派单浮窗
- * - 新建客户弹窗支持直接指定归属负责人
- * - 右上角「分流与规则」抽屉集成：询盘自动分流规则 + 彩色客户标签 + 公海自动回收规则
+ * 外贸 B2B 客户管理主工作台（极简直觉版）：
+ * - 去黑话、零隐藏规则：只保留「⭐ 星标重点」（点星星标记）与「📅 到期需跟进」（在卡片/抽屉直接点『设跟进提醒』设定日期）
+ * - 看板卡片极度清爽：去掉无字谜语小图标与千篇一律的阶段口号，底部直接提供直观的「📅 设跟进提醒」与「转交」
+ * - 3 大纯业务板块（客户管道 · 公海淘金 · 成交订单）+ 右上角「分流与规则」抽屉
  */
 import type { LatestResearch } from '#/api/channel/research';
 import type { CgchCrmApi } from '#/api/crm/cgch';
@@ -19,12 +19,11 @@ import {
 } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
-import { DICT_TYPE } from '@vben/constants';
-import { getDictOptions } from '@vben/hooks';
 import { IconifyIcon } from '@vben/icons';
 import { useUserStore } from '@vben/stores';
 
 import {
+  DatePicker,
   Drawer,
   Dropdown,
   Empty,
@@ -54,6 +53,7 @@ import {
   importCustomerTemplate,
   putCustomerPool,
   transferCustomer,
+  updateCustomer,
   updateCustomerStage,
 } from '#/api/crm/customer';
 import { getSimpleUserList } from '#/api/system/user';
@@ -72,12 +72,10 @@ import {
   toggleCustomerStarred,
 } from './crm-actions';
 import CustomerDrawer from './customer-drawer.vue';
-import type { CurrencyCode } from './deal-meta';
 import {
   analyzeCustomerHealth,
   corporateDomain,
   countryFlag,
-  CURRENCIES,
   formatDealMoney,
   getBuyerLocalClock,
   getStageMeta,
@@ -97,7 +95,7 @@ const ClawView = defineAsyncComponent(() => import('../claw.vue'));
 
 type MainTab = 'order' | 'pipeline' | 'pool';
 type ViewMode = 'kanban' | 'table';
-type QuickChip = 'all' | 'focus' | 'pool_soon' | 'stagnant' | 'urgent';
+type QuickChip = 'all' | 'due' | 'starred';
 
 const route = useRoute();
 const router = useRouter();
@@ -113,7 +111,6 @@ const isAdminRole = computed(() =>
 const isSalesmind = computed(() => route.query.tab === 'salesmind');
 
 const mainTab = ref<MainTab>('pipeline');
-// 使用 v2 键名清除早期点击「暂缓/流失」误写入的 table 锁死缓存，默认统一展示看板视图
 const viewMode = ref<ViewMode>(
   (localStorage.getItem('cgch_crm_pipeline_view_v2') as ViewMode) === 'table'
     ? 'table'
@@ -135,7 +132,7 @@ const simpleUsers = ref<{ id: number; nickname: string }[]>([]);
 const clockTick = ref(Date.now());
 let clockTimer: null | ReturnType<typeof setInterval> = null;
 
-// 管道筛选状态（租户管理员默认看「全公司客户」以便全局巡检派单，普通业务员默认看「我的客户」）
+// 管道筛选状态（管理员默认看「全公司客户」，普通业务员默认看「我的客户」）
 const sceneScope = ref<'all' | 'mine' | 'sub'>(
   isAdminRole.value ? 'all' : 'mine',
 );
@@ -146,10 +143,16 @@ const filterTagId = ref<number | undefined>();
 const filterOwnerId = ref<number | undefined>();
 const tablePage = ref(1);
 
-// 看板拖拽状态 & 卡片行内快捷派单浮窗
+// 看板拖拽状态 & 卡片快捷浮窗
 const draggingId = ref<null | number>(null);
 const dragOverStage = ref<null | number>(null);
 const cardAssignPopId = ref<null | number>(null);
+
+// 直观的「📅 设跟进提醒」浮窗（选日期即可生效，备注选填！）
+const remindPopRowId = ref<null | number>(null);
+const remindCustomDate = ref('');
+const remindNote = ref('');
+const remindSaving = ref(false);
 
 // 抽屉状态：待甄别来信 / 分流与规则设置 / 360° 客户全景
 const triageOpen = ref(false);
@@ -167,12 +170,6 @@ const orderModalOpen = ref(false);
 const orderModalCustomer = ref<null | Record<string, any>>(null);
 const orderModalRecord = ref<null | Record<string, any>>(null);
 
-// 行内 5 秒快速记跟进 Popover
-const quickFollowRowId = ref<null | number>(null);
-const quickFollowText = ref('');
-const quickFollowDays = ref(3);
-const quickFollowSubmitting = ref(false);
-
 // 表格多选与批量操作
 const selectedIds = ref<number[]>([]);
 const transferOpen = ref(false);
@@ -186,7 +183,7 @@ const importFileList = ref<any[]>([]);
 const importUpdate = ref(false);
 const importing = ref(false);
 
-// 极简新建外贸客户弹窗（支持管理员直接指定负责人）
+// 极简新建外贸客户弹窗（瘦身为最直观的 7 个字段，默认美金、默认进新询盘）
 const createOpen = ref(false);
 const creating = ref(false);
 const newCustForm = reactive({
@@ -195,20 +192,12 @@ const newCustForm = reactive({
   countryCode: 'US' as string | undefined,
   whatsapp: '',
   email: '',
-  website: '',
-  source: undefined as number | undefined,
-  stage: 1,
   ownerUserId: undefined as number | undefined,
-  currency: 'USD' as CurrencyCode,
   amount: undefined as number | undefined,
   productQty: '',
 });
 
-const sourceOptions = computed(() =>
-  getDictOptions(DICT_TYPE.CRM_CUSTOMER_SOURCE, 'number'),
-);
-
-/** 同企业域名映射表：自动检测不同联系人是否属于同一家海外买家公司 */
+/** 同企业域名映射表：自动检测同一家海外买家公司 */
 const domainOwnersMap = computed(() => {
   const map = new Map<string, any[]>();
   for (const c of allCustomers.value) {
@@ -221,7 +210,7 @@ const domainOwnersMap = computed(() => {
   return map;
 });
 
-/** 派生每条客户的商务黑板、健康度、当地时钟与防撞单提醒 */
+/** 派生每条客户的交易备忘、跟进日期状态与当地时钟 */
 const enrichedCustomers = computed(() => {
   const nowDate = new Date(clockTick.value);
   return allCustomers.value.map((raw) => {
@@ -236,7 +225,7 @@ const enrichedCustomers = computed(() => {
     const peerHint =
       board.collisionHint ||
       (peers.length > 0
-        ? `同企域名 ${domain} 另有 ${peers[0].name}${peers[0].ownerUserName ? `（${peers[0].ownerUserName}）` : ''}`
+        ? `同企业域名 ${domain} 另有 ${peers[0].name}${peers[0].ownerUserName ? `（${peers[0].ownerUserName}）` : ''}`
         : '');
     const usdValue = toUsdAmount(board.amount, board.currency);
     return {
@@ -275,24 +264,13 @@ const totalActiveUsd = computed(() =>
   activePool.value.reduce((s, c) => s + c._usd, 0),
 );
 
+/** 仅保留 2 个零理解门槛的计数：星标重点 & 到期需跟进 */
 const chipCounts = computed(() => {
   const base = activePool.value;
   return {
-    urgent: base.filter(
-      (c) =>
-        c._health.overdueDays > 0 ||
-        c._health.awaitingFirstReply ||
-        c._health.dueToday,
-    ).length,
-    focus: base.filter((c) => Boolean(c.starred)).length,
-    stagnant: base.filter((c) => c._health.stagnant).length,
-    pool_soon: base.filter(
-      (c) =>
-        c.poolDay !== undefined &&
-        c.poolDay !== null &&
-        c.poolDay <= 3 &&
-        !c.dealStatus &&
-        !c.lockStatus,
+    starred: base.filter((c) => Boolean(c.starred)).length,
+    due: base.filter(
+      (c) => c._health.overdueDays > 0 || c._health.dueToday,
     ).length,
   };
 });
@@ -309,25 +287,11 @@ const filteredCustomers = computed(() => {
     list = list.filter((c) => c.ownerUserId === filterOwnerId.value);
   }
 
-  if (quickChip.value === 'urgent') {
-    list = list.filter(
-      (c) =>
-        c._health.overdueDays > 0 ||
-        c._health.awaitingFirstReply ||
-        c._health.dueToday,
-    );
-  } else if (quickChip.value === 'focus') {
+  if (quickChip.value === 'starred') {
     list = list.filter((c) => Boolean(c.starred));
-  } else if (quickChip.value === 'stagnant') {
-    list = list.filter((c) => c._health.stagnant);
-  } else if (quickChip.value === 'pool_soon') {
+  } else if (quickChip.value === 'due') {
     list = list.filter(
-      (c) =>
-        c.poolDay !== undefined &&
-        c.poolDay !== null &&
-        c.poolDay <= 3 &&
-        !c.dealStatus &&
-        !c.lockStatus,
+      (c) => c._health.overdueDays > 0 || c._health.dueToday,
     );
   }
 
@@ -360,7 +324,6 @@ const filteredCustomers = computed(() => {
   return [...list].sort((a, b) => {
     const score = (x: any) =>
       (x._health.overdueDays > 0 ? 100 : 0) +
-      (x._health.awaitingFirstReply ? 80 : 0) +
       (x._health.dueToday ? 50 : 0) +
       (x.starred ? 20 : 0);
     const diff = score(b) - score(a);
@@ -391,7 +354,6 @@ function resetFilters() {
 
 function onSelectOwnerFilter(uid?: number) {
   filterOwnerId.value = uid || undefined;
-  // 若选了别的同事而当前还在「我负责的」，自动切至「全部可见」以直接拉出该成员数据
   if (uid && uid !== myUserId.value && sceneScope.value === 'mine') {
     sceneScope.value = 'all';
   }
@@ -485,6 +447,74 @@ async function loadTaxonomyAndUsers() {
   simpleUsers.value = (uList as any[]) || [];
 }
 
+/** 直观设置「下次跟进日期」（点明天/3天后/下周立即生效；填了备注则顺便写一条跟进小记） */
+function openRemindPop(row: any, visible: boolean) {
+  remindPopRowId.value = visible ? row.id : null;
+  if (visible) {
+    remindNote.value = '';
+    remindCustomDate.value =
+      row.contactNextTime && dayjs(row.contactNextTime).isValid()
+        ? dayjs(row.contactNextTime).format('YYYY-MM-DD')
+        : dayjs().add(3, 'day').format('YYYY-MM-DD');
+  }
+}
+
+async function applyRemindDate(row: any, targetDateStr: string | null) {
+  remindSaving.value = true;
+  try {
+    const curBoard = parseDealBoard(row.remark);
+    if (!targetDateStr) {
+      // 清除提醒日期（同时写入免提醒戳，兼容尚未重启的线上接口）
+      const clearedStamp = row.contactNextTime ? dayjs(row.contactNextTime).format('YYYY-MM-DD') : '';
+      const nextRemark = serializeDealBoard({
+        ...curBoard,
+        clearedNextTime: clearedStamp || undefined,
+      });
+      const payload = buildSafeCustomerPayload(row, {
+        contactNextTime: null,
+        remark: nextRemark,
+      });
+      payload.contactNextTime = null;
+      await updateCustomer(payload as any);
+      row.contactNextTime = null;
+      row.remark = nextRemark;
+      remindPopRowId.value = null;
+      message.success('已清除跟进提醒');
+      return;
+    }
+    const nextMoment = dayjs(targetDateStr).hour(10).minute(0).second(0);
+    const cleanedRemark = curBoard.clearedNextTime
+      ? serializeDealBoard({ ...curBoard, clearedNextTime: undefined })
+      : row.remark;
+    if (remindNote.value.trim()) {
+      if (cleanedRemark !== row.remark) {
+        await updateCustomer(buildSafeCustomerPayload(row, { remark: cleanedRemark }) as any);
+        row.remark = cleanedRemark;
+      }
+      await quickCreateFollowUp({
+        customerId: row.id,
+        content: remindNote.value.trim(),
+        nextTime: nextMoment.toDate(),
+      });
+      row.contactLastContent = remindNote.value.trim();
+      row.contactLastTime = new Date().toISOString();
+    } else {
+      const payload = buildSafeCustomerPayload(row, {
+        contactNextTime: nextMoment.toDate(),
+        remark: cleanedRemark,
+      });
+      await updateCustomer(payload as any);
+      row.remark = cleanedRemark;
+    }
+    row.contactNextTime = nextMoment.toISOString();
+    remindNote.value = '';
+    remindPopRowId.value = null;
+    message.success(`已设提醒：${nextMoment.format('MM-DD')} 跟进（到期自动出现在「到期需跟进」）`);
+  } finally {
+    remindSaving.value = false;
+  }
+}
+
 /** 看板卡片一键转派给团队成员 */
 async function handleCardQuickAssign(card: any, newOwnerId: number) {
   cardAssignPopId.value = null;
@@ -558,34 +588,6 @@ async function onInlineStar(row: any) {
   }
 }
 
-async function submitInlineFollow(row: any) {
-  if (!quickFollowText.value.trim()) {
-    message.warning('请输入跟进要点');
-    return;
-  }
-  quickFollowSubmitting.value = true;
-  try {
-    const nextMoment = dayjs()
-      .add(quickFollowDays.value, 'day')
-      .hour(10)
-      .minute(0)
-      .second(0);
-    await quickCreateFollowUp({
-      customerId: row.id,
-      content: quickFollowText.value.trim(),
-      nextTime: nextMoment.toDate(),
-    });
-    row.contactNextTime = nextMoment.toISOString();
-    row.contactLastTime = new Date().toISOString();
-    row.contactLastContent = quickFollowText.value.trim();
-    quickFollowText.value = '';
-    quickFollowRowId.value = null;
-    message.success(`已记跟进，下次提醒：${nextMoment.format('MM-DD')}`);
-  } finally {
-    quickFollowSubmitting.value = false;
-  }
-}
-
 function openCreateOrderModal(cust?: null | Record<string, any>) {
   orderModalRecord.value = null;
   orderModalCustomer.value = cust ?? null;
@@ -614,14 +616,14 @@ function openCreateCustomerModal() {
 
 async function handleCreateCustomer() {
   if (!newCustForm.name.trim() && !newCustForm.companyName.trim()) {
-    message.warning('请填写买家姓名或海外公司名称');
+    message.warning('请填写客户姓名或海外公司名称');
     return;
   }
   creating.value = true;
   try {
     const targetOwner = newCustForm.ownerUserId || userStore.userInfo?.id || 1;
     const remark = serializeDealBoard({
-      currency: newCustForm.currency,
+      currency: 'USD',
       amount: newCustForm.amount,
       productQty: newCustForm.productQty,
       quoteTerms: '',
@@ -636,26 +638,22 @@ async function handleCreateCustomer() {
         countryCode: newCustForm.countryCode,
         whatsapp: newCustForm.whatsapp.trim() || undefined,
         email: newCustForm.email.trim() || undefined,
-        website: newCustForm.website.trim() || undefined,
-        source: newCustForm.source,
         remark,
         ownerUserId: targetOwner,
       },
     );
     const createdId: any = await createCustomer(payload as any);
-    if (typeof createdId === 'number' && createdId > 0) {
-      if (newCustForm.stage > 1) {
-        await updateCustomerStage(createdId, newCustForm.stage).catch(() => undefined);
-      }
-      // 若指定给了其他成员，确保权限同步移交
-      if (targetOwner !== myUserId.value) {
-        await transferCustomer({
-          id: createdId,
-          newOwnerUserId: targetOwner,
-        } as any).catch(() => undefined);
-      }
+    if (
+      typeof createdId === 'number' &&
+      createdId > 0 &&
+      targetOwner !== myUserId.value
+    ) {
+      await transferCustomer({
+        id: createdId,
+        newOwnerUserId: targetOwner,
+      } as any).catch(() => undefined);
     }
-    message.success('新客户已建档入管道');
+    message.success('新客户已建档至「1. 新询盘」');
     createOpen.value = false;
     Object.assign(newCustForm, {
       name: '',
@@ -663,11 +661,7 @@ async function handleCreateCustomer() {
       countryCode: 'US',
       whatsapp: '',
       email: '',
-      website: '',
-      source: undefined,
-      stage: 1,
       ownerUserId: userStore.userInfo?.id,
-      currency: 'USD',
       amount: undefined,
       productQty: '',
     });
@@ -736,7 +730,7 @@ async function handleBatchResearch() {
     }
   }
   selectedIds.value = [];
-  message.success(`已为 ${count} 位客户后台启动 AI 深度背调`);
+  message.success(`已为 ${count} 位客户后台启动 AI 背调`);
 }
 
 async function handleBatchPutPool() {
@@ -802,14 +796,14 @@ function tagColorById(id: number) {
 }
 
 const tableColumns = [
-  { title: '海外买家 / 公司', key: 'buyer', width: 260 },
-  { title: '国家与当地时区', key: 'country', width: 175 },
-  { title: '销售阶段', key: 'stage', width: 145 },
-  { title: '商务黑板（单值 / 意向产品）', key: 'board', width: 235 },
+  { title: '客户 / 公司', key: 'buyer', width: 255 },
+  { title: '国家与当地时间', key: 'country', width: 170 },
+  { title: '当前阶段', key: 'stage', width: 140 },
+  { title: '意向产品 / 预估金额', key: 'board', width: 240 },
   { title: 'AI 背调', key: 'research', width: 150 },
-  { title: '跟进状态与预警', key: 'next', width: 180 },
-  { title: '负责人', key: 'owner', width: 100 },
-  { title: '', key: 'quick', width: 92, align: 'right' as const },
+  { title: '下次跟进提醒', key: 'next', width: 160 },
+  { title: '负责人', key: 'owner', width: 95 },
+  { title: '', key: 'quick', width: 88, align: 'right' as const },
 ];
 
 watch(
@@ -821,7 +815,7 @@ watch(
     else if (q.tab === 'settings') settingsOpen.value = true;
     else if (q.tab === 'agenda') {
       mainTab.value = 'pipeline';
-      quickChip.value = 'urgent';
+      quickChip.value = 'due';
     }
     if (q.customerId && Number(q.customerId) > 0) {
       inspectCustomer(Number(q.customerId));
@@ -870,14 +864,14 @@ onBeforeUnmount(() => {
   <ClawView v-if="isSalesmind" />
 
   <div v-else class="wb-page">
-    <!-- ==================== 1. 顶部精简导航与上下文动作栏 ==================== -->
+    <!-- ==================== 1. 顶部主导航与动作栏 ==================== -->
     <header class="wb-top">
       <div class="flex flex-wrap items-center gap-3">
         <nav class="wb-main-tabs">
           <button
             v-for="item in [
-              { k: 'pipeline', l: '客户管道', icon: 'lucide:kanban' },
-              { k: 'pool', l: '公海淘金', icon: 'lucide:globe' },
+              { k: 'pipeline', l: '客户跟进', icon: 'lucide:kanban' },
+              { k: 'pool', l: '客户公海', icon: 'lucide:globe' },
               { k: 'order', l: '成交订单', icon: 'lucide:receipt' },
             ]"
             :key="item.k"
@@ -895,12 +889,11 @@ onBeforeUnmount(() => {
           v-if="mainTab === 'pipeline' && totalActiveUsd > 0"
           class="wb-pipeline-sum"
         >
-          <span>活跃管道预估总额</span>
+          <span>预估总金额</span>
           <strong>{{ formatDealMoney(totalActiveUsd, 'USD') }}</strong>
         </div>
       </div>
 
-      <!-- 右侧按当前板块智能切换动作按钮 -->
       <div class="flex flex-wrap items-center gap-2">
         <template v-if="mainTab === 'pipeline'">
           <button
@@ -943,7 +936,7 @@ onBeforeUnmount(() => {
                 <MenuItem key="export" @click="handleExportCustomers">
                   <span class="inline-flex items-center gap-2">
                     <IconifyIcon icon="lucide:download" class="size-3.5" />
-                    导出当前筛选客户
+                    导出当前客户列表
                   </span>
                 </MenuItem>
                 <MenuItem key="tpl" @click="importCustomerTemplate">
@@ -964,26 +957,24 @@ onBeforeUnmount(() => {
             @click="openCreateOrderModal(null)"
           >
             <IconifyIcon icon="lucide:plus" class="size-4" />
-            <span>登记成交订单 / PI</span>
+            <span>登记成交订单</span>
           </button>
         </template>
 
-        <Tooltip title="配置新询盘自动轮流分派、彩色标签与公海回收规则">
-          <button
-            type="button"
-            class="wb-ghost-btn"
-            @click="settingsOpen = true"
-          >
-            <IconifyIcon icon="lucide:git-fork" class="size-3.5" />
-            <span>分流与规则</span>
-          </button>
-        </Tooltip>
+        <button
+          type="button"
+          class="wb-ghost-btn"
+          @click="settingsOpen = true"
+        >
+          <IconifyIcon icon="lucide:sliders-horizontal" class="size-3.5" />
+          <span>分流与规则</span>
+        </button>
       </div>
     </header>
 
-    <!-- ==================== 2A. 客户管道主工作台 ==================== -->
+    <!-- ==================== 2A. 客户跟进主工作台 ==================== -->
     <template v-if="mainTab === 'pipeline'">
-      <!-- 6 步外贸销售漏斗条 + 暂缓归档胶囊 -->
+      <!-- 简洁干净的阶段筛选条（去掉密密麻麻的无意义口号文字） -->
       <section class="wb-funnel">
         <button
           type="button"
@@ -993,11 +984,11 @@ onBeforeUnmount(() => {
         >
           <span class="wb-stage-bar" style="background: #0071e3" />
           <div class="flex items-center justify-between gap-2">
-            <span class="wb-stage-name">全部活跃</span>
+            <span class="wb-stage-name">全部跟进中</span>
             <span class="wb-stage-num">{{ activePool.length }}</span>
           </div>
-          <div class="wb-stage-usd">
-            {{ totalActiveUsd > 0 ? formatDealMoney(totalActiveUsd, 'USD') : '全流程总览' }}
+          <div v-if="totalActiveUsd > 0" class="wb-stage-usd">
+            {{ formatDealMoney(totalActiveUsd, 'USD') }}
           </div>
         </button>
 
@@ -1019,11 +1010,8 @@ onBeforeUnmount(() => {
             <span class="wb-stage-name">{{ idx + 1 }}. {{ st.label }}</span>
             <span class="wb-stage-num">{{ st.count }}</span>
           </div>
-          <div
-            class="wb-stage-usd"
-            :class="{ 'font-semibold text-[#1D1D1F]': st.usdSum > 0 }"
-          >
-            {{ st.usdSum > 0 ? formatDealMoney(st.usdSum, 'USD') : st.defaultAction }}
+          <div v-if="st.usdSum > 0" class="wb-stage-usd font-semibold text-[#1D1D1F]">
+            {{ formatDealMoney(st.usdSum, 'USD') }}
           </div>
         </button>
 
@@ -1035,14 +1023,13 @@ onBeforeUnmount(() => {
         >
           <span class="wb-stage-bar" style="background: #8e8e93" />
           <div class="flex items-center justify-between gap-1.5">
-            <span class="wb-stage-name">⏸ 暂缓/流失</span>
+            <span class="wb-stage-name">⏸ 已暂缓</span>
             <span class="wb-stage-num">{{ archivedPool.length }}</span>
           </div>
-          <div class="wb-stage-usd">沉淀唤醒池</div>
         </button>
       </section>
 
-      <!-- 筛选栏（含清晰的数据归属切换与看板/列表视图切换） -->
+      <!-- 筛选栏：只保留最直白、人人都知道在哪标记的 2 个快捷筛选项 -->
       <section class="wb-filter-bar">
         <div class="wb-scope-seg">
           <button
@@ -1062,46 +1049,29 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            class="wb-chip"
-            :class="{ 'wb-chip--red': quickChip === 'urgent' }"
-            @click="quickChip = quickChip === 'urgent' ? 'all' : 'urgent'"
-          >
-            <span>🔴 今日待办与首响</span>
-            <b v-if="chipCounts.urgent">{{ chipCounts.urgent }}</b>
-          </button>
+          <Tooltip title="点击客户旁边的 ☆ 星星即可加入星标重点">
+            <button
+              type="button"
+              class="wb-chip"
+              :class="{ 'wb-chip--amber': quickChip === 'starred' }"
+              @click="quickChip = quickChip === 'starred' ? 'all' : 'starred'"
+            >
+              <span>⭐ 星标重点</span>
+              <b v-if="chipCounts.starred">{{ chipCounts.starred }}</b>
+            </button>
+          </Tooltip>
 
-          <button
-            type="button"
-            class="wb-chip"
-            :class="{ 'wb-chip--amber': quickChip === 'focus' }"
-            @click="quickChip = quickChip === 'focus' ? 'all' : 'focus'"
-          >
-            <span>⭐ 星标重点</span>
-            <b v-if="chipCounts.focus">{{ chipCounts.focus }}</b>
-          </button>
-
-          <button
-            type="button"
-            class="wb-chip"
-            :class="{ 'wb-chip--amber': quickChip === 'stagnant' }"
-            @click="quickChip = quickChip === 'stagnant' ? 'all' : 'stagnant'"
-          >
-            <span>⏳ 停滞需追单</span>
-            <b v-if="chipCounts.stagnant">{{ chipCounts.stagnant }}</b>
-          </button>
-
-          <button
-            v-if="chipCounts.pool_soon > 0"
-            type="button"
-            class="wb-chip"
-            :class="{ 'wb-chip--amber': quickChip === 'pool_soon' }"
-            @click="quickChip = quickChip === 'pool_soon' ? 'all' : 'pool_soon'"
-          >
-            <span>⚠️ 快掉公海</span>
-            <b>{{ chipCounts.pool_soon }}</b>
-          </button>
+          <Tooltip title="在客户卡片或详情里点了「设跟进提醒」且今天到期/已逾期的客户会自动汇总到这里">
+            <button
+              type="button"
+              class="wb-chip"
+              :class="{ 'wb-chip--red': quickChip === 'due' }"
+              @click="quickChip = quickChip === 'due' ? 'all' : 'due'"
+            >
+              <span>📅 到期需跟进</span>
+              <b v-if="chipCounts.due">{{ chipCounts.due }}</b>
+            </button>
+          </Tooltip>
 
           <button
             v-if="hasActiveFilter"
@@ -1125,7 +1095,6 @@ onBeforeUnmount(() => {
             </template>
           </Input>
 
-          <!-- 按负责人筛选（管理员巡检或筛出自己名下待派发询盘） -->
           <Select
             v-if="simpleUsers.length > 1"
             :value="filterOwnerId"
@@ -1182,17 +1151,17 @@ onBeforeUnmount(() => {
           </span>
           <div>
             <h3 class="m-0 text-[16px] font-bold text-[#1D1D1F]">
-              欢迎使用全流程外贸客户管道
+              欢迎使用客户跟进看板
             </h3>
             <p class="m-0 text-[12.5px] text-[#6E6E73]">
-              渠道询盘自动识别分流 → 六步可视化看板推进 → 滑出式全景抽屉跟进 → 极简 PI 订单沉淀
+              渠道询盘自动识别建档 → 拖拽卡片推进阶段 → 设跟进提醒防遗忘 → 成交一键记订单
             </p>
           </div>
         </div>
         <div class="mt-4 grid grid-cols-3 gap-3">
           <div class="wb-ob-step">
-            <b>① 接入渠道与自动分流</b>
-            <p>绑定邮箱或 WhatsApp，并可在右上角「分流与规则」按国家配置自动轮流派单给业务员。</p>
+            <b>① 接入海外沟通渠道</b>
+            <p>绑定邮箱或 WhatsApp，买家发来询盘自动建入「1. 新询盘」。</p>
             <button
               type="button"
               class="wb-ghost-btn mt-auto self-start"
@@ -1202,8 +1171,8 @@ onBeforeUnmount(() => {
             </button>
           </div>
           <div class="wb-ob-step">
-            <b>② 甄别存疑或导入老客</b>
-            <p>历史未转化线索可在右上角「待甄别来信」一键立项并直接指派成员，或 Excel 导入名片。</p>
+            <b>② 甄别来信或导入老客</b>
+            <p>未确认意向的来信可在右上角「待甄别来信」一键立项，也支持 Excel 导入。</p>
             <div class="mt-auto flex gap-2">
               <button
                 v-if="triageCount > 0"
@@ -1223,20 +1192,20 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <div class="wb-ob-step">
-            <b>③ 手动新建并指派买家</b>
-            <p>填写买家称呼、国家与 WhatsApp/邮箱，支持直接指派给任意团队业务员跟进。</p>
+            <b>③ 手动新建客户</b>
+            <p>填写买家称呼、国家与联系方式即可建档跟进。</p>
             <button
               type="button"
               class="wb-primary-btn mt-auto self-start"
               @click="openCreateCustomerModal"
             >
-              + 新建第一位客户
+              + 新建客户
             </button>
           </div>
         </div>
       </div>
 
-      <!-- ========== 视图 1：6 列拖拽看板视图 ========== -->
+      <!-- ========== 视图 1：极简直观 6 列看板视图 ========== -->
       <Spin
         v-else-if="viewMode === 'kanban' && activeStage !== 'archived'"
         :spinning="loading"
@@ -1278,7 +1247,7 @@ onBeforeUnmount(() => {
 
             <div class="wb-col-body">
               <div v-if="col.cards.length === 0" class="wb-col-empty">
-                拖拽卡片至此推进阶段
+                拖拽客户卡片到此列
               </div>
 
               <article
@@ -1288,13 +1257,13 @@ onBeforeUnmount(() => {
                 class="wb-card"
                 :class="{
                   'wb-card--dragging': draggingId === card.id,
-                  'wb-card--urgent': card._health.nextTone === 'red',
+                  'wb-card--urgent': card._health.overdueDays > 0,
                 }"
                 @dragstart="(e) => onCardDragStart(e, card)"
                 @dragend="onCardDragEnd"
                 @click="inspectCustomer(card.id)"
               >
-                <!-- 第一行：头像 + 客户名 + 锁标 + 星标 -->
+                <!-- 第一行：头像 + 客户名 + 星标 -->
                 <div class="flex items-start justify-between gap-2">
                   <div class="flex min-w-0 items-center gap-2">
                     <span
@@ -1304,19 +1273,11 @@ onBeforeUnmount(() => {
                       {{ crmInitial(card.name) }}
                     </span>
                     <div class="min-w-0">
-                      <div class="flex items-center gap-1">
-                        <span class="truncate text-[13.5px] font-bold text-[#1D1D1F]">
-                          {{ card.name }}
-                        </span>
-                        <IconifyIcon
-                          v-if="card.lockStatus"
-                          icon="lucide:lock"
-                          class="size-3 shrink-0 text-[#0071E3]"
-                          title="已开启公海保护锁"
-                        />
+                      <div class="truncate text-[13.5px] font-bold text-[#1D1D1F]">
+                        {{ card.name }}
                       </div>
                       <div class="truncate text-[11.5px] text-[#6E6E73]">
-                        {{ card.companyName || card.email || card.whatsapp || '待补充公司信息' }}
+                        {{ card.companyName || card.email || card.whatsapp || '点击补充客户资料' }}
                       </div>
                     </div>
                   </div>
@@ -1324,14 +1285,23 @@ onBeforeUnmount(() => {
                     type="button"
                     class="wb-star"
                     :class="{ on: card.starred }"
+                    title="设为星标重点客户"
                     @click.stop="onInlineStar(card)"
                   >
-                    <IconifyIcon icon="lucide:star" class="size-3.5" />
+                    <IconifyIcon icon="lucide:star" class="size-4" />
                   </button>
                 </div>
 
-                <!-- 第二行：国旗 + 当地日夜时钟 + 负责人归属角标（团队视角或多人协作一目了然） -->
-                <div class="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
+                <!-- 第二行：国旗与当地时间 + 负责人 + 已背调 -->
+                <div
+                  v-if="
+                    card.countryCode ||
+                    (card.ownerUserName && sceneScope !== 'mine') ||
+                    researchMap[card.id]?.status === 'done' ||
+                    card._peerHint
+                  "
+                  class="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]"
+                >
                   <span
                     v-if="card.countryCode"
                     class="wb-mini-tag"
@@ -1345,10 +1315,9 @@ onBeforeUnmount(() => {
                   </span>
 
                   <span
-                    v-if="card.ownerUserName && (sceneScope !== 'mine' || filterOwnerId)"
+                    v-if="card.ownerUserName && sceneScope !== 'mine'"
                     class="wb-mini-tag wb-mini-tag--owner"
                   >
-                    <IconifyIcon icon="lucide:user" class="size-2.5" />
                     {{ card.ownerUserName }}
                   </span>
 
@@ -1356,18 +1325,19 @@ onBeforeUnmount(() => {
                     v-if="researchMap[card.id]?.status === 'done'"
                     class="wb-mini-tag wb-mini-tag--blue"
                   >
-                    ✦ 已背调
+                    已背调
                   </span>
+
                   <span
                     v-if="card._peerHint"
                     class="wb-mini-tag wb-mini-tag--warn"
                     :title="card._peerHint"
                   >
-                    ⚠️ 同企防撞
+                    同企撞单提醒
                   </span>
                 </div>
 
-                <!-- 第三行：商务黑板单值与产品摘要 -->
+                <!-- 第三行：意向产品与预估金额（有填写才显示，不占空位） -->
                 <div
                   v-if="card._board.amount || card._board.productQty || card._board.quoteTerms"
                   class="wb-card-deal"
@@ -1401,117 +1371,130 @@ onBeforeUnmount(() => {
                   </span>
                 </div>
 
-                <!-- 底部：健康度提醒 + 快捷操作组（速记跟进 / 一键派单 / 记订单） -->
-                <div class="mt-2.5 flex items-center justify-between gap-1 border-t border-[#F2F2F7] pt-2">
-                  <span
-                    class="wb-health-tag"
-                    :class="`wb-health-tag--${card._health.nextTone}`"
+                <!-- 底部：极其直观的「📅 设跟进提醒」按钮（与顶部「到期需跟进」一一对应） + 可读文字「转交」 -->
+                <div
+                  class="mt-2.5 flex items-center justify-between gap-2 border-t border-[#F2F2F7] pt-2"
+                  @click.stop
+                >
+                  <Popover
+                    :open="remindPopRowId === card.id"
+                    trigger="click"
+                    placement="bottomLeft"
+                    @open-change="(v) => openRemindPop(card, v)"
                   >
-                    {{ card._health.nextLabel }}
-                  </span>
+                    <template #content>
+                      <div class="w-64 p-1" @click.stop>
+                        <div class="mb-1.5 text-[12px] font-bold text-[#1D1D1F]">
+                          设置下次跟进提醒 · {{ card.name }}
+                        </div>
+                        <div class="grid grid-cols-4 gap-1">
+                          <button
+                            v-for="d in [
+                              { l: '明天', v: 1 },
+                              { l: '3天后', v: 3 },
+                              { l: '一周后', v: 7 },
+                              { l: '两周后', v: 14 },
+                            ]"
+                            :key="d.v"
+                            type="button"
+                            class="wb-quick-day"
+                            :disabled="remindSaving"
+                            @click="
+                              applyRemindDate(
+                                card,
+                                dayjs().add(d.v, 'day').format('YYYY-MM-DD'),
+                              )
+                            "
+                          >
+                            {{ d.l }}
+                          </button>
+                        </div>
+                        <div class="mt-2 flex gap-1.5">
+                          <DatePicker
+                            v-model:value="remindCustomDate"
+                            size="small"
+                            value-format="YYYY-MM-DD"
+                            format="YYYY-MM-DD"
+                            :allow-clear="false"
+                            class="flex-1"
+                          />
+                          <button
+                            type="button"
+                            class="wb-primary-btn !h-7 !px-2.5 !text-[11.5px]"
+                            :disabled="remindSaving"
+                            @click="applyRemindDate(card, remindCustomDate)"
+                          >
+                            确定
+                          </button>
+                        </div>
+                        <Input
+                          v-model:value="remindNote"
+                          size="small"
+                          class="mt-2"
+                          placeholder="选填：顺便记一句跟进备注…"
+                        />
+                        <div v-if="card._health.nextLabel && !card._board.archived" class="mt-1.5 text-right">
+                          <button
+                            type="button"
+                            class="cursor-pointer border-none bg-transparent p-0 text-[11px] text-[#86868B] hover:text-[#D70015]"
+                            @click="applyRemindDate(card, null)"
+                          >
+                            清除提醒日期
+                          </button>
+                        </div>
+                      </div>
+                    </template>
 
-                  <div class="wb-card-actions" @click.stop>
-                    <!-- 一键指派 / 转交浮窗 -->
-                    <Tooltip v-if="simpleUsers.length > 1" title="派单 / 转交成员">
-                      <Popover
-                        :open="cardAssignPopId === card.id"
-                        trigger="click"
-                        placement="bottomRight"
-                        @open-change="(v) => (cardAssignPopId = v ? card.id : null)"
-                      >
-                        <template #content>
-                          <div class="w-44 p-1" @click.stop>
-                            <div class="mb-1 px-1.5 text-[11.5px] font-bold text-[#1D1D1F]">
-                              指派给团队成员：
-                            </div>
-                            <div class="flex max-h-52 flex-col gap-0.5 overflow-y-auto">
-                              <button
-                                v-for="u in simpleUsers"
-                                :key="u.id"
-                                type="button"
-                                class="flex cursor-pointer items-center justify-between rounded-lg border-none px-2.5 py-1.5 text-left text-[12px]"
-                                :class="
-                                  card.ownerUserId === u.id
-                                    ? 'bg-[#E8F2FF] font-semibold text-[#0071E3]'
-                                    : 'bg-transparent text-[#1D1D1F] hover:bg-[#F2F2F7]'
-                                "
-                                @click="handleCardQuickAssign(card, u.id)"
-                              >
-                                <span>{{ u.nickname }}</span>
-                                <span v-if="card.ownerUserId === u.id" class="text-[10px]">
-                                  当前
-                                </span>
-                              </button>
-                            </div>
-                          </div>
-                        </template>
-                        <button type="button" class="wb-card-act">
-                          <IconifyIcon icon="lucide:user-check" class="size-3.5" />
-                        </button>
-                      </Popover>
-                    </Tooltip>
+                    <button
+                      type="button"
+                      class="wb-remind-btn"
+                      :class="
+                        card._health.nextLabel
+                          ? `wb-remind-btn--${card._health.nextTone}`
+                          : 'wb-remind-btn--empty'
+                      "
+                    >
+                      <IconifyIcon icon="lucide:calendar-clock" class="size-3" />
+                      <span>{{ card._health.nextLabel || '设跟进提醒' }}</span>
+                    </button>
+                  </Popover>
 
-                    <Tooltip title="速记跟进">
-                      <Popover
-                        :open="quickFollowRowId === card.id"
-                        trigger="click"
-                        placement="bottomRight"
-                        @open-change="
-                          (v) => {
-                            quickFollowRowId = v ? card.id : null;
-                            if (v) quickFollowText = '';
-                          }
-                        "
-                      >
-                        <template #content>
-                          <div class="w-64 p-1" @click.stop>
-                            <div class="mb-1.5 text-[12px] font-bold text-[#1D1D1F]">
-                              5 秒速记跟进 · {{ card.name }}
-                            </div>
-                            <Input.TextArea
-                              v-model:value="quickFollowText"
-                              :rows="2"
-                              placeholder="记一句沟通进展…"
-                            />
-                            <div class="mt-2 flex items-center justify-between">
-                              <Select
-                                v-model:value="quickFollowDays"
-                                size="small"
-                                class="w-28"
-                                :options="[
-                                  { label: '明天再跟', value: 1 },
-                                  { label: '3 天后再跟', value: 3 },
-                                  { label: '7 天后再跟', value: 7 },
-                                  { label: '14 天后再跟', value: 14 },
-                                ]"
-                              />
-                              <button
-                                type="button"
-                                class="wb-primary-btn !h-7 !px-2.5 !text-[11.5px]"
-                                :disabled="quickFollowSubmitting"
-                                @click="submitInlineFollow(card)"
-                              >
-                                保存
-                              </button>
-                            </div>
-                          </div>
-                        </template>
-                        <button type="button" class="wb-card-act">
-                          <IconifyIcon icon="lucide:notebook-pen" class="size-3.5" />
-                        </button>
-                      </Popover>
-                    </Tooltip>
-
-                    <Tooltip title="登记成交订单">
-                      <button
-                        type="button"
-                        class="wb-card-act"
-                        @click="openCreateOrderModal(card)"
-                      >
-                        <IconifyIcon icon="lucide:receipt" class="size-3.5" />
-                      </button>
-                    </Tooltip>
-                  </div>
+                  <!-- 仅当公司有多位成员时，提供带文字的「转交」链接，不再放看不懂的小图标 -->
+                  <Popover
+                    v-if="simpleUsers.length > 1"
+                    :open="cardAssignPopId === card.id"
+                    trigger="click"
+                    placement="bottomRight"
+                    @open-change="(v) => (cardAssignPopId = v ? card.id : null)"
+                  >
+                    <template #content>
+                      <div class="w-44 p-1" @click.stop>
+                        <div class="mb-1 px-1.5 text-[11.5px] font-bold text-[#1D1D1F]">
+                          转交给团队成员：
+                        </div>
+                        <div class="flex max-h-52 flex-col gap-0.5 overflow-y-auto">
+                          <button
+                            v-for="u in simpleUsers"
+                            :key="u.id"
+                            type="button"
+                            class="flex cursor-pointer items-center justify-between rounded-lg border-none px-2.5 py-1.5 text-left text-[12px]"
+                            :class="
+                              card.ownerUserId === u.id
+                                ? 'bg-[#E8F2FF] font-semibold text-[#0071E3]'
+                                : 'bg-transparent text-[#1D1D1F] hover:bg-[#F2F2F7]'
+                            "
+                            @click="handleCardQuickAssign(card, u.id)"
+                          >
+                            <span>{{ u.nickname }}</span>
+                            <span v-if="card.ownerUserId === u.id" class="text-[10px]">
+                              当前
+                            </span>
+                          </button>
+                        </div>
+                      </div>
+                    </template>
+                    <button type="button" class="wb-text-link">转交</button>
+                  </Popover>
                 </div>
               </article>
             </div>
@@ -1519,7 +1502,7 @@ onBeforeUnmount(() => {
         </div>
       </Spin>
 
-      <!-- ========== 视图 2：高密度可交互表格视图 ========== -->
+      <!-- ========== 视图 2：清爽列表视图 ========== -->
       <div v-else class="wb-table-wrap">
         <div v-if="selectedIds.length > 0" class="wb-batch-bar">
           <span class="text-[12.5px] font-semibold text-[#1D1D1F]">
@@ -1577,7 +1560,13 @@ onBeforeUnmount(() => {
             <template #emptyText>
               <Empty
                 :image="Empty.PRESENTED_IMAGE_SIMPLE"
-                description="没有符合当前筛选条件的客户"
+                :description="
+                  quickChip === 'due'
+                    ? '当前没有到期需跟进的客户（点击任意客户行的「设跟进提醒」即可预约提醒日期）'
+                    : quickChip === 'starred'
+                      ? '当前没有星标客户（点击客户名称旁的 ☆ 星星即可添加重点关注）'
+                      : '没有符合当前筛选条件的客户'
+                "
               />
             </template>
 
@@ -1588,9 +1577,10 @@ onBeforeUnmount(() => {
                     type="button"
                     class="wb-star"
                     :class="{ on: record.starred }"
+                    title="设为星标重点"
                     @click.stop="onInlineStar(record)"
                   >
-                    <IconifyIcon icon="lucide:star" class="size-3.5" />
+                    <IconifyIcon icon="lucide:star" class="size-4" />
                   </button>
                   <span
                     class="wb-card-avatar"
@@ -1603,17 +1593,12 @@ onBeforeUnmount(() => {
                       <span class="truncate font-semibold text-[#1D1D1F]">
                         {{ record.name }}
                       </span>
-                      <IconifyIcon
-                        v-if="record.lockStatus"
-                        icon="lucide:lock"
-                        class="size-3 shrink-0 text-[#0071E3]"
-                      />
                       <span
                         v-if="record._peerHint"
                         class="rounded bg-[#FFF2ED] px-1.5 py-0.5 text-[10px] font-semibold text-[#C93400]"
                         :title="record._peerHint"
                       >
-                        同企防撞
+                        同企撞单
                       </span>
                     </div>
                     <div class="truncate text-[11.5px] text-[#6E6E73]">
@@ -1666,7 +1651,7 @@ onBeforeUnmount(() => {
                   >
                     {{ formatDealMoney(record._board.amount, record._board.currency) }}
                   </span>
-                  <span class="text-[#3A3A3C]">
+                  <span class="line-clamp-2 text-[#3A3A3C]">
                     {{
                       record._board.productQty ||
                       record._board.quoteTerms ||
@@ -1689,18 +1674,90 @@ onBeforeUnmount(() => {
                   v-else-if="researchMap[record.id]?.status === 'running'"
                   class="text-[11.5px] text-[#0071E3]"
                 >
-                  背调分析中…
+                  背调中…
                 </span>
                 <span v-else class="text-[11.5px] text-[#C7C7CC]">未背调</span>
               </template>
 
+              <!-- 列表行内也能直接点击设置/修改下次跟进日期 -->
               <template v-else-if="column.key === 'next'">
-                <span
-                  class="wb-health-tag"
-                  :class="`wb-health-tag--${record._health.nextTone}`"
-                >
-                  {{ record._health.nextLabel }}
-                </span>
+                <div @click.stop>
+                  <Popover
+                    :open="remindPopRowId === record.id"
+                    trigger="click"
+                    placement="bottomLeft"
+                    @open-change="(v) => openRemindPop(record, v)"
+                  >
+                    <template #content>
+                      <div class="w-60 p-1" @click.stop>
+                        <div class="mb-1.5 text-[12px] font-bold text-[#1D1D1F]">
+                          设置下次跟进提醒
+                        </div>
+                        <div class="grid grid-cols-4 gap-1">
+                          <button
+                            v-for="d in [
+                              { l: '明天', v: 1 },
+                              { l: '3天后', v: 3 },
+                              { l: '一周后', v: 7 },
+                              { l: '两周后', v: 14 },
+                            ]"
+                            :key="d.v"
+                            type="button"
+                            class="wb-quick-day"
+                            :disabled="remindSaving"
+                            @click="
+                              applyRemindDate(
+                                record,
+                                dayjs().add(d.v, 'day').format('YYYY-MM-DD'),
+                              )
+                            "
+                          >
+                            {{ d.l }}
+                          </button>
+                        </div>
+                        <div class="mt-2 flex gap-1.5">
+                          <DatePicker
+                            v-model:value="remindCustomDate"
+                            size="small"
+                            value-format="YYYY-MM-DD"
+                            format="YYYY-MM-DD"
+                            :allow-clear="false"
+                            class="flex-1"
+                          />
+                          <button
+                            type="button"
+                            class="wb-primary-btn !h-7 !px-2.5 !text-[11.5px]"
+                            :disabled="remindSaving"
+                            @click="applyRemindDate(record, remindCustomDate)"
+                          >
+                            确定
+                          </button>
+                        </div>
+                        <div v-if="record._health.nextLabel && !record._board.archived" class="mt-1.5 text-right">
+                          <button
+                            type="button"
+                            class="cursor-pointer border-none bg-transparent p-0 text-[11px] text-[#86868B] hover:text-[#D70015]"
+                            @click="applyRemindDate(record, null)"
+                          >
+                            清除提醒日期
+                          </button>
+                        </div>
+                      </div>
+                    </template>
+                    <button
+                      type="button"
+                      class="wb-remind-btn"
+                      :class="
+                        record._health.nextLabel
+                          ? `wb-remind-btn--${record._health.nextTone}`
+                          : 'wb-remind-btn--empty'
+                      "
+                    >
+                      <IconifyIcon icon="lucide:calendar-clock" class="size-3" />
+                      <span>{{ record._health.nextLabel || '设跟进提醒' }}</span>
+                    </button>
+                  </Popover>
+                </div>
               </template>
 
               <template v-else-if="column.key === 'owner'">
@@ -1715,7 +1772,7 @@ onBeforeUnmount(() => {
                   class="wb-ghost-btn !h-7 !px-2.5 !text-[11.5px]"
                   @click.stop="inspectCustomer(record.id)"
                 >
-                  全景 ›
+                  详情 ›
                 </button>
               </template>
             </template>
@@ -1724,7 +1781,7 @@ onBeforeUnmount(() => {
       </div>
     </template>
 
-    <!-- ==================== 2B. 公海淘金与防撞单查重 ==================== -->
+    <!-- ==================== 2B. 客户公海与查重 ==================== -->
     <PoolPanel
       v-else-if="mainTab === 'pool'"
       ref="poolPanelRef"
@@ -1742,7 +1799,6 @@ onBeforeUnmount(() => {
     />
 
     <!-- ==================== 抽屉与弹窗组 ==================== -->
-    <!-- 1. 灵动待甄别来信抽屉（支持立项直接指派成员） -->
     <TriageDrawer
       v-model:open="triageOpen"
       @count-change="(n) => (triageCount = n)"
@@ -1754,7 +1810,6 @@ onBeforeUnmount(() => {
       "
     />
 
-    <!-- 2. 右侧滑出式 360° 客户全景抽屉 -->
     <CustomerDrawer
       ref="drawerRef"
       v-model:open="drawerOpen"
@@ -1772,7 +1827,6 @@ onBeforeUnmount(() => {
       @edit-order-modal="openEditOrderModal"
     />
 
-    <!-- 3. 🔀 分流、标签与公海规则抽屉 -->
     <Drawer
       v-model:open="settingsOpen"
       :width="660"
@@ -1783,14 +1837,14 @@ onBeforeUnmount(() => {
         <header class="wb-set-head">
           <div class="flex items-center gap-2.5">
             <span class="wb-set-orb">
-              <IconifyIcon icon="lucide:git-fork" class="size-4" />
+              <IconifyIcon icon="lucide:sliders-horizontal" class="size-4" />
             </span>
             <div>
               <h3 class="m-0 text-[16px] font-bold text-[#1D1D1F]">
                 询盘分流、标签与公海规则
               </h3>
               <p class="m-0 text-[12px] text-[#86868B]">
-                统一管理新询盘自动轮流派单、彩色业务标签与公海回收机制
+                配置新询盘自动分配规则、彩色客户标签与公海自动回收策略
               </p>
             </div>
           </div>
@@ -1808,7 +1862,6 @@ onBeforeUnmount(() => {
       </div>
     </Drawer>
 
-    <!-- 4. 极简外贸订单 / PI 登记与修改弹窗 -->
     <QuickOrderModal
       v-model:open="orderModalOpen"
       :customer="orderModalCustomer"
@@ -1816,32 +1869,32 @@ onBeforeUnmount(() => {
       @success="handleOrderSaved"
     />
 
-    <!-- 5. 极简新建外贸客户弹窗（支持指定归属负责人） -->
+    <!-- 极简新建客户弹窗（只保留最常用的核心字段） -->
     <Modal
       v-model:open="createOpen"
-      title="新建外贸买家档案"
-      :width="540"
+      title="新建客户"
+      :width="500"
       centered
       :confirm-loading="creating"
-      ok-text="建档并进入管道"
+      ok-text="保存建档"
       cancel-text="取消"
       wrap-class-name="ap-modal-sheet"
       @ok="handleCreateCustomer"
     >
       <div class="grid grid-cols-2 gap-3 pt-2">
         <div>
-          <label class="wb-modal-lbl">买家联系人姓名 <span>*</span></label>
+          <label class="wb-modal-lbl">客户姓名 / 称呼 <span>*</span></label>
           <Input v-model:value="newCustForm.name" placeholder="例如：Michael Miller" />
         </div>
         <div>
-          <label class="wb-modal-lbl">海外公司名称</label>
+          <label class="wb-modal-lbl">公司名称</label>
           <Input
             v-model:value="newCustForm.companyName"
             placeholder="例如：Nordic Home GmbH"
           />
         </div>
         <div>
-          <label class="wb-modal-lbl">国家 / 地区（自动显示当地时钟）</label>
+          <label class="wb-modal-lbl">国家 / 地区</label>
           <Select
             v-model:value="newCustForm.countryCode"
             show-search
@@ -1851,7 +1904,7 @@ onBeforeUnmount(() => {
           />
         </div>
         <div>
-          <label class="wb-modal-lbl">归属跟进负责人</label>
+          <label class="wb-modal-lbl">跟进负责人</label>
           <Select
             v-model:value="newCustForm.ownerUserId"
             show-search
@@ -1862,58 +1915,32 @@ onBeforeUnmount(() => {
           />
         </div>
         <div>
-          <label class="wb-modal-lbl">WhatsApp / 国际号码</label>
+          <label class="wb-modal-lbl">WhatsApp / 电话</label>
           <Input v-model:value="newCustForm.whatsapp" placeholder="+49 151 23456789" />
         </div>
         <div>
-          <label class="wb-modal-lbl">买家企业邮箱</label>
-          <Input v-model:value="newCustForm.email" placeholder="purchasing@company.com" />
+          <label class="wb-modal-lbl">电子邮箱</label>
+          <Input v-model:value="newCustForm.email" placeholder="buyer@company.com" />
         </div>
         <div>
-          <label class="wb-modal-lbl">预估单值（选填）</label>
-          <div class="flex gap-1.5">
-            <Select
-              v-model:value="newCustForm.currency"
-              class="w-24"
-              :options="CURRENCIES.map((c) => ({ label: c.code, value: c.code }))"
-            />
-            <InputNumber
-              v-model:value="newCustForm.amount"
-              :min="0"
-              placeholder="如 15000"
-              class="flex-1"
-            />
-          </div>
-        </div>
-        <div>
-          <label class="wb-modal-lbl">意向产品与采购量（选填）</label>
+          <label class="wb-modal-lbl">意向产品与数量（选填）</label>
           <Input
             v-model:value="newCustForm.productQty"
-            placeholder="如：便携咖啡机 · 1000 pcs"
+            placeholder="如：高速吹风机 1000台"
           />
         </div>
         <div>
-          <label class="wb-modal-lbl">初始销售阶段</label>
-          <Select
-            v-model:value="newCustForm.stage"
-            :options="PIPELINE_STAGES.map((s) => ({ label: s.label, value: s.value }))"
-            class="w-full"
-          />
-        </div>
-        <div>
-          <label class="wb-modal-lbl">询盘来源渠道</label>
-          <Select
-            v-model:value="newCustForm.source"
-            allow-clear
-            placeholder="选择来源"
-            :options="sourceOptions"
+          <label class="wb-modal-lbl">预估金额 USD（选填）</label>
+          <InputNumber
+            v-model:value="newCustForm.amount"
+            :min="0"
+            placeholder="如 15000"
             class="w-full"
           />
         </div>
       </div>
     </Modal>
 
-    <!-- 6. 批量转交弹窗 -->
     <Modal
       v-model:open="transferOpen"
       title="批量转交负责人"
@@ -1940,7 +1967,6 @@ onBeforeUnmount(() => {
       </div>
     </Modal>
 
-    <!-- 7. Excel 导入客户弹窗 -->
     <Modal
       v-model:open="importOpen"
       title="Excel 批量导入客户"
@@ -1954,7 +1980,7 @@ onBeforeUnmount(() => {
     >
       <div class="flex flex-col gap-3 py-2">
         <div class="rounded-xl bg-[#F5F5F7] p-3 text-[12.5px] text-[#48484A]">
-          支持标准 `.xlsx` 表格导入（如广交会/海外展名片表、海关数据表）。
+          支持标准 `.xlsx` 表格导入。
           <button
             type="button"
             class="ml-1 cursor-pointer border-none bg-transparent p-0 font-semibold text-[#0071E3] hover:underline"
@@ -2161,10 +2187,10 @@ onBeforeUnmount(() => {
   background: #0077ed;
 }
 
-/* 6 步漏斗条 */
+/* 阶段筛选条 */
 .wb-funnel {
   display: grid;
-  grid-template-columns: repeat(8, minmax(120px, 1fr));
+  grid-template-columns: repeat(8, minmax(115px, 1fr));
   gap: 8px;
 }
 
@@ -2178,14 +2204,16 @@ onBeforeUnmount(() => {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 10px 12px 9px;
+  justify-content: center;
+  gap: 3px;
+  min-height: 48px;
+  padding: 9px 12px;
   overflow: hidden;
   text-align: left;
   cursor: pointer;
-  background: rgb(255 255 255 / 90%);
+  background: rgb(255 255 255 / 92%);
   border: 1px solid rgb(60 60 67 / 8%);
-  border-radius: 14px;
+  border-radius: 13px;
   box-shadow: 0 1px 2px rgb(0 0 0 / 3%);
   transition: all 0.16s ease;
 }
@@ -2230,7 +2258,7 @@ onBeforeUnmount(() => {
 }
 
 .wb-stage-num {
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 800;
   color: #1d1d1f;
   font-variant-numeric: tabular-nums;
@@ -2240,7 +2268,7 @@ onBeforeUnmount(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   font-size: 11px;
-  color: #86868b;
+  color: #0071e3;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
@@ -2281,11 +2309,6 @@ onBeforeUnmount(() => {
   color: #1d1d1f;
   background: #fff;
   box-shadow: 0 1px 2px rgb(0 0 0 / 8%);
-}
-
-.wb-scope-btn:disabled {
-  cursor: not-allowed;
-  opacity: 0.4;
 }
 
 .wb-view-seg {
@@ -2333,7 +2356,7 @@ onBeforeUnmount(() => {
   gap: 5px;
   align-items: center;
   height: 30px;
-  padding: 0 11px;
+  padding: 0 12px;
   font-size: 12px;
   font-weight: 600;
   color: #48484a;
@@ -2368,7 +2391,7 @@ onBeforeUnmount(() => {
 
 .wb-kanban {
   display: grid;
-  grid-template-columns: repeat(6, minmax(244px, 1fr));
+  grid-template-columns: repeat(6, minmax(240px, 1fr));
   gap: 10px;
   align-items: stretch;
   min-height: 520px;
@@ -2380,7 +2403,7 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   min-height: 500px;
-  max-height: calc(100vh - 246px);
+  max-height: calc(100vh - 236px);
   padding: 10px;
   background: rgb(235 235 240 / 62%);
   border: 1px solid rgb(60 60 67 / 7%);
@@ -2435,7 +2458,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  height: 88px;
+  height: 84px;
   font-size: 11.5px;
   color: #aeaeb2;
   border: 1px dashed rgb(60 60 67 / 14%);
@@ -2487,8 +2510,8 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   color: #d1d1d6;
   cursor: pointer;
   background: transparent;
@@ -2547,71 +2570,86 @@ onBeforeUnmount(() => {
   border-radius: 8px;
 }
 
-.wb-health-tag {
+/* 直观的跟进提醒胶囊按钮 */
+.wb-remind-btn {
   display: inline-flex;
+  gap: 4px;
   align-items: center;
-  padding: 2px 7px;
-  font-size: 10.5px;
+  height: 23px;
+  padding: 0 8px;
+  font-size: 11px;
   font-weight: 600;
+  cursor: pointer;
+  border: none;
   border-radius: 6px;
+  transition: all 0.15s ease;
 }
 
-.wb-health-tag--red {
+.wb-remind-btn--empty {
+  font-weight: 500;
+  color: #86868b;
+  background: #f5f5f7;
+}
+
+.wb-remind-btn--empty:hover {
+  color: #0071e3;
+  background: #e8f2ff;
+}
+
+.wb-remind-btn--red {
   color: #d70015;
   background: #ffeceb;
 }
 
-.wb-health-tag--amber {
+.wb-remind-btn--amber {
   color: #9a4400;
   background: #fff4e0;
 }
 
-.wb-health-tag--blue {
+.wb-remind-btn--blue {
   color: #0071e3;
   background: #e8f2ff;
 }
 
-.wb-health-tag--green {
-  color: #1e7e34;
-  background: #eaf9ee;
-}
-
-.wb-health-tag--gray {
+.wb-remind-btn--gray {
   color: #6e6e73;
   background: #f2f2f7;
 }
 
-.wb-card-actions {
-  display: flex;
-  gap: 3px;
-  align-items: center;
-  opacity: 0.72;
-  transition: opacity 0.15s ease;
-}
-
-.wb-card:hover .wb-card-actions {
-  opacity: 1;
-}
-
-.wb-card-act {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  color: #6e6e73;
+.wb-quick-day {
+  height: 26px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #3a3a3c;
   cursor: pointer;
-  background: #f5f5f7;
+  background: #f2f2f7;
   border: none;
   border-radius: 6px;
+  transition: all 0.14s ease;
 }
 
-.wb-card-act:hover {
+.wb-quick-day:hover:not(:disabled) {
   color: #0071e3;
   background: #e8f2ff;
 }
 
-/* 表格视图与批量栏 */
+.wb-text-link {
+  padding: 2px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #6e6e73;
+  cursor: pointer;
+  background: transparent;
+  border: none;
+  border-radius: 5px;
+}
+
+.wb-text-link:hover {
+  color: #0071e3;
+  background: #eef5ff;
+}
+
+/* 列表视图与批量栏 */
 .wb-table-wrap {
   overflow: hidden;
   background: #fff;

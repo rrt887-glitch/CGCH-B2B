@@ -2525,12 +2525,12 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
             </div>
           </div>
 
-          <!-- 📌 商务黑板（边聊天边记报价、单值与寄样单号，自动与 CRM 管道同步） -->
+          <!-- 📌 交易备忘（边聊天边记报价、单值与寄样单号，自动与 CRM 同步） -->
           <div class="rounded-2xl border border-[#E5E5EA] bg-white p-3">
             <div class="mb-1.5 flex items-center justify-between">
               <span class="inline-flex items-center gap-1 text-[12px] font-semibold text-[#0071E3]">
                 <IconifyIcon icon="lucide:layout-grid" class="size-3.5" />
-                商务黑板
+                交易备忘
               </span>
               <Popover
                 :open="imBoardOpen"
@@ -2541,7 +2541,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                 <template #content>
                   <div class="flex w-64 flex-col gap-2 p-1">
                     <div class="text-[12px] font-bold text-[#1D1D1F]">
-                      更新商务黑板（同步至 CRM）
+                      更新交易备忘（同步至客户档案）
                     </div>
                     <div class="flex gap-1.5">
                       <Select

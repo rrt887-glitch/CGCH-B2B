@@ -138,10 +138,11 @@ export function toUsdAmount(
   return Math.round(Number(amount) * rate);
 }
 
-/** 4 格商务黑板 + 归档/防撞单结构 */
+/** 核心交易备忘 + 归档/防撞单结构 */
 export interface DealBoard {
   amount?: number;
   archived?: boolean;
+  clearedNextTime?: string;
   collisionHint?: string;
   currency: CurrencyCode;
   lostReason?: string;
@@ -204,6 +205,8 @@ export function parseDealBoard(rawRemark?: null | string): DealBoard {
           if (rm?.[1]) board.lostReason = rm[1];
         } else if (k === '原因') {
           board.lostReason = v;
+        } else if (k === '免提醒') {
+          board.clearedNextTime = v;
         }
       }
       continue;
@@ -257,6 +260,9 @@ export function serializeDealBoard(board: Partial<DealBoard>, existingCollision?
   if (board.archived) {
     const reason = cleanToken(board.lostReason);
     segs.push(`归档:${reason ? `暂缓(${reason})` : '暂缓'}`);
+  }
+  if (cleanToken(board.clearedNextTime)) {
+    segs.push(`免提醒:${cleanToken(board.clearedNextTime)}`);
   }
 
   const out: string[] = [];
@@ -395,12 +401,11 @@ export interface CustomerHealth {
   waitHours: number;
 }
 
-/** 综合诊断单个客户的跟进紧迫度、首响超时与阶段停滞预警 */
+/** 综合诊断单个客户的跟进提醒状态（仅输出直观可理解的到期/预约/公海提醒） */
 export function analyzeCustomerHealth(
   row: any,
   board?: DealBoard,
 ): CustomerHealth {
-  const stageMeta = getStageMeta(row?.stage, row?.dealStatus);
   const now = dayjs();
 
   if (board?.archived) {
@@ -416,10 +421,18 @@ export function analyzeCustomerHealth(
     };
   }
 
+  const rawNext = row?.contactNextTime;
+  const isCleared =
+    Boolean(board?.clearedNextTime) &&
+    Boolean(rawNext) &&
+    dayjs(rawNext).isValid() &&
+    dayjs(rawNext).format('YYYY-MM-DD') === board?.clearedNextTime;
+  const effectiveNext = isCleared ? null : rawNext;
+
   let overdueDays = 0;
   let dueToday = false;
-  if (row?.contactNextTime) {
-    const next = dayjs(row.contactNextTime);
+  if (effectiveNext) {
+    const next = dayjs(effectiveNext);
     if (next.isValid()) {
       if (next.isBefore(now, 'day')) {
         overdueDays = Math.max(1, now.startOf('day').diff(next.startOf('day'), 'day'));
@@ -434,37 +447,16 @@ export function analyzeCustomerHealth(
     ? Math.max(0, now.diff(dayjs(lastTouch), 'day'))
     : 0;
 
-  const created = row?.createTime ? dayjs(row.createTime) : undefined;
-  const waitHours = created?.isValid() ? Math.max(0, now.diff(created, 'hour')) : 0;
-  const awaitingFirstReply =
-    (row?.stage || 1) === 1 && !row?.followUpStatus && waitHours >= 1 && waitHours <= 72;
-
-  const stagnant =
-    stageMeta.value >= 2 &&
-    stageMeta.value <= 4 &&
-    idleDays >= stageMeta.agingDays;
-
+  // 只展示用户能直观理解的真实提醒（已逾期 / 今日待跟进 / 快掉公海 / 已预约下次联系日期），不再输出“待首响”“首轮回复与发目录”等让人困惑的口号
   if (overdueDays > 0) {
     return {
       overdueDays,
       dueToday: false,
-      awaitingFirstReply,
-      waitHours,
+      awaitingFirstReply: false,
+      waitHours: 0,
       idleDays,
-      stagnant,
-      nextLabel: `逾期 ${overdueDays} 天未联系`,
-      nextTone: 'red',
-    };
-  }
-  if (awaitingFirstReply) {
-    return {
-      overdueDays: 0,
-      dueToday,
-      awaitingFirstReply: true,
-      waitHours,
-      idleDays,
-      stagnant,
-      nextLabel: `待首响 · 已等 ${waitHours}h`,
+      stagnant: false,
+      nextLabel: `逾期 ${overdueDays} 天未跟进`,
       nextTone: 'red',
     };
   }
@@ -473,46 +465,40 @@ export function analyzeCustomerHealth(
       overdueDays: 0,
       dueToday: true,
       awaitingFirstReply: false,
-      waitHours,
+      waitHours: 0,
       idleDays,
-      stagnant,
-      nextLabel: '今日待联系',
+      stagnant: false,
+      nextLabel: '今天需跟进',
       nextTone: 'amber',
     };
   }
-  if (row?.poolDay !== undefined && row?.poolDay !== null && row.poolDay <= 3 && !row?.dealStatus) {
+  if (
+    row?.poolDay !== undefined &&
+    row?.poolDay !== null &&
+    row.poolDay <= 3 &&
+    !row?.dealStatus &&
+    !row?.lockStatus
+  ) {
     return {
       overdueDays: 0,
       dueToday: false,
       awaitingFirstReply: false,
-      waitHours,
+      waitHours: 0,
       idleDays,
-      stagnant,
+      stagnant: false,
       nextLabel: `剩 ${row.poolDay} 天掉公海`,
       nextTone: 'amber',
     };
   }
-  if (stagnant) {
+  if (effectiveNext && dayjs(effectiveNext).isValid()) {
     return {
       overdueDays: 0,
       dueToday: false,
       awaitingFirstReply: false,
-      waitHours,
-      idleDays,
-      stagnant: true,
-      nextLabel: `停滞 ${idleDays} 天 · 建议追单`,
-      nextTone: 'amber',
-    };
-  }
-  if (row?.contactNextTime && dayjs(row.contactNextTime).isValid()) {
-    return {
-      overdueDays: 0,
-      dueToday: false,
-      awaitingFirstReply: false,
-      waitHours,
+      waitHours: 0,
       idleDays,
       stagnant: false,
-      nextLabel: `${dayjs(row.contactNextTime).format('MM-DD')} · ${stageMeta.defaultAction}`,
+      nextLabel: `${dayjs(effectiveNext).format('MM-DD')} 跟进`,
       nextTone: 'blue',
     };
   }
@@ -520,11 +506,11 @@ export function analyzeCustomerHealth(
     overdueDays: 0,
     dueToday: false,
     awaitingFirstReply: false,
-    waitHours,
+    waitHours: 0,
     idleDays,
     stagnant: false,
-    nextLabel: stageMeta.defaultAction,
-    nextTone: stageMeta.value >= 5 ? 'green' : 'blue',
+    nextLabel: '',
+    nextTone: 'gray',
   };
 }
 
