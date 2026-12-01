@@ -24,6 +24,7 @@ export namespace ChannelAiApi {
     /** 关闭的通知类型，逗号分隔 */
     notifyMuted?: string;
     hasApiKey?: boolean;
+    llmApiKeyMasked?: string;
   }
 
   export interface Knowledge {
@@ -93,6 +94,7 @@ export const DRAFT_REASON: Record<string, string> = {
 };
 
 export const getAiConfig = () => requestClient.get<ChannelAiApi.Config>('/channel/ai/config/get');
+export const revealAiApiKey = () => requestClient.get<string>('/channel/ai/config/api-key');
 export const saveAiConfig = (data: ChannelAiApi.Config) => requestClient.put('/channel/ai/config/save', data);
 export const testAiConfig = (data: ChannelAiApi.Config) => requestClient.post<string>('/channel/ai/config/test', data);
 

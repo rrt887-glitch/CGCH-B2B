@@ -4,13 +4,14 @@
  * 左侧毛玻璃步骤轨（身份头卡 + 弹簧滑块 + 步骤图标），中间透明画布承载配置白卡，
  * 右侧常驻实时对话模拟器（窄屏自动切换为悬浮「模拟测试」抽屉）。
  */
-import { computed, defineAsyncComponent, markRaw, ref } from 'vue';
+import { computed, defineAsyncComponent, markRaw, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import { IconifyIcon } from '@vben/icons';
 
 import { Drawer } from 'ant-design-vue';
 
+import { getAiConfig } from '#/api/channel/ai';
 import { ApSkeleton } from '#/components/apple';
 import { useSlidingIndicator } from '#/utils/motion';
 
@@ -109,6 +110,19 @@ const { style: indicatorStyle } = useSlidingIndicator(
   '.on',
 );
 
+const currentModel = ref('');
+const hasModelKey = ref(false);
+
+onMounted(async () => {
+  try {
+    const cfg = await getAiConfig();
+    currentModel.value = cfg.llmModel || '';
+    hasModelKey.value = Boolean(cfg.hasApiKey);
+  } catch {
+    // 忽略无配置权限时的静默降级
+  }
+});
+
 function goStep(key: string) {
   if (key !== step.value.key) router.replace({ query: { tab: key } });
 }
@@ -155,6 +169,27 @@ function goStep(key: string) {
       </div>
 
       <div class="agent__rail-foot">
+        <button
+          type="button"
+          class="mb-2 flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-solid border-black/[0.07] bg-white/80 px-3 py-2 text-left text-[12px] transition hover:border-[#0071E3]/40 hover:bg-white"
+          title="查看或更换租户接入的大模型与 API Key"
+          @click="router.push({ path: '/v3/settings', query: { tab: 'ai' } })"
+        >
+          <span class="min-w-0 truncate">
+            <span
+              class="mr-1.5 inline-block size-1.5 rounded-full align-middle"
+              :class="hasModelKey && currentModel ? 'bg-[#34C759]' : 'bg-[#FF9500]'"
+            ></span>
+            <span class="font-medium text-[#1D1D1F]">
+              {{
+                hasModelKey && currentModel
+                  ? `模型：${currentModel}`
+                  : '未接入大模型'
+              }}
+            </span>
+          </span>
+          <span class="shrink-0 text-[11px] font-medium text-[#0071E3]">配置 ›</span>
+        </button>
         <div class="agent__live-pill">
           <span class="agent__live-dot"></span>
           <span>改动实时生效 · 右侧随时测试</span>

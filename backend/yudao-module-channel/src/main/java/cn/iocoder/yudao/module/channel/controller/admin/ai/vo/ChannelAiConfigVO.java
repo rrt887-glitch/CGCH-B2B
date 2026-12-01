@@ -65,4 +65,7 @@ public class ChannelAiConfigVO {
     @Schema(description = "是否已填写 API Key（仅查询返回）")
     private Boolean hasApiKey;
 
+    @Schema(description = "脱敏后的 API Key 预览（仅查询返回，例如 sk-9f8a••••••••3c1d）")
+    private String llmApiKeyMasked;
+
 }

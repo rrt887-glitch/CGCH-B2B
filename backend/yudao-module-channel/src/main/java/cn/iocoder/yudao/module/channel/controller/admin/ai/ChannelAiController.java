@@ -124,14 +124,35 @@ public class ChannelAiController {
     // ===== 配置 =====
 
     @GetMapping("/config/get")
-    @Operation(summary = "获取数字员工配置（不含 API Key）")
+    @Operation(summary = "获取数字员工配置（不含明文 API Key，含脱敏预览）")
     @PreAuthorize("@ss.hasPermission('channel:ai:config')")
     public CommonResult<ChannelAiConfigVO> getConfig() {
         ChannelAiConfigDO c = aiService.getConfig();
         ChannelAiConfigVO vo = BeanUtils.toBean(c, ChannelAiConfigVO.class);
         vo.setHasApiKey(StrUtil.isNotBlank(c.getLlmApiKey()));
+        vo.setLlmApiKeyMasked(maskApiKey(c.getLlmApiKey()));
         vo.setLlmApiKey(null);
         return success(vo);
+    }
+
+    @GetMapping("/config/api-key")
+    @Operation(summary = "按需查看当前已保存的大模型 API Key（需配置权限）")
+    @PreAuthorize("@ss.hasPermission('channel:ai:config')")
+    public CommonResult<String> getSavedApiKey() {
+        ChannelAiConfigDO c = aiService.getConfig();
+        return success(StrUtil.nullToEmpty(c.getLlmApiKey()));
+    }
+
+    private static String maskApiKey(String key) {
+        if (StrUtil.isBlank(key)) {
+            return null;
+        }
+        String k = key.trim();
+        if (k.length() <= 8) {
+            return k.substring(0, Math.min(2, k.length())) + "••••••";
+        }
+        int head = k.startsWith("sk-") ? 6 : 4;
+        return k.substring(0, head) + "••••••••••••" + k.substring(k.length() - 4);
     }
 
     @PutMapping("/config/save")
