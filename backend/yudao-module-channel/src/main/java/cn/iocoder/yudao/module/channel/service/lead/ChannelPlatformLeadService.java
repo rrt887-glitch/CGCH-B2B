@@ -57,14 +57,14 @@ public class ChannelPlatformLeadService {
     private static final Map<String, Pattern> LABELS = new LinkedHashMap<>();
 
     static {
-        LABELS.put("name", label("buyer(?:'s)? name|buyer|contact(?: person| name)?|full name|your name|name|联系人|姓名|买家"));
-        LABELS.put("company", label("company(?: name)?|organization|公司(?:名称)?|企业名称"));
+        LABELS.put("name", label("buyer(?:'s)? name|buyer|contact(?: person| name)?|full name|your name|name|全名|联系人|姓名|买家"));
+        LABELS.put("company", label("company(?: name)?|organization|business name|公司(?:名称)?|企业名称"));
         LABELS.put("country", label("country(?:/region)?|region|location|国家(?:/地区)?|地区"));
         LABELS.put("email", label("e-?mail(?: address)?|邮箱|电子邮件"));
-        LABELS.put("phone", label("phone(?: number)?|tel(?:ephone)?|mobile|whatsapp|电话|手机"));
-        LABELS.put("product", label("product(?: name)?|item|subject of inquiry|产品(?:名称)?|商品"));
-        LABELS.put("quantity", label("(?:purchase )?quantity|qty|order quantity|采购量|数量"));
-        LABELS.put("message", label("message|inquiry(?: content)?|requirements?|details|comments?|留言|询盘内容|需求"));
+        LABELS.put("phone", label("phone(?: number)?|tel(?:ephone)?|mobile(?: number)?|whatsapp(?: number| no\\.?|号码)?|whatsapp号码|电话|手机"));
+        LABELS.put("product", label("product(?: of interest| name| interested)?|interested product|item|subject of inquiry|感兴趣的产品|意向产品|产品(?:名称)?|商品"));
+        LABELS.put("quantity", label("(?:purchase |order |target |estimated )?quantity|qty|采购数量|采购量|订单数量|数量"));
+        LABELS.put("message", label("(?:purchase |order |custom )?requirements?|message|inquiry(?: content)?|details|comments?|采购要求|定制要求|留言|询盘内容|需求"));
     }
 
     private static Pattern label(String names) {
@@ -180,8 +180,8 @@ public class ChannelPlatformLeadService {
                        String quantity, String message) {
     }
 
-    /** 按字段名解析通知正文，例如「Country: Canada」「联系人：张三」 */
-    static Lead parseLabels(String text, String ownEmail) {
+    /** 按字段名解析通知或聊天正文，例如「Country: USA」「Full Name: Angela Pruitt」 */
+    public static Lead parseLabels(String text, String ownEmail) {
         Map<String, String> f = new HashMap<>();
         for (Map.Entry<String, Pattern> e : LABELS.entrySet()) {
             Matcher m = e.getValue().matcher(text);
@@ -206,7 +206,7 @@ public class ChannelPlatformLeadService {
                 f.get("quantity"), f.get("message"));
     }
 
-    static String country(String s) {
+    public static String country(String s) {
         if (StrUtil.isBlank(s)) {
             return null;
         }

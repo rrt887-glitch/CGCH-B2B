@@ -4,7 +4,9 @@ import {
   analyzeCustomerHealth,
   corporateDomain,
   countryFlag,
+  countryFromPhoneDigits,
   extractDealHintsFromTexts,
+  extractStructuredLeadFromChat,
   formatDealMoney,
   getBuyerLocalClock,
   parseDealBoard,
@@ -88,5 +90,29 @@ describe('CRM foreign-trade deal-meta engine', () => {
     );
     expect(afterClear.overdueDays).toBe(0);
     expect(afterClear.nextLabel).toBe('');
+  });
+
+  it('parses structured buyer lead form and calling codes from chat messages', () => {
+    expect(countryFromPhoneDigits('14692281278')).toBe('US');
+    expect(countryFromPhoneDigits('+44 7900 000111')).toBe('GB');
+
+    const lead = extractStructuredLeadFromChat(
+      [
+        'Full Name: Angela Pruitt',
+        'Country: USA',
+        'Email: angelapruitt@hotmail.com',
+        'WhatsApp Number: +1 4692281278',
+        'Product of Interest: Hair growth cap',
+        'Purchase Quantity: 500 units',
+        'Purchase Requirements: Custom logo; shipment required within two weeks',
+      ].join('\n'),
+    );
+    expect(lead.name).toBe('Angela Pruitt');
+    expect(lead.countryCode).toBe('US');
+    expect(lead.email).toBe('angelapruitt@hotmail.com');
+    expect(lead.phone).toBe('+14692281278');
+    expect(lead.product).toBe('Hair growth cap');
+    expect(lead.quantity).toBe('500 units');
+    expect(lead.requirements).toContain('Custom logo');
   });
 });

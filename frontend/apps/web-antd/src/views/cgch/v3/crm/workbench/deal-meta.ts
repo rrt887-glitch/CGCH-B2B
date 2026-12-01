@@ -603,3 +603,310 @@ export function corporateDomain(email?: null | string, website?: null | string):
   }
   return undefined;
 }
+
+/** 国际电话区号 → ISO 3166-1 二字国家码（与后端 LeadInference 对齐） */
+const CALLING_CODE_TO_COUNTRY: Record<string, string> = {
+  '1': 'US',
+  '7': 'RU',
+  '20': 'EG',
+  '27': 'ZA',
+  '30': 'GR',
+  '31': 'NL',
+  '32': 'BE',
+  '33': 'FR',
+  '34': 'ES',
+  '36': 'HU',
+  '39': 'IT',
+  '40': 'RO',
+  '41': 'CH',
+  '43': 'AT',
+  '44': 'GB',
+  '45': 'DK',
+  '46': 'SE',
+  '47': 'NO',
+  '48': 'PL',
+  '49': 'DE',
+  '51': 'PE',
+  '52': 'MX',
+  '54': 'AR',
+  '55': 'BR',
+  '56': 'CL',
+  '57': 'CO',
+  '60': 'MY',
+  '61': 'AU',
+  '62': 'ID',
+  '63': 'PH',
+  '64': 'NZ',
+  '65': 'SG',
+  '66': 'TH',
+  '81': 'JP',
+  '82': 'KR',
+  '84': 'VN',
+  '86': 'CN',
+  '90': 'TR',
+  '91': 'IN',
+  '92': 'PK',
+  '94': 'LK',
+  '212': 'MA',
+  '233': 'GH',
+  '234': 'NG',
+  '254': 'KE',
+  '351': 'PT',
+  '353': 'IE',
+  '358': 'FI',
+  '380': 'UA',
+  '420': 'CZ',
+  '852': 'HK',
+  '880': 'BD',
+  '886': 'TW',
+  '965': 'KW',
+  '966': 'SA',
+  '971': 'AE',
+  '972': 'IL',
+  '974': 'QA',
+};
+
+const COUNTRY_NAME_ALIASES: Record<string, string> = {
+  usa: 'US',
+  'united states': 'US',
+  'united states of america': 'US',
+  america: 'US',
+  美国: 'US',
+  canada: 'CA',
+  加拿大: 'CA',
+  mexico: 'MX',
+  墨西哥: 'MX',
+  brazil: 'BR',
+  巴西: 'BR',
+  uk: 'GB',
+  'united kingdom': 'GB',
+  england: 'GB',
+  britain: 'GB',
+  英国: 'GB',
+  germany: 'DE',
+  deutschland: 'DE',
+  德国: 'DE',
+  france: 'FR',
+  法国: 'FR',
+  italy: 'IT',
+  意大利: 'IT',
+  spain: 'ES',
+  西班牙: 'ES',
+  netherlands: 'NL',
+  holland: 'NL',
+  荷兰: 'NL',
+  poland: 'PL',
+  波兰: 'PL',
+  russia: 'RU',
+  俄罗斯: 'RU',
+  turkey: 'TR',
+  'türkiye': 'TR',
+  土耳其: 'TR',
+  uae: 'AE',
+  'united arab emirates': 'AE',
+  dubai: 'AE',
+  阿联酋: 'AE',
+  'saudi arabia': 'SA',
+  saudi: 'SA',
+  沙特: 'SA',
+  沙特阿拉伯: 'SA',
+  india: 'IN',
+  印度: 'IN',
+  pakistan: 'PK',
+  巴基斯坦: 'PK',
+  bangladesh: 'BD',
+  孟加拉: 'BD',
+  indonesia: 'ID',
+  印尼: 'ID',
+  印度尼西亚: 'ID',
+  vietnam: 'VN',
+  'viet nam': 'VN',
+  越南: 'VN',
+  thailand: 'TH',
+  泰国: 'TH',
+  malaysia: 'MY',
+  马来西亚: 'MY',
+  philippines: 'PH',
+  菲律宾: 'PH',
+  singapore: 'SG',
+  新加坡: 'SG',
+  japan: 'JP',
+  日本: 'JP',
+  korea: 'KR',
+  'south korea': 'KR',
+  韩国: 'KR',
+  australia: 'AU',
+  澳大利亚: 'AU',
+  'new zealand': 'NZ',
+  新西兰: 'NZ',
+  'south africa': 'ZA',
+  南非: 'ZA',
+  nigeria: 'NG',
+  尼日利亚: 'NG',
+  kenya: 'KE',
+  肯尼亚: 'KE',
+  egypt: 'EG',
+  埃及: 'EG',
+  chile: 'CL',
+  智利: 'CL',
+  colombia: 'CO',
+  哥伦比亚: 'CO',
+  peru: 'PE',
+  秘鲁: 'PE',
+  argentina: 'AR',
+  阿根廷: 'AR',
+  israel: 'IL',
+  以色列: 'IL',
+  ukraine: 'UA',
+  乌克兰: 'UA',
+};
+
+const EMAIL_TLD_COUNTRY: Record<string, string> = {
+  uk: 'GB',
+  de: 'DE',
+  fr: 'FR',
+  it: 'IT',
+  es: 'ES',
+  nl: 'NL',
+  be: 'BE',
+  ch: 'CH',
+  at: 'AT',
+  se: 'SE',
+  no: 'NO',
+  dk: 'DK',
+  fi: 'FI',
+  pl: 'PL',
+  cz: 'CZ',
+  pt: 'PT',
+  ru: 'RU',
+  ua: 'UA',
+  tr: 'TR',
+  ae: 'AE',
+  sa: 'SA',
+  il: 'IL',
+  in: 'IN',
+  pk: 'PK',
+  jp: 'JP',
+  kr: 'KR',
+  sg: 'SG',
+  my: 'MY',
+  th: 'TH',
+  vn: 'VN',
+  id: 'ID',
+  ph: 'PH',
+  au: 'AU',
+  nz: 'NZ',
+  br: 'BR',
+  mx: 'MX',
+  ar: 'AR',
+  cl: 'CL',
+  co: 'CO',
+  za: 'ZA',
+  ca: 'CA',
+  hk: 'HK',
+  tw: 'TW',
+};
+
+/** 从含国家码的电话或 WhatsApp 号码推断二字国家码 */
+export function countryFromPhoneDigits(raw?: null | string): string | undefined {
+  if (!raw) return undefined;
+  const digits = raw.replaceAll(/\D/g, '');
+  if (digits.length < 7) return undefined;
+  for (const len of [3, 2, 1]) {
+    if (digits.length > len) {
+      const code = CALLING_CODE_TO_COUNTRY[digits.slice(0, len)];
+      if (code) return code;
+    }
+  }
+  return undefined;
+}
+
+/** 将国家英文名/中文名/二字码统一归一为大写二字码 */
+export function normalizeCountryInput(raw?: null | string): string | undefined {
+  if (!raw) return undefined;
+  const clean = raw.trim().replace(/[()（）].*$/, '').trim();
+  if (/^[a-z]{2}$/i.test(clean)) {
+    const upper = clean.toUpperCase();
+    if (COUNTRY_TIMEZONES[upper]) return upper;
+  }
+  return COUNTRY_NAME_ALIASES[clean.toLowerCase()];
+}
+
+/** 从邮箱后缀推断国家码（如 .de -> DE、.co.uk -> GB） */
+export function countryFromEmailTld(email?: null | string): string | undefined {
+  if (!email || !email.includes('@')) return undefined;
+  const domain = email.split('@')[1]?.toLowerCase().trim();
+  if (!domain || !domain.includes('.')) return undefined;
+  const tld = domain.slice(domain.lastIndexOf('.') + 1);
+  return EMAIL_TLD_COUNTRY[tld];
+}
+
+export interface StructuredChatLead {
+  company?: string;
+  countryCode?: string;
+  email?: string;
+  name?: string;
+  phone?: string;
+  product?: string;
+  quantity?: string;
+  requirements?: string;
+}
+
+/** 从买家消息正文中解析结构化留资表单（如 Full Name / Country / Email / WhatsApp Number / Product of Interest / Purchase Quantity） */
+export function extractStructuredLeadFromChat(rawText?: null | string): StructuredChatLead {
+  if (!rawText?.trim()) return {};
+  const pickLine = (pattern: RegExp) => {
+    const m = rawText.match(pattern);
+    return m?.[1]?.trim() || undefined;
+  };
+  const name = pickLine(
+    /^\s*(?:buyer(?:'s)? name|contact(?: person| name)?|full name|your name|name|全名|联系人|姓名)\s*[:：]\s*(.+?)\s*$/im,
+  );
+  const company = pickLine(
+    /^\s*(?:company(?: name)?|organization|business name|公司(?:名称)?|企业名称)\s*[:：]\s*(.+?)\s*$/im,
+  );
+  const countryRaw = pickLine(
+    /^\s*(?:country(?:\/region)?|region|location|国家(?:\/地区)?|地区)\s*[:：]\s*(.+?)\s*$/im,
+  );
+  const emailRaw = pickLine(
+    /^\s*(?:e-?mail(?: address)?|邮箱|电子邮件)\s*[:：]\s*(.+?)\s*$/im,
+  );
+  const emailMatch = (emailRaw || rawText).match(
+    /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i,
+  );
+  const email = emailMatch?.[0]?.toLowerCase();
+  const phoneRaw = pickLine(
+    /^\s*(?:phone(?: number)?|tel(?:ephone)?|mobile(?: number)?|whatsapp(?: number| no\.?|号码)?|whatsapp号码|电话|手机)\s*[:：]\s*(.+?)\s*$/im,
+  );
+  let phone: string | undefined;
+  if (phoneRaw) {
+    const d = phoneRaw.replaceAll(/[^0-9+]/g, '');
+    if (d.replace('+', '').length >= 7) {
+      phone = d.startsWith('+') ? d : `+${d}`;
+    }
+  }
+  const product = pickLine(
+    /^\s*(?:product(?: of interest| name| interested)?|interested product|item|subject of inquiry|感兴趣的产品|意向产品|产品(?:名称)?|商品)\s*[:：]\s*(.+?)\s*$/im,
+  );
+  const quantity = pickLine(
+    /^\s*(?:(?:purchase |order |target |estimated )?quantity|qty|采购数量|采购量|订单数量|数量)\s*[:：]\s*(.+?)\s*$/im,
+  );
+  const requirements = pickLine(
+    /^\s*(?:(?:purchase |order |custom )?requirements?|inquiry(?: content)?|采购要求|定制要求|询盘内容|需求)\s*[:：]\s*(.+?)\s*$/im,
+  );
+  const countryCode =
+    normalizeCountryInput(countryRaw) ||
+    countryFromPhoneDigits(phone) ||
+    countryFromEmailTld(email);
+
+  return {
+    name,
+    company,
+    countryCode,
+    email,
+    phone,
+    product,
+    quantity,
+    requirements,
+  };
+}

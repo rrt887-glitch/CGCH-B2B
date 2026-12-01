@@ -5,7 +5,8 @@
  */
 import { fmtDateTime } from '#/utils/datetime';
 import type { ChannelWaApi } from '#/api/channel/whatsapp';
-import { getCustomerPage } from '#/api/crm/customer';
+import { createCustomer, getCustomerPage, updateCustomerStage } from '#/api/crm/customer';
+import { getCluePage, transformClue } from '#/api/crm/clue';
 import type { ChannelAiApi } from '#/api/channel/ai';
 import { loadTranslatePrefs, translateTexts } from '#/api/channel/translate';
 import {
@@ -67,10 +68,13 @@ import { saveCustomerDealBoard } from '#/views/cgch/v3/crm/workbench/crm-actions
 import type { CurrencyCode } from '#/views/cgch/v3/crm/workbench/deal-meta';
 import {
   countryFlag,
+  countryFromPhoneDigits,
   CURRENCIES,
+  extractStructuredLeadFromChat,
   formatDealMoney,
   getBuyerLocalClock,
   parseDealBoard,
+  serializeDealBoard,
 } from '#/views/cgch/v3/crm/workbench/deal-meta';
 import {
   getCustomerGroupList,
@@ -81,6 +85,7 @@ import type { CgchCrmApi } from '#/api/crm/cgch';
 import {
   addWaConversationNote,
   archiveWaConversation,
+  captureWaConversationCustomer,
   CONVERSATION_STATUS,
   deleteWaConversationNote,
   getWaAccountList,
@@ -405,7 +410,85 @@ function schedulePoll() {
     live.value ? POLL_MS_LIVE : POLL_MS,
   );
 }
+// ===== 买家所在国家与当地时间（每分钟自动刷新） =====
+const clockNow = ref(Date.now());
+let clockTimer: ReturnType<typeof setInterval> | undefined;
+const crmCountryByCustomer = ref<Record<number, string>>({});
+const crmCountryByClue = ref<Record<number, string>>({});
+
+async function loadCrmCountryHints() {
+  try {
+    const [custPage, cluePage] = await Promise.all([
+      getCustomerPage({ pageNo: 1, pageSize: 100 } as any).catch(() => ({ list: [] })),
+      getCluePage({ pageNo: 1, pageSize: 100 } as any).catch(() => ({ list: [] })),
+    ]);
+    const cMap: Record<number, string> = {};
+    for (const row of (custPage?.list || []) as any[]) {
+      if (row?.id && row?.countryCode) cMap[row.id] = row.countryCode;
+    }
+    crmCountryByCustomer.value = cMap;
+
+    const lMap: Record<number, string> = {};
+    for (const row of (cluePage?.list || []) as any[]) {
+      if (row?.id && row?.countryCode) lMap[row.id] = row.countryCode;
+    }
+    crmCountryByClue.value = lMap;
+  } catch {
+    // 忽略无 CRM 权限时的静默降级
+  }
+}
+
+function resolveConvCountry(c?: ChannelWaApi.Conversation): string | undefined {
+  if (!c || c.group) return undefined;
+  if (c.countryCode) return c.countryCode.toUpperCase();
+  if (current.value?.id === c.id && customer.value?.countryCode) {
+    return customer.value.countryCode.toUpperCase();
+  }
+  if (c.customerId && crmCountryByCustomer.value[c.customerId]) {
+    return crmCountryByCustomer.value[c.customerId];
+  }
+  if (c.clueId && crmCountryByClue.value[c.clueId]) {
+    return crmCountryByClue.value[c.clueId];
+  }
+  if (isWa(c) && !hiddenNumber(c)) {
+    const byWa = countryFromPhoneDigits(c.waId);
+    if (byWa) return byWa;
+  }
+  if (current.value?.id === c.id && messages.value.length) {
+    const joined = messages.value
+      .filter((m) => m.direction === 1 && m.textBody)
+      .map((m) => m.textBody)
+      .join('\n');
+    const byMsg = extractStructuredLeadFromChat(joined).countryCode;
+    if (byMsg) return byMsg;
+  }
+  return extractStructuredLeadFromChat(c.lastMessagePreview).countryCode;
+}
+
+function convLocationClock(c?: ChannelWaApi.Conversation) {
+  const code = resolveConvCountry(c);
+  if (!code) return undefined;
+  const clock = getBuyerLocalClock(code, new Date(clockNow.value));
+  const country = countryName(code) || code;
+  return {
+    code,
+    flag: countryFlag(code),
+    country,
+    time: clock?.time || '',
+    isWorkTime: clock?.period === 'day',
+    statusText: clock?.period === 'day' ? '工作时间' : '休息时间',
+  };
+}
+
+const currentLocationClock = computed(() =>
+  current.value ? convLocationClock(current.value) : undefined,
+);
+
 onMounted(async () => {
+  clockTimer = setInterval(() => {
+    clockNow.value = Date.now();
+  }, 60_000);
+  void loadCrmCountryHints();
   try {
     accounts.value = await getWaAccountList();
   } finally {
@@ -420,8 +503,101 @@ onMounted(async () => {
 });
 onBeforeUnmount(() => {
   if (timer) clearTimeout(timer);
+  if (clockTimer) clearInterval(clockTimer);
   stopRealtime?.();
 });
+
+// ===== 一键将当前会话中的买家信息智能提取并收录为正式客户 =====
+const capturingCustomer = ref(false);
+const SOURCE_BY_PLATFORM: Record<string, number> = {
+  whatsapp: 11,
+  messenger: 15,
+  instagram: 16,
+  web: 17,
+  youtube: 18,
+  tiktok: 19,
+};
+
+async function handleCaptureToCustomer() {
+  const c = current.value;
+  if (!c || c.group || capturingCustomer.value) return;
+  capturingCustomer.value = true;
+  try {
+    // 优先走后端全链路提取+线索晋升+会话绑定接口
+    let capturedId: null | number = null;
+    try {
+      capturedId = await captureWaConversationCustomer(c.id);
+    } catch {
+      capturedId = null;
+    }
+
+    // 若线上后端尚未更新接口，则在前端直接解析消息正文完成建档/立项兜底
+    if (!capturedId) {
+      const inboundText = messages.value
+        .filter((m) => m.direction === 1 && m.textBody)
+        .map((m) => m.textBody)
+        .join('\n');
+      const parsed = extractStructuredLeadFromChat(
+        inboundText || c.lastMessagePreview || '',
+      );
+      if (c.clueId) {
+        await transformClue(c.clueId);
+        const clueDetail = await requestClient
+          .get<any>(`/crm/clue/get?id=${c.clueId}`)
+          .catch(() => null);
+        capturedId = clueDetail?.customerId ?? null;
+        if (capturedId) {
+          await updateCustomerStage(capturedId, 1).catch(() => {});
+        }
+      } else {
+        const waPhone =
+          isWa(c) && !hiddenNumber(c) ? `+${c.waId}` : parsed.phone;
+        const prodQty = [parsed.product, parsed.quantity]
+          .filter(Boolean)
+          .join(' · ');
+        const remarkText = serializeDealBoard({
+          currency: 'USD',
+          productQty: prodQty,
+          quoteTerms: '',
+          sampleInfo: '',
+          note: parsed.requirements
+            ? `采购要求：${parsed.requirements}`
+            : (inboundText || c.lastMessagePreview || '').slice(0, 300),
+        });
+        capturedId = await createCustomer({
+          name: parsed.name || c.remarkName || c.profileName || contact(c),
+          companyName: parsed.company || undefined,
+          countryCode: parsed.countryCode || resolveConvCountry(c),
+          email: parsed.email || undefined,
+          whatsapp: waPhone || undefined,
+          mobile: waPhone || undefined,
+          stage: 1,
+          source: SOURCE_BY_PLATFORM[c.platform || 'whatsapp'] ?? 11,
+          ownerUserId: c.handlerUserId || myUserId || 1,
+          aiHosted: true,
+          remark: remarkText,
+        } as any);
+      }
+    }
+
+    if (capturedId) {
+      const refreshed = await getWaConversation(c.id).catch(() => c);
+      refreshed.customerId = refreshed.customerId || capturedId;
+      current.value = refreshed;
+      const item = conversations.value.find((x) => x.id === c.id);
+      if (item) {
+        item.customerId = capturedId;
+      }
+      void loadCrmCountryHints();
+      void loadConversations(true);
+      message.success('已智能提取买家信息并收录至「新询盘」客户');
+    } else {
+      message.warning('未能从会话中识别到可建档的买家信息');
+    }
+  } finally {
+    capturingCustomer.value = false;
+  }
+}
 
 // ===== 客户阶段：会话关联了客户时，在顶部直接推进阶段 =====
 const customerStage = ref<number>();
@@ -1682,8 +1858,8 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                   </span>
                 </div>
 
-                <!-- 第三行：渠道品牌色标签 + AI 接待状态 + 等级/优先级药丸 -->
-                <div class="mt-0.5 flex flex-wrap items-center gap-1.5">
+                <!-- 第三行：渠道品牌色标签 + 客户所在国家与当地时间 + AI 接待状态 + 等级/优先级药丸 -->
+                <div class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1">
                   <span
                     class="text-[11px] font-semibold leading-4"
                     :style="{
@@ -1697,6 +1873,26 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                           : plat(c).label
                         : accountName(c.accountId) || plat(c).label
                     }}
+                  </span>
+                  <span
+                    v-if="!c.group && convLocationClock(c)"
+                    class="inline-flex items-center gap-1 text-[11px] leading-4"
+                    :title="`${convLocationClock(c)?.country}当地时间 ${convLocationClock(c)?.time}（${convLocationClock(c)?.statusText}）`"
+                  >
+                    <span>{{ convLocationClock(c)?.flag }}</span>
+                    <span class="text-[#3A3A3C]">{{ convLocationClock(c)?.country }}</span>
+                    <span class="font-medium tabular-nums text-[#1D1D1F]">{{
+                      convLocationClock(c)?.time
+                    }}</span>
+                    <span
+                      :class="
+                        convLocationClock(c)?.isWorkTime
+                          ? 'text-[#15803D]'
+                          : 'text-[#86868B]'
+                      "
+                    >
+                      {{ convLocationClock(c)?.statusText }}
+                    </span>
                   </span>
                   <span
                     v-if="c.aiEnabled"
@@ -1819,11 +2015,40 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                   >
                     待甄别 · {{ current.clueName }}
                   </button>
+                  <button
+                    v-if="!current.customerId && !current.group && !readOnly"
+                    type="button"
+                    class="im-crm-chip im-crm-chip--blue"
+                    :disabled="capturingCustomer"
+                    title="从会话内容自动提取买家姓名、国家、邮箱、WhatsApp与产品需求并建档为正式客户"
+                    @click="handleCaptureToCustomer"
+                  >
+                    {{ capturingCustomer ? '收录中…' : '+ 收录为客户' }}
+                  </button>
                 </div>
                 <div
                   class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-[#86868B]"
                 >
                   <span>{{ plat(current).label }}</span>
+                  <template v-if="currentLocationClock">
+                    <span>·</span>
+                    <span class="inline-flex items-center gap-1 text-[#3A3A3C]">
+                      <span>{{ currentLocationClock.flag }}</span>
+                      <span>{{ currentLocationClock.country }}</span>
+                      <span class="font-medium tabular-nums text-[#1D1D1F]">{{
+                        currentLocationClock.time
+                      }}</span>
+                      <span
+                        :class="
+                          currentLocationClock.isWorkTime
+                            ? 'text-[#15803D]'
+                            : 'text-[#86868B]'
+                        "
+                      >
+                        {{ currentLocationClock.statusText }}
+                      </span>
+                    </span>
+                  </template>
                   <template v-if="isWa(current) && hiddenNumber(current)">
                     <span>·</span>
                     <Tooltip
@@ -2578,18 +2803,34 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
           </div>
           <div
             v-else-if="!current.group"
-            class="mt-0.5 flex items-center gap-1.5 text-[12px] text-[#86868B]"
+            class="mt-1 flex flex-col items-center gap-1.5 text-[12px] text-[#86868B]"
           >
-            <span>{{
-              current.clueName
-                ? `待甄别来信：${current.clueName}`
-                : '尚未关联 CRM 客户'
-            }}</span>
-            <a
-              v-if="current.clueId"
-              @click="router.push({ path: '/v3/crm', query: { triage: '1' } })"
-              >去立项 ›</a
+            <span
+              v-if="currentLocationClock"
+              class="inline-flex items-center gap-1 rounded-full bg-[#F5F5F7] px-2.5 py-0.5 text-[11.5px] text-[#3A3A3C]"
             >
+              {{ currentLocationClock.flag }} {{ currentLocationClock.country }} ·
+              <span class="font-medium tabular-nums text-[#1D1D1F]">{{
+                currentLocationClock.time
+              }}</span>
+              <span>{{ currentLocationClock.statusText }}</span>
+            </span>
+            <div class="flex items-center gap-1.5">
+              <span>{{
+                current.clueName
+                  ? `待甄别来信：${current.clueName}`
+                  : '尚未关联 CRM 客户'
+              }}</span>
+              <button
+                v-if="!readOnly"
+                type="button"
+                class="cursor-pointer rounded-full border-none bg-[#007AFF] px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-[#0062CC]"
+                :disabled="capturingCustomer"
+                @click="handleCaptureToCustomer"
+              >
+                {{ capturingCustomer ? '收录中…' : '✦ 收录为客户' }}
+              </button>
+            </div>
           </div>
         </div>
 

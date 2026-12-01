@@ -137,12 +137,14 @@ public class ChannelLeadService {
             String company,
             String countryCode,
             String contactName,
+            String email,
+            String phone,
             String product,
             String quantity,
             Integer level
     ) {
         static Extracted fallback(String intent) {
-            return new Extracted(intent, null, null, null, null, null, null);
+            return new Extracted(intent, null, null, null, null, null, null, null, null);
         }
     }
 
@@ -222,68 +224,229 @@ public class ChannelLeadService {
 
     @Transactional(rollbackFor = Exception.class)
     public void handleWhatsApp(Long conversationId) {
+        doHandleWhatsApp(conversationId, false);
+    }
+
+    /** 手动一键从会话聊天内容提取买家信息并收录为正式客户 */
+    @Transactional(rollbackFor = Exception.class)
+    public Long captureConversationNow(Long conversationId) {
+        return doHandleWhatsApp(conversationId, true);
+    }
+
+    private static boolean hasStructuredLeadInfo(ChannelPlatformLeadService.Lead l) {
+        if (l == null) {
+            return false;
+        }
+        int count = 0;
+        if (StrUtil.isNotBlank(l.email())) count++;
+        if (StrUtil.isNotBlank(l.phone())) count++;
+        if (StrUtil.isNotBlank(l.product())) count++;
+        if (StrUtil.isNotBlank(l.quantity())) count++;
+        if (StrUtil.isNotBlank(l.countryCode())) count++;
+        return count >= 2 || (StrUtil.isNotBlank(l.product()) && StrUtil.isNotBlank(l.quantity()));
+    }
+
+    private static String normalizePhoneWithPlus(String raw) {
+        String d = digits(raw);
+        return d.length() >= 7 ? "+" + d : null;
+    }
+
+    private Long doHandleWhatsApp(Long conversationId, boolean force) {
         ChannelWaConversationDO c = whatsAppService.getConversationInternal(conversationId);
-        if (c == null || c.getCustomerId() != null || c.getClueId() != null) {
-            return;
+        if (c == null || ChannelWaConversationDO.isGroup(c.getWaId())) {
+            return null;
         }
         ChannelWaAccountDO account = whatsAppService.getAccountInternal(c.getAccountId());
         if (account == null) {
-            return;
+            return null;
         }
         boolean wa = c.isWhatsApp() && !c.isHiddenNumber();
 
-        List<ChannelWaMessageDO> recent = whatsAppService.getRecentMessagesInternal(conversationId, 10);
+        List<ChannelWaMessageDO> recent = whatsAppService.getRecentMessagesInternal(conversationId, 15);
         String first = recent.stream().filter(x -> x.getDirection() == ChannelWaMessageDO.DIRECTION_IN)
                 .map(ChannelWaMessageDO::getTextBody).filter(StrUtil::isNotBlank).findFirst().orElse("");
+        String latest = recent.stream().filter(x -> x.getDirection() == ChannelWaMessageDO.DIRECTION_IN)
+                .map(ChannelWaMessageDO::getTextBody).filter(StrUtil::isNotBlank)
+                .reduce((a, b) -> b).orElse(first);
 
-        // 优先查重正式客户表
-        if (wa) {
-            CrmCustomerDO existingCustomer = findCustomerByWhatsapp(c.getWaId());
-            if (existingCustomer != null) {
-                touchCustomerLastContact(existingCustomer, c.getLastMessageTime(), StrUtil.maxLength(first, 500));
-                channelWaConversationMapper.updateById(new ChannelWaConversationDO()
-                        .setId(c.getId()).setCustomerId(existingCustomer.getId()));
-                return;
+        // 0. 会话已关联正式客户：刷新最近沟通动态并返回
+        if (c.getCustomerId() != null) {
+            CrmCustomerDO bound = crmCustomerMapper.selectById(c.getCustomerId());
+            if (bound != null) {
+                touchCustomerLastContact(bound, c.getLastMessageTime(), StrUtil.maxLength(latest, 500));
+                return bound.getId();
             }
         }
 
-        CrmClueDO clue = wa ? findClueByWhatsapp(c.getWaId()) : null;
-        Long customerId = clue == null ? null : clue.getCustomerId();
-        if (clue == null) {
-            ChannelAiConfigDO cfg = channelAiConfigMapper.selectCurrent();
-            if (cfg == null || !Boolean.TRUE.equals(cfg.getLeadAutoCreate())) {
-                return;
-            }
-            StringBuilder text = new StringBuilder(c.platformLabel()).append(" 昵称：").append(StrUtil.nullToEmpty(c.getProfileName()))
-                    .append(wa ? "\n号码：+" + c.getWaId() : "").append("\n客户消息：\n");
-            StringBuilder inboundRaw = new StringBuilder();
-            recent.stream().filter(x -> x.getDirection() == ChannelWaMessageDO.DIRECTION_IN)
-                    .forEach(x -> {
-                        String body = StrUtil.nullToEmpty(x.getTextBody());
-                        text.append(body).append('\n');
-                        inboundRaw.append(body).append('\n');
-                    });
+        StringBuilder text = new StringBuilder(c.platformLabel()).append(" 昵称：").append(StrUtil.nullToEmpty(c.getProfileName()))
+                .append(wa ? "\n号码：+" + c.getWaId() : "").append("\n客户消息：\n");
+        StringBuilder inboundRaw = new StringBuilder();
+        recent.stream().filter(x -> x.getDirection() == ChannelWaMessageDO.DIRECTION_IN)
+                .forEach(x -> {
+                    String body = StrUtil.nullToEmpty(x.getTextBody());
+                    text.append(body).append('\n');
+                    inboundRaw.append(body).append('\n');
+                });
 
-            String fallbackIntent = looksLikeInquiryText(inboundRaw.toString()) ? INTENT_INQUIRY : INTENT_UNCERTAIN;
-            Extracted ex = extract(cfg, "whatsapp", conversationId, account.getUserId(), text.toString(), fallbackIntent);
+        ChannelPlatformLeadService.Lead labeled = ChannelPlatformLeadService.parseLabels(inboundRaw.toString(), null);
+        String msgEmail = labeled.email();
+        String msgPhoneDigits = digits(labeled.phone());
+        String effectivePhoneDigits = wa ? c.getWaId() : msgPhoneDigits;
 
-            clue = CrmClueDO.builder()
-                    .name(firstNonBlank(ex.contactName(), c.getProfileName(), c.contactLabel()))
-                    .whatsapp(wa ? "+" + c.getWaId() : null)
-                    .mobile(wa ? "+" + c.getWaId() : null)
-                    .companyName(ex.company())
-                    .countryCode(firstNonBlank(ex.countryCode(), wa ? LeadInference.countryFromPhone(c.getWaId()) : null))
-                    .source(sourceOf(c))
-                    .ownerUserId(c.handlerUserId(account))
-                    .contactLastTime(c.getLastMessageTime())
-                    .contactLastContent(StrUtil.maxLength(first, 500))
-                    .level(ex.level())
-                    .remark(remark(c.platformLabel(), StrUtil.maxLength(first, 80), ex, null, null))
-                    .build();
-            customerId = createClueAndMaybePromote(clue, INTENT_INQUIRY.equals(ex.intent()));
+        // 1. 优先查重正式客户表（按 WhatsApp/电话号码 或 聊天内留下的邮箱）
+        CrmCustomerDO existingCustomer = StrUtil.isNotBlank(effectivePhoneDigits)
+                ? findCustomerByWhatsapp(effectivePhoneDigits) : null;
+        if (existingCustomer == null && StrUtil.isNotBlank(msgEmail)) {
+            existingCustomer = findCustomerByEmail(msgEmail);
         }
+        if (existingCustomer != null) {
+            touchCustomerLastContact(existingCustomer, c.getLastMessageTime(), StrUtil.maxLength(latest, 500));
+            channelWaConversationMapper.updateById(new ChannelWaConversationDO()
+                    .setId(c.getId()).setCustomerId(existingCustomer.getId()));
+            return existingCustomer.getId();
+        }
+
+        // 2. 查找是否已有待甄别线索（兼容多轮对话：客户第 1 句只发 Hi 进了待甄别，第 2 句补全了姓名/邮箱/产品/数量后自动补全资料并晋升为正式客户）
+        CrmClueDO clue = c.getClueId() != null ? crmClueMapper.selectById(c.getClueId()) : null;
+        if (clue == null && StrUtil.isNotBlank(effectivePhoneDigits)) {
+            clue = findClueByWhatsapp(effectivePhoneDigits);
+        }
+        if (clue == null && StrUtil.isNotBlank(msgEmail)) {
+            clue = findClueByEmail(msgEmail);
+        }
+
+        ChannelAiConfigDO cfg = channelAiConfigMapper.selectCurrent();
+        boolean structured = hasStructuredLeadInfo(labeled);
+        boolean keywordInquiry = looksLikeInquiryText(inboundRaw.toString()) || structured;
+
+        if (clue != null) {
+            Long customerId = clue.getCustomerId();
+            boolean notPromotedYet = !Boolean.TRUE.equals(clue.getTransformStatus()) && customerId == null;
+            boolean latestHasInquiry = force || structured || looksLikeInquiryText(latest);
+            if (notPromotedYet && latestHasInquiry) {
+                String fallbackIntent = (force || keywordInquiry) ? INTENT_INQUIRY : INTENT_UNCERTAIN;
+                Extracted ex = cfg != null
+                        ? extract(cfg, "whatsapp", conversationId, account.getUserId(), text.toString(), fallbackIntent)
+                        : Extracted.fallback(fallbackIntent);
+                Extracted merged = mergeWithLabels(ex, labeled);
+                String finalEmail = firstNonBlank(clue.getEmail(), merged.email());
+                String finalPhone = firstNonBlank(clue.getWhatsapp(),
+                        wa ? "+" + c.getWaId() : normalizePhoneWithPlus(merged.phone()));
+                String domain = LeadInference.domainOf(finalEmail);
+                CrmClueDO upd = new CrmClueDO().setId(clue.getId())
+                        .setContactLastTime(c.getLastMessageTime())
+                        .setContactLastContent(StrUtil.maxLength(latest, 500));
+                if (StrUtil.isNotBlank(labeled.name())) {
+                    upd.setName(labeled.name());
+                }
+                if (StrUtil.isNotBlank(finalEmail)) {
+                    upd.setEmail(finalEmail);
+                }
+                if (StrUtil.isNotBlank(finalPhone)) {
+                    upd.setWhatsapp(finalPhone);
+                    if (StrUtil.isBlank(clue.getMobile())) {
+                        upd.setMobile(finalPhone);
+                    }
+                }
+                String resolvedCompany = firstNonBlank(clue.getCompanyName(), merged.company(), LeadInference.companyFromDomain(domain));
+                if (StrUtil.isNotBlank(resolvedCompany)) {
+                    upd.setCompanyName(resolvedCompany);
+                }
+                String resolvedWebsite = firstNonBlank(clue.getWebsite(), LeadInference.websiteFromEmail(finalEmail));
+                if (StrUtil.isNotBlank(resolvedWebsite)) {
+                    upd.setWebsite(resolvedWebsite);
+                }
+                String resolvedCountry = firstNonBlank(clue.getCountryCode(), merged.countryCode(),
+                        LeadInference.countryFromPhone(digits(finalPhone)), LeadInference.countryFromEmail(finalEmail));
+                if (StrUtil.isNotBlank(resolvedCountry)) {
+                    upd.setCountryCode(resolvedCountry);
+                }
+                if (merged.level() != null && clue.getLevel() == null) {
+                    upd.setLevel(merged.level());
+                }
+                if (merged.product() != null || merged.quantity() != null || StrUtil.isNotBlank(labeled.message())) {
+                    String subj = StrUtil.isNotBlank(labeled.message())
+                            ? StrUtil.maxLength(labeled.message(), 120)
+                            : StrUtil.maxLength(latest, 80);
+                    upd.setRemark(remark(c.platformLabel(), subj, merged, null, null));
+                }
+                crmClueMapper.updateById(upd);
+                clue = crmClueMapper.selectById(clue.getId());
+                if (force || structured || INTENT_INQUIRY.equals(merged.intent())) {
+                    customerId = convertToCustomer(clue);
+                }
+            }
+            channelWaConversationMapper.updateById(new ChannelWaConversationDO()
+                    .setId(c.getId()).setClueId(clue.getId()).setCustomerId(customerId));
+            return customerId;
+        }
+
+        // 3. 新会话建档（显式关闭自动建档时仅放行结构化留资表单或手动点击收录；未显式关闭时明确询盘与自动建档均生效）
+        boolean explicitlyDisabled = cfg != null && Boolean.FALSE.equals(cfg.getLeadAutoCreate());
+        boolean autoCreate = cfg != null && Boolean.TRUE.equals(cfg.getLeadAutoCreate());
+        if (!force && !autoCreate && !(structured || (!explicitlyDisabled && keywordInquiry))) {
+            return null;
+        }
+
+        String fallbackIntent = (force || keywordInquiry) ? INTENT_INQUIRY : INTENT_UNCERTAIN;
+        Extracted rawEx = (cfg != null && (force || autoCreate || !explicitlyDisabled))
+                ? extract(cfg, "whatsapp", conversationId, account.getUserId(), text.toString(), fallbackIntent)
+                : Extracted.fallback(fallbackIntent);
+        Extracted ex = mergeWithLabels(rawEx, labeled);
+
+        String finalEmail = ex.email();
+        String finalPhone = wa ? "+" + c.getWaId() : normalizePhoneWithPlus(ex.phone());
+        String domain = LeadInference.domainOf(finalEmail);
+        CrmCustomerDO domainColleague = findSameDomainCustomer(domain, finalEmail);
+        String subj = StrUtil.isNotBlank(labeled.message())
+                ? StrUtil.maxLength(labeled.message(), 120)
+                : StrUtil.maxLength(latest, 80);
+
+        clue = CrmClueDO.builder()
+                .name(firstNonBlank(labeled.name(), ex.contactName(), c.getProfileName(), c.contactLabel()))
+                .email(finalEmail)
+                .whatsapp(finalPhone)
+                .mobile(finalPhone)
+                .companyName(firstNonBlank(ex.company(),
+                        domainColleague != null ? domainColleague.getCompanyName() : null,
+                        LeadInference.companyFromDomain(domain)))
+                .website(LeadInference.websiteFromEmail(finalEmail))
+                .countryCode(firstNonBlank(ex.countryCode(),
+                        domainColleague != null ? domainColleague.getCountryCode() : null,
+                        LeadInference.countryFromPhone(digits(finalPhone)),
+                        LeadInference.countryFromEmail(finalEmail)))
+                .source(sourceOf(c))
+                .ownerUserId(c.handlerUserId(account))
+                .contactLastTime(c.getLastMessageTime())
+                .contactLastContent(StrUtil.maxLength(latest, 500))
+                .level(ex.level())
+                .remark(remark(c.platformLabel(), subj, ex, domainColleague, domain))
+                .build();
+        Long customerId = createClueAndMaybePromote(clue, force || structured || INTENT_INQUIRY.equals(ex.intent()));
         channelWaConversationMapper.updateById(new ChannelWaConversationDO()
                 .setId(c.getId()).setClueId(clue.getId()).setCustomerId(customerId));
+        return customerId;
+    }
+
+    private static Extracted mergeWithLabels(Extracted ex, ChannelPlatformLeadService.Lead l) {
+        if (l == null) {
+            return ex;
+        }
+        String intent = ex.intent();
+        if (hasStructuredLeadInfo(l) && !INTENT_SPAM.equals(intent)) {
+            intent = INTENT_INQUIRY;
+        }
+        return new Extracted(
+                intent,
+                firstNonBlank(ex.company(), l.company()),
+                firstNonBlank(ex.countryCode(), l.countryCode()),
+                firstNonBlank(l.name(), ex.contactName()),
+                firstNonBlank(ex.email(), l.email()),
+                firstNonBlank(ex.phone(), l.phone()),
+                firstNonBlank(ex.product(), l.product()),
+                firstNonBlank(ex.quantity(), l.quantity()),
+                ex.level()
+        );
     }
 
     // ==================== 内部建档、自动立项与背调 ====================
@@ -387,9 +550,11 @@ public class ChannelLeadService {
     private static final String[] INQUIRY_WORDS_EN = {
             "inquiry", "enquiry", "quotation", "quote", "rfq", "price list", "best price", "unit price",
             "moq", "minimum order", "sample order", "catalog", "catalogue", "oem", "odm", "fob", "cif", "exw",
+            "product of interest", "purchase quantity", "order quantity", "purchase requirements",
+            "custom logo", "private label", "bulk order", "wholesale", "target price", "send catalog",
     };
     private static final String[] INQUIRY_WORDS_ZH = {
-            "询价", "报价", "采购", "起订量", "打样",
+            "询价", "报价", "采购", "起订量", "打样", "感兴趣的产品", "采购数量", "采购要求", "定制logo", "贴牌", "批发",
     };
 
     private static final Pattern URL_PATTERN = Pattern.compile("https?://\\S+", Pattern.CASE_INSENSITIVE);
@@ -473,7 +638,7 @@ public class ChannelLeadService {
      * 第三层：未开启、未配置密钥或调用异常时自动回退至本地规则意图（fallbackIntent）。
      */
     private Extracted extract(ChannelAiConfigDO cfg, String channel, Long refId, Long userId, String inquiry, String fallbackIntent) {
-        if (!Boolean.TRUE.equals(cfg.getLeadAiExtract()) || StrUtil.hasBlank(cfg.getLlmBaseUrl(), cfg.getLlmApiKey(), cfg.getLlmModel())
+        if (Boolean.FALSE.equals(cfg.getLeadAiExtract()) || StrUtil.hasBlank(cfg.getLlmBaseUrl(), cfg.getLlmApiKey(), cfg.getLlmModel())
                 || !channelAiUsageService.hasBalance()) {
             return Extracted.fallback(fallbackIntent);
         }
@@ -486,9 +651,10 @@ public class ChannelLeadService {
             }
         }
         String system = "你负责对外贸进线消息做意图初筛与客户信息提取。只输出一个 JSON 对象，不要输出其他文字。字段："
-                + "intent（只能填 \"inquiry\"、\"uncertain\" 或 \"spam\"：询问产品/价格/MOQ/目录/打样/定制/交期/采购合作填 inquiry；"
+                + "intent（只能填 \"inquiry\"、\"uncertain\" 或 \"spam\"：询问产品/价格/MOQ/目录/打样/定制/交期/采购合作或提交采购表单填 inquiry；"
                 + "仅简单打招呼意图不明填 uncertain；向我方推销货代/SEO/建站/广告营销或系统通知填 spam）、"
                 + "company（客户公司名）、country_code（客户所在国家的 ISO 3166-1 二字码）、contact_name（联系人姓名）、"
+                + "email（客户在正文中留下的邮箱）、phone（客户在正文中留下的电话或 WhatsApp 号码，含区号）、"
                 + "product（感兴趣的产品）、quantity（数量及单位）" + grade + "。无法确定的字段填 null，不要猜测。Return JSON only.";
         try {
             LlmClient.Result r = LlmClient.chat(cfg.getLlmBaseUrl(), cfg.getLlmApiKey(), cfg.getLlmModel(),
@@ -505,6 +671,9 @@ public class ChannelLeadService {
                     : INTENT_INQUIRY.equalsIgnoreCase(rawIntent) ? INTENT_INQUIRY
                     : fallbackIntent;
             String cc = text(j, "country_code");
+            String normalizedCc = cc != null && COUNTRY.matcher(cc).matches()
+                    ? cc.toUpperCase(Locale.ROOT)
+                    : ChannelPlatformLeadService.country(cc);
             Integer level = null;
             String gv = text(j, "grade");
             if (gv != null && grade.length() > 0) {
@@ -515,8 +684,10 @@ public class ChannelLeadService {
             return new Extracted(
                     intent,
                     text(j, "company"),
-                    cc != null && COUNTRY.matcher(cc).matches() ? cc.toUpperCase(Locale.ROOT) : null,
+                    normalizedCc,
                     text(j, "contact_name"),
+                    text(j, "email"),
+                    text(j, "phone"),
                     text(j, "product"),
                     text(j, "quantity"),
                     level

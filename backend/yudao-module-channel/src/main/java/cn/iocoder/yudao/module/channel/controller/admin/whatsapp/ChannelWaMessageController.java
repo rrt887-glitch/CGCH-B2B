@@ -27,6 +27,8 @@ public class ChannelWaMessageController {
 
     @Resource
     private ChannelWhatsAppService whatsAppService;
+    @Resource
+    private cn.iocoder.yudao.module.channel.service.lead.ChannelLeadService channelLeadService;
 
     @GetMapping("/conversation/page")
     @Operation(summary = "会话列表，按最后消息时间倒序")
@@ -41,6 +43,14 @@ public class ChannelWaMessageController {
     @PreAuthorize("@ss.hasPermission('channel:wa-message:query')")
     public CommonResult<ChannelWaConversationRespVO> conversation(@RequestParam("id") Long id) {
         return success(whatsAppService.getConversation(getLoginUserId(), id));
+    }
+
+    @PostMapping("/conversation/capture-customer")
+    @Operation(summary = "从当前会话聊天内容智能提取买家资料并一键收录为正式客户")
+    @PreAuthorize("@ss.hasPermission('channel:wa-message:query')")
+    public CommonResult<Long> captureCustomer(@RequestParam("id") Long id) {
+        whatsAppService.getConversation(getLoginUserId(), id);
+        return success(channelLeadService.captureConversationNow(id));
     }
 
     @PutMapping("/conversation/archive")

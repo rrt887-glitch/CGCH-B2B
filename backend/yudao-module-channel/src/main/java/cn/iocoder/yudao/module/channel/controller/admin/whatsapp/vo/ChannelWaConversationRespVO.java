@@ -51,6 +51,9 @@ public class ChannelWaConversationRespVO {
     @Schema(description = "客户等级（crm_customer_level 字典值）")
     private Integer customerLevel;
 
+    @Schema(description = "客户所在国家/地区 ISO 3166-1 二字码，例如 US、GB、DE")
+    private String countryCode;
+
     @Schema(description = "24 小时客服窗口是否开启；关闭时只能发模板消息")
     private Boolean windowOpen;
 

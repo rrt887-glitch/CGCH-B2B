@@ -84,6 +84,8 @@ export namespace ChannelWaApi {
     canHandle?: boolean;
     /** 客户等级：1 A 类 … 4 D 类 */
     customerLevel?: number;
+    /** 客户所在国家/地区 ISO 3166-1 二字码（来自关联客户/线索或号码区号推断） */
+    countryCode?: string;
     /** 当前处理人及姓名（团队会话里显示） */
     handlerUserId?: number;
     handlerName?: string;
@@ -206,6 +208,10 @@ export const getWaConversationPage = (
 export const getWaConversation = (id: number) =>
   requestClient.get<ChannelWaApi.Conversation>(
     `/channel/wa/conversation/get?id=${id}`,
+  );
+export const captureWaConversationCustomer = (id: number) =>
+  requestClient.post<null | number>(
+    `/channel/wa/conversation/capture-customer?id=${id}`,
   );
 export const archiveWaConversation = (id: number, archived: boolean) =>
   requestClient.put(

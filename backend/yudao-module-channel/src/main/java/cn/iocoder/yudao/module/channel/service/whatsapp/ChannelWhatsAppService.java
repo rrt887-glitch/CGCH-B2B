@@ -1756,12 +1756,22 @@ public class ChannelWhatsAppService {
     }
 
     private List<ChannelWaConversationRespVO> toConversationVOs(List<ChannelWaConversationDO> list) {
-        Set<Long> ids = list.stream().map(ChannelWaConversationDO::getCustomerId).filter(Objects::nonNull).collect(Collectors.toSet());
+        Set<Long> clueIds = list.stream().map(ChannelWaConversationDO::getClueId).filter(Objects::nonNull).collect(Collectors.toSet());
+        Map<Long, CrmClueDO> clues = clueIds.isEmpty() ? Map.of()
+                : crmClueMapper.selectByIds(clueIds).stream().collect(Collectors.toMap(CrmClueDO::getId, Function.identity(), (a, b) -> a));
+        Set<Long> ids = new HashSet<>();
+        for (ChannelWaConversationDO c : list) {
+            if (c.getCustomerId() != null) {
+                ids.add(c.getCustomerId());
+            } else if (c.getClueId() != null) {
+                CrmClueDO cl = clues.get(c.getClueId());
+                if (cl != null && cl.getCustomerId() != null) {
+                    ids.add(cl.getCustomerId());
+                }
+            }
+        }
         Map<Long, CrmCustomerDO> customers = CollUtil.isEmpty(ids) ? Map.of()
                 : customerMapper.selectByIds(ids).stream().collect(Collectors.toMap(CrmCustomerDO::getId, Function.identity()));
-        Set<Long> clueIds = list.stream().map(ChannelWaConversationDO::getClueId).filter(Objects::nonNull).collect(Collectors.toSet());
-        Map<Long, String> clueNames = clueIds.isEmpty() ? Map.of()
-                : crmClueMapper.selectByIds(clueIds).stream().collect(Collectors.toMap(CrmClueDO::getId, CrmClueDO::getName, (a, b) -> a));
         Set<Long> accIds = list.stream().map(ChannelWaConversationDO::getAccountId).filter(Objects::nonNull).collect(Collectors.toSet());
         Map<Long, ChannelWaAccountDO> accounts = accIds.isEmpty() ? Map.of()
                 : accountMapper.selectByIds(accIds).stream().collect(Collectors.toMap(ChannelWaAccountDO::getId, Function.identity()));
@@ -1769,10 +1779,27 @@ public class ChannelWhatsAppService {
         return list.stream().map(c -> {
             ChannelWaConversationRespVO vo = BeanUtils.toBean(c, ChannelWaConversationRespVO.class);
             vo.setPlatform(StrUtil.blankToDefault(c.getPlatform(), ChannelWaAccountDO.PLATFORM_WHATSAPP));
-            CrmCustomerDO cu = c.getCustomerId() == null ? null : customers.get(c.getCustomerId());
+            CrmClueDO cl = c.getClueId() == null ? null : clues.get(c.getClueId());
+            Long resolvedCustomerId = c.getCustomerId();
+            if (resolvedCustomerId == null && cl != null && cl.getCustomerId() != null) {
+                resolvedCustomerId = cl.getCustomerId();
+                vo.setCustomerId(resolvedCustomerId);
+                conversationMapper.updateById(new ChannelWaConversationDO().setId(c.getId()).setCustomerId(resolvedCustomerId));
+            }
+            CrmCustomerDO cu = resolvedCustomerId == null ? null : customers.get(resolvedCustomerId);
             vo.setCustomerName(cu == null ? null : cu.getName());
             vo.setCustomerLevel(cu == null ? null : cu.getLevel());
-            vo.setClueName(c.getClueId() == null ? null : clueNames.get(c.getClueId()));
+            vo.setClueName(cl == null ? null : cl.getName());
+            String cc = cu != null && StrUtil.isNotBlank(cu.getCountryCode()) ? cu.getCountryCode()
+                    : cl != null && StrUtil.isNotBlank(cl.getCountryCode()) ? cl.getCountryCode()
+                    : c.isWhatsApp() && !c.isHiddenNumber() && !ChannelWaConversationDO.isGroup(c.getWaId())
+                    ? cn.iocoder.yudao.module.channel.service.lead.LeadInference.countryFromPhone(c.getWaId())
+                    : null;
+            if (StrUtil.isBlank(cc) && StrUtil.isNotBlank(c.getLastMessagePreview())) {
+                cc = cn.iocoder.yudao.module.channel.service.lead.ChannelPlatformLeadService
+                        .parseLabels(c.getLastMessagePreview(), null).countryCode();
+            }
+            vo.setCountryCode(cc);
             Long handler = c.handlerUserId(accounts.get(c.getAccountId()));
             vo.setHandlerUserId(handler);
             if (handler != null) {

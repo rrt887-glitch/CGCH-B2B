@@ -15,11 +15,13 @@ import cn.iocoder.yudao.module.channel.dal.mysql.whatsapp.ChannelWaAccountMapper
 import cn.iocoder.yudao.module.channel.dal.mysql.whatsapp.ChannelWaConversationMapper;
 import cn.iocoder.yudao.module.channel.dal.mysql.whatsapp.ChannelWaMessageMapper;
 import cn.iocoder.yudao.module.channel.framework.socialapi.ChannelSocialApiProperties;
+import cn.iocoder.yudao.module.channel.service.event.ChannelInboundEvent;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -55,6 +57,8 @@ public class ChannelSocialApiService {
     private ChannelWaMessageMapper messageMapper;
     @Resource
     private StringRedisTemplate stringRedisTemplate;
+    @Resource
+    private ApplicationEventPublisher eventPublisher;
 
     public boolean enabled() {
         return props.ready();
@@ -293,6 +297,9 @@ public class ChannelSocialApiService {
                         .setUnreadCount((conv.getUnreadCount() == null ? 0 : conv.getUnreadCount()) + 1);
             }
             conversationMapper.updateById(upd);
+            if (inbound) {
+                eventPublisher.publishEvent(new ChannelInboundEvent("whatsapp", conv.getId(), msg.getId(), acc.getTenantId()));
+            }
         });
     }
 
