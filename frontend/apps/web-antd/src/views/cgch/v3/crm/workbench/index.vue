@@ -480,9 +480,10 @@ async function loadTriageBadge() {
       pageSize: 100,
       transformStatus: false,
     } as any);
-    triageCount.value = (res?.list ?? []).filter(
-      (c: any) => !c.transformStatus,
-    ).length;
+    // 列表最多拉 100 条，角标必须用服务端 total，不能只数当前页
+    triageCount.value =
+      Number(res?.total) ||
+      (res?.list ?? []).filter((c: any) => !c.transformStatus).length;
   } catch {
     triageCount.value = 0;
   }

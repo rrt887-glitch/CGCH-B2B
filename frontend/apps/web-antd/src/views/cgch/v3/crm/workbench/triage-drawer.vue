@@ -8,7 +8,14 @@
  */
 import type { ChannelResearchApi } from '#/api/channel/research';
 
-import { computed, onMounted, reactive, ref, watch } from 'vue';
+import {
+  computed,
+  onBeforeUnmount,
+  onMounted,
+  reactive,
+  ref,
+  watch,
+} from 'vue';
 
 import { IconifyIcon } from '@vben/icons';
 import { useUserStore } from '@vben/stores';
@@ -42,6 +49,7 @@ import {
   getBuyerLocalClock,
   parseDealBoard,
 } from './deal-meta';
+import { clueActivityTime, distinctClueNote } from './triage-note';
 
 const props = defineProps<{
   open: boolean;
@@ -57,8 +65,15 @@ const userStore = useUserStore();
 const myUserId = computed(() => userStore.userInfo?.id);
 
 const loading = ref(false);
+const loadError = ref(false);
+/** 服务端未转化来信总数（列表最多只拉 100 条，角标不能只按列表长度算） */
+const totalCount = ref(0);
 const actingId = ref<null | number>(null);
-const batchActing = ref(false);
+/** '' 空闲；'promote' 批量立项中；'ignore' 批量忽略中 */
+const batchActing = ref<'' | 'ignore' | 'promote'>('');
+/** 批量立项进度：立项要逐条走 AI/建客户，可能比较久，按钮上显示 n/m */
+const batchDone = ref(0);
+const batchTotal = ref(0);
 const keyword = ref('');
 const rawList = ref<any[]>([]);
 
@@ -96,6 +111,8 @@ const filteredList = computed(() => {
       item.companyName,
       item.email,
       item.whatsapp,
+      item.mobile,
+      item.telephone,
       item.ownerUserName,
       item.contactLastContent,
       item.remark,
@@ -104,6 +121,50 @@ const filteredList = computed(() => {
       .some((v) => String(v).toLowerCase().includes(q)),
   );
 });
+
+/** 当前筛选结果里 AI 已判定为推销/系统通知的条数，批量立项前要提醒 */
+const spamCount = computed(
+  () => filteredList.value.filter((x) => screenTag(x) === 'spam').length,
+);
+
+/** 批量立项确认框的补充说明：垃圾信提醒 + 条数多时提前告知会慢 */
+const bulkPromoteDescription = computed(() => {
+  const parts: string[] = [];
+  if (spamCount.value) {
+    parts.push(
+      `其中 ${spamCount.value} 条被 AI 判为疑似推销/系统通知，建议先忽略这些再立项。`,
+    );
+  }
+  if (filteredList.value.length > 10) {
+    parts.push(
+      `将逐条处理 ${filteredList.value.length} 条，可能需要一点时间，请保持页面打开。`,
+    );
+  }
+  return parts.join(' ') || undefined;
+});
+
+/** 计数文案：超过 100 条时明确说清「总数」和「当前只加载了最近多少条」 */
+const countText = computed(() => {
+  const loaded = untransformed.value.length;
+  const total = totalCount.value;
+  const truncated = total > loaded;
+  if (keyword.value.trim()) {
+    return `共筛选出 ${filteredList.value.length} 条待确认来信${
+      truncated ? `（当前仅加载最近 ${loaded} 条，共 ${total} 条）` : ''
+    }`;
+  }
+  if (truncated) {
+    return `共 ${total} 条待确认来信，当前显示最近 ${loaded} 条`;
+  }
+  return `共 ${filteredList.value.length} 条待确认来信`;
+});
+
+/** 批量处理完当前搜索结果后，如果已经一条不剩，就自动清空搜索看剩余队列 */
+function clearSearchIfEmpty() {
+  if (keyword.value.trim() && filteredList.value.length === 0) {
+    keyword.value = '';
+  }
+}
 
 function isCardExpanded(idOrItem: any): boolean {
   const id = typeof idOrItem === 'object' ? idOrItem?.id : idOrItem;
@@ -155,9 +216,9 @@ function toggleExpandAll() {
   }
 }
 
-/** 判断某条来信的文本是否较长（需要显示「展开全文」按钮） */
+/** 判断某条来信可见的文本是否较长（需要显示「展开全文」按钮） */
 function hasLongContent(item: any): boolean {
-  const note = parseDealBoard(item.remark).note || '';
+  const note = distinctClueNote(item);
   const msg = String(item.contactLastContent || '').trim();
   const combinedLen = note.length + msg.length;
   const lineCount =
@@ -166,13 +227,9 @@ function hasLongContent(item: any): boolean {
   return combinedLen > 85 || lineCount > 3;
 }
 
-/** 判断 contactLastContent 与 remark.note 是否重复，避免同一句话重复渲染两遍 */
-function getDistinctNote(item: any): string {
-  const note = (parseDealBoard(item.remark).note || '').trim();
-  const msg = String(item.contactLastContent || '').trim();
-  if (!note) return '';
-  if (msg && note === msg) return '';
-  return note;
+/** AI 初筛标签：spam / uncertain / 未标注 */
+function screenTag(item: any) {
+  return parseDealBoard(item.remark).screeningTag;
 }
 
 async function ensureUsers() {
@@ -182,6 +239,7 @@ async function ensureUsers() {
 
 async function loadTriage() {
   loading.value = true;
+  loadError.value = false;
   try {
     const res: any = await getCluePage({
       pageNo: 1,
@@ -189,10 +247,17 @@ async function loadTriage() {
       transformStatus: false,
     } as any);
     const list = (res?.list ?? []).filter((r: any) => !r.transformStatus);
-    rawList.value = list;
-    emit('count-change', list.length);
+    // 有新来信的旧线索要浮到最上面，不能一直按建档时间排在后面
+    rawList.value = [...list].sort(
+      (a: any, b: any) => clueActivityTime(b) - clueActivityTime(a),
+    );
+    totalCount.value = Number(res?.total) || list.length;
+    emit('count-change', totalCount.value);
   } catch {
     rawList.value = [];
+    totalCount.value = 0;
+    loadError.value = true;
+    emit('count-change', 0);
   } finally {
     loading.value = false;
   }
@@ -226,16 +291,26 @@ async function promoteSingleClue(
  * 浮窗里选人后也用 Modal 二次确认，和「全部立项」保持一致（TRIAGE-01）。
  */
 function confirmPromote(item: any, userId?: number, nickname?: string) {
+  // 先收起「立项并指派」浮窗，取消确认框时不会留下一个开着的指派菜单
+  assignPopId.value = null;
+  const spam = screenTag(item) === 'spam';
   Modal.confirm({
-    title: nickname ? `立项并派给「${nickname}」？` : '立项进「新询盘」？',
-    content: '会创建正式客户并把它移出待甄别池。',
-    okText: '立项',
+    title: spam
+      ? `AI 判为疑似推销，仍要立项并派给「${nickname}」？`
+      : nickname
+        ? `立项并派给「${nickname}」？`
+        : '立项进「新询盘」？',
+    content: spam
+      ? '如确认是真实采购再继续；否则建议点「忽略」。'
+      : '会创建正式客户并把它移出待甄别池。',
+    okText: spam ? '仍要立项' : '立项',
     cancelText: '取消',
     onOk: () => handlePromote(item, userId),
   });
 }
 
 async function handlePromote(clue: any, explicitOwnerId?: number) {
+  if (actingId.value || batchActing.value) return;
   actingId.value = clue.id;
   assignPopId.value = null;
   const targetOwner =
@@ -243,7 +318,8 @@ async function handlePromote(clue: any, explicitOwnerId?: number) {
   try {
     const customerId = await promoteSingleClue(clue, targetOwner);
     rawList.value = rawList.value.filter((c) => c.id !== clue.id);
-    emit('count-change', untransformed.value.length);
+    totalCount.value = Math.max(0, totalCount.value - 1);
+    emit('count-change', totalCount.value);
     const targetName = targetOwner
       ? users.value.find((u) => u.id === targetOwner)?.nickname
       : undefined;
@@ -262,11 +338,13 @@ async function handlePromote(clue: any, explicitOwnerId?: number) {
 }
 
 async function handleIgnore(clue: any) {
+  if (actingId.value || batchActing.value) return;
   actingId.value = clue.id;
   try {
     await deleteClue(clue.id);
     rawList.value = rawList.value.filter((c) => c.id !== clue.id);
-    emit('count-change', untransformed.value.length);
+    totalCount.value = Math.max(0, totalCount.value - 1);
+    emit('count-change', totalCount.value);
     message.success('已忽略并移除该条来信');
   } finally {
     actingId.value = null;
@@ -274,36 +352,73 @@ async function handleIgnore(clue: any) {
 }
 
 async function handlePromoteAll() {
+  if (batchActing.value || actingId.value) return;
   const targets = [...filteredList.value];
   if (!targets.length) return;
-  batchActing.value = true;
+  batchActing.value = 'promote';
+  batchDone.value = 0;
+  batchTotal.value = targets.length;
   const targetOwner = defaultAssigneeId.value || undefined;
   let ok = 0;
+  let failed = 0;
   try {
     for (const c of targets) {
       try {
         await promoteSingleClue(c, targetOwner);
         ok++;
       } catch {
-        // 跳过单条失败
+        failed++;
+      } finally {
+        batchDone.value++;
       }
     }
     const targetName = targetOwner
       ? users.value.find((u) => u.id === targetOwner)?.nickname
       : undefined;
     message.success(
-      targetName
-        ? `已批量立项 ${ok} 条并统一指派给 ${targetName}`
-        : `已批量立项 ${ok} 条记录进入「新询盘」`,
+      `${targetName ? `已批量立项 ${ok} 条并统一指派给 ${targetName}` : `已批量立项 ${ok} 条记录进入「新询盘」`}${
+        failed ? `；${failed} 条失败，已保留在列表中` : ''
+      }`,
     );
     await loadTriage();
+    clearSearchIfEmpty();
     emit('promoted');
   } finally {
-    batchActing.value = false;
+    batchActing.value = '';
+    batchDone.value = 0;
+    batchTotal.value = 0;
   }
 }
 
-function fmtRelative(v?: string) {
+/** 批量忽略：把当前筛选结果里的来信一次性删除，适合清理营销/系统通知 */
+async function handleIgnoreAll() {
+  if (batchActing.value || actingId.value) return;
+  const targets = [...filteredList.value];
+  if (!targets.length) return;
+  batchActing.value = 'ignore';
+  try {
+    // 忽略只是逐条删除，按 8 条一批并发，既快又不至于一次打爆后端
+    const results: PromiseSettledResult<unknown>[] = [];
+    for (let i = 0; i < targets.length; i += 8) {
+      results.push(
+        ...(await Promise.allSettled(
+          targets.slice(i, i + 8).map((c) => deleteClue(c.id)),
+        )),
+      );
+    }
+    const ok = results.filter((r) => r.status === 'fulfilled').length;
+    const failed = results.length - ok;
+    message.success(
+      `已忽略 ${ok} 条来信${failed ? `；${failed} 条失败，已保留在列表中` : ''}`,
+    );
+    await loadTriage();
+    clearSearchIfEmpty();
+  } finally {
+    batchActing.value = '';
+  }
+}
+
+function fmtRelative(v?: number | string) {
   if (!v) return '';
   const d = dayjs(v);
   if (!d.isValid()) return '';
@@ -325,8 +440,45 @@ watch(
   },
 );
 
+/** 抽屉里可能同时开着 Popconfirm/Popover/Select/Modal，Esc 只关浮层 */
+function hasOpenOverlay() {
+  const selectors = [
+    '.ant-popover',
+    '.ant-dropdown',
+    '.ant-select-dropdown',
+    '.ant-picker-dropdown',
+    '.ant-modal-wrap',
+  ];
+  return selectors.some((sel) =>
+    [...document.querySelectorAll<HTMLElement>(sel)].some((el) => {
+      const style = getComputedStyle(el);
+      return (
+        style.display !== 'none' &&
+        style.visibility !== 'hidden' &&
+        el.getClientRects().length > 0
+      );
+    }),
+  );
+}
+
+function onKeydown(e: KeyboardEvent) {
+  if (!props.open || e.key !== 'Escape') return;
+  // 指派浮窗默认不响应 Esc，先收起它，不要连带关掉整个抽屉
+  if (assignPopId.value) {
+    assignPopId.value = null;
+    return;
+  }
+  // 其他浮层交给组件自己关闭
+  if (hasOpenOverlay()) return;
+  emit('update:open', false);
+}
+
 onMounted(() => {
   if (props.open) void ensureUsers();
+  window.addEventListener('keydown', onKeydown, true);
+});
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown, true);
 });
 
 defineExpose({ reload: loadTriage });
@@ -338,6 +490,7 @@ defineExpose({ reload: loadTriage });
     :width="620"
     placement="right"
     :closable="false"
+    :keyboard="false"
     root-class-name="triage-drawer-root"
     @close="emit('update:open', false)"
   >
@@ -353,7 +506,7 @@ defineExpose({ reload: loadTriage });
               <h3 class="m-0 text-[16px] font-bold tracking-tight text-[#1D1D1F]">
                 待甄别来信与快捷派单
               </h3>
-              <span class="td-count-pill">{{ untransformed.length }}</span>
+              <span class="td-count-pill">{{ loading ? "…" : totalCount }}</span>
             </div>
             <p class="m-0 text-[12px] text-[#86868B]">
               支持展开查看完整 AI 初筛、背调研判与来信原文，确认有意向一键立项或指派成员
@@ -376,6 +529,7 @@ defineExpose({ reload: loadTriage });
           <Input
             v-model:value="keyword"
             allow-clear
+            aria-label="搜索待甄别来信"
             placeholder="搜索发件人、邮箱、WhatsApp 或内容…"
             class="flex-1"
           >
@@ -386,6 +540,7 @@ defineExpose({ reload: loadTriage });
           <Select
             v-if="users.length > 1"
             :value="defaultAssigneeId ?? 0"
+            aria-label="默认指派负责人"
             show-search
             option-filter-prop="label"
             :options="userOptions"
@@ -400,7 +555,7 @@ defineExpose({ reload: loadTriage });
         >
           <div class="flex items-center gap-2">
             <span class="text-[11.5px] text-[#86868B]">
-              共筛选出 {{ filteredList.length }} 条待确认来信
+              {{ countText }}
             </span>
             <button
               type="button"
@@ -415,34 +570,89 @@ defineExpose({ reload: loadTriage });
             </button>
           </div>
 
-          <Popconfirm
-            v-if="filteredList.length > 1"
-            :title="`确定将当前 ${filteredList.length} 条来信全部立项${
-              defaultAssigneeId
-                ? `并指派给「${users.find((u) => u.id === defaultAssigneeId)?.nickname || ''}」`
-                : '进新询盘'
-            }吗？`"
-            ok-text="确认全部立项"
-            cancel-text="取消"
-            @confirm="handlePromoteAll"
-          >
-            <button type="button" class="td-batch-btn" :disabled="batchActing">
-              <IconifyIcon icon="lucide:check-check" class="size-3.5" />
-              <span>
-                {{
-                  defaultAssigneeId
-                    ? `全部立项派给 ${users.find((u) => u.id === defaultAssigneeId)?.nickname}`
-                    : `全部立项 (${filteredList.length})`
-                }}
-              </span>
-            </button>
-          </Popconfirm>
+          <div class="flex flex-wrap items-center justify-end gap-1.5">
+            <Popconfirm
+              v-if="filteredList.length > 1"
+              :title="`确定忽略并删除当前 ${filteredList.length} 条来信吗？`"
+              description="删除后不可恢复；确认都是营销/系统通知或无效来信时再使用。"
+              ok-text="全部忽略"
+              cancel-text="取消"
+              @confirm="handleIgnoreAll"
+            >
+              <button
+                type="button"
+                class="td-batch-btn td-batch-btn--danger"
+                :disabled="Boolean(batchActing) || Boolean(actingId)"
+              >
+                <IconifyIcon icon="lucide:trash-2" class="size-3.5" />
+                <span>
+                  {{
+                    batchActing === 'ignore'
+                      ? '忽略中…'
+                      : `全部忽略 (${filteredList.length})`
+                  }}
+                </span>
+              </button>
+            </Popconfirm>
+
+            <Popconfirm
+              v-if="filteredList.length > 1"
+              :title="`确定将当前 ${filteredList.length} 条来信全部立项${
+                defaultAssigneeId
+                  ? `并指派给「${users.find((u) => u.id === defaultAssigneeId)?.nickname || ''}」`
+                  : '进新询盘'
+              }吗？`"
+              :description="bulkPromoteDescription"
+              ok-text="确认全部立项"
+              cancel-text="取消"
+              @confirm="handlePromoteAll"
+            >
+              <button
+                type="button"
+                class="td-batch-btn"
+                :disabled="Boolean(batchActing) || Boolean(actingId)"
+              >
+                <IconifyIcon icon="lucide:check-check" class="size-3.5" />
+                <span>
+                  {{
+                    batchActing === 'promote'
+                      ? batchTotal
+                        ? `立项中 ${batchDone}/${batchTotal}…`
+                        : '立项中…'
+                      : defaultAssigneeId
+                        ? `全部立项派给 ${users.find((u) => u.id === defaultAssigneeId)?.nickname}`
+                        : `全部立项 (${filteredList.length})`
+                  }}
+                </span>
+              </button>
+            </Popconfirm>
+          </div>
         </div>
       </div>
 
       <!-- 列表主体 -->
       <Spin :spinning="loading" wrapper-class-name="td-spin">
-        <div v-if="!loading && filteredList.length === 0" class="td-empty">
+        <div v-if="!loading && loadError" class="td-empty">
+          <Empty
+            :image="Empty.PRESENTED_IMAGE_SIMPLE"
+            description="待甄别来信加载失败"
+          >
+            <p class="m-0 text-[12px] text-[#86868B]">
+              网络或服务暂时不可用，稍后重试不会影响已处理的来信。
+            </p>
+            <button
+              type="button"
+              class="td-batch-btn mt-2"
+              @click="loadTriage"
+            >
+              重新加载
+            </button>
+          </Empty>
+        </div>
+        <div
+          v-else-if="!loading && filteredList.length === 0"
+          class="td-empty"
+        >
           <!-- 搜索 / 筛选没结果 ≠ 池子空了，不能都说「太棒了」误导用户 -->
           <Empty
             :image="Empty.PRESENTED_IMAGE_SIMPLE"
@@ -496,7 +706,7 @@ defineExpose({ reload: loadTriage });
                     {{ sourceLabel(item.source) }}
                   </span>
                   <span class="ml-auto text-[11px] text-[#86868B]">
-                    {{ fmtRelative(item.createTime) }}
+                    {{ fmtRelative(clueActivityTime(item)) }}
                   </span>
                 </div>
 
@@ -517,15 +727,22 @@ defineExpose({ reload: loadTriage });
                 <!-- AI 初筛状态标签 + 提取出的产品数量 + 同企防撞单提示 -->
                 <div class="mt-2 flex flex-wrap items-center gap-1.5">
                   <span
-                    v-if="parseDealBoard(item.remark).screeningTag === 'spam'"
+                    v-if="screenTag(item) === 'spam'"
                     class="td-ai-tag td-ai-tag--warn"
                   >
                     <IconifyIcon icon="lucide:shield-alert" class="size-3" />
                     AI 初筛：疑似推销 / 系统通知
                   </span>
-                  <span v-else class="td-ai-tag td-ai-tag--info">
+                  <span
+                    v-else-if="screenTag(item) === 'uncertain'"
+                    class="td-ai-tag td-ai-tag--info"
+                  >
                     <IconifyIcon icon="lucide:sparkles" class="size-3" />
                     AI 初筛：待人工确认采购意向
+                  </span>
+                  <span v-else class="td-ai-tag td-ai-tag--gray">
+                    <IconifyIcon icon="lucide:help-circle" class="size-3" />
+                    意向未标注，需人工判断
                   </span>
 
                   <span
@@ -546,7 +763,7 @@ defineExpose({ reload: loadTriage });
 
                 <!-- 内容详情盒（外层带内边距，内层独立控制展开/折叠，彻底杜绝文字露半截） -->
                 <div
-                  v-if="item.contactLastContent || getDistinctNote(item)"
+                  v-if="item.contactLastContent || distinctClueNote(item)"
                   class="td-content-box"
                   :class="{ 'is-clickable': hasLongContent(item) }"
                   @click="hasLongContent(item) && toggleCardExpand(item)"
@@ -554,7 +771,7 @@ defineExpose({ reload: loadTriage });
                   <!-- 1. 最新来信原文 -->
                   <div v-if="item.contactLastContent" class="td-block">
                     <div
-                      v-if="getDistinctNote(item)"
+                      v-if="distinctClueNote(item)"
                       class="mb-0.5 text-[11px] font-semibold text-[#6E6E73]"
                     >
                       💬 最新来信内容：
@@ -569,7 +786,7 @@ defineExpose({ reload: loadTriage });
 
                   <!-- 2. AI 初筛研判 / 背调结论 / 历史跟进备注（之前被 || 遮挡或截断的部分，现完整展示） -->
                   <div
-                    v-if="getDistinctNote(item)"
+                    v-if="distinctClueNote(item)"
                     class="td-block"
                     :class="{ 'mt-2 border-t border-[#ECECEE] pt-2': item.contactLastContent }"
                   >
@@ -583,7 +800,7 @@ defineExpose({ reload: loadTriage });
                       class="td-text"
                       :class="{ 'is-clamped': !isCardExpanded(item) }"
                     >
-                      {{ getDistinctNote(item) }}
+                      {{ distinctClueNote(item) }}
                     </div>
                   </div>
 
@@ -630,11 +847,18 @@ defineExpose({ reload: loadTriage });
                   >
                     <button
                       type="button"
-                      class="td-btn td-btn--ghost"
-                      :disabled="actingId === item.id"
+                      :class="[
+                        'td-btn',
+                        screenTag(item) === 'spam'
+                          ? 'td-btn--danger'
+                          : 'td-btn--ghost',
+                      ]"
+                      :disabled="Boolean(actingId) || Boolean(batchActing)"
                     >
                       <IconifyIcon icon="lucide:x" class="size-3.5" />
-                      <span>忽略</span>
+                      <span>
+                        {{ actingId === item.id ? '处理中…' : '忽略' }}
+                      </span>
                     </button>
                   </Popconfirm>
 
@@ -649,7 +873,11 @@ defineExpose({ reload: loadTriage });
                     <template #content>
                       <div class="w-48 p-1">
                         <div class="mb-1.5 px-1.5 text-[11.5px] font-bold text-[#1D1D1F]">
-                          立项进「新询盘」并派给：
+                          {{
+                            screenTag(item) === 'spam'
+                              ? '仍要立项进「新询盘」并派给：'
+                              : '立项进「新询盘」并派给：'
+                          }}
                         </div>
                         <div class="flex max-h-56 flex-col gap-0.5 overflow-y-auto">
                           <button
@@ -668,35 +896,58 @@ defineExpose({ reload: loadTriage });
                     <button
                       type="button"
                       class="td-btn td-btn--blue-soft"
-                      :disabled="actingId === item.id"
+                      :disabled="Boolean(actingId) || Boolean(batchActing)"
                     >
                       <IconifyIcon icon="lucide:user-check" class="size-3.5" />
-                      <span>立项并指派 ▾</span>
+                      <span>
+                        {{
+                          actingId === item.id
+                            ? '处理中…'
+                            : screenTag(item) === 'spam'
+                              ? '仍要指派 ▾'
+                              : '立项并指派 ▾'
+                        }}
+                      </span>
                     </button>
                   </Popover>
 
                   <Popconfirm
                     :title="
-                      defaultAssigneeId
-                        ? `立项并派给「${users.find((u) => u.id === defaultAssigneeId)?.nickname || ''}」？`
-                        : '立项进「新询盘」？'
+                      screenTag(item) === 'spam'
+                        ? 'AI 判为疑似推销/系统通知，仍要立项？'
+                        : defaultAssigneeId
+                          ? `立项并派给「${users.find((u) => u.id === defaultAssigneeId)?.nickname || ''}」？`
+                          : '立项进「新询盘」？'
                     "
-                    description="会创建正式客户并把它移出待甄别池。"
+                    :description="
+                      screenTag(item) === 'spam'
+                        ? '如确认是真实采购再继续；否则建议点「忽略」。'
+                        : '会创建正式客户并把它移出待甄别池。'
+                    "
                     ok-text="立项"
                     cancel-text="取消"
                     @confirm="handlePromote(item)"
                   >
                     <button
                       type="button"
-                      class="td-btn td-btn--primary"
-                      :disabled="actingId === item.id"
+                      :class="[
+                        'td-btn',
+                        screenTag(item) === 'spam'
+                          ? 'td-btn--ghost'
+                          : 'td-btn--primary',
+                      ]"
+                      :disabled="Boolean(actingId) || Boolean(batchActing)"
                     >
                       <IconifyIcon icon="lucide:arrow-up-right" class="size-3.5" />
                       <span>
                         {{
-                          defaultAssigneeId
-                            ? `立项派给 ${users.find((u) => u.id === defaultAssigneeId)?.nickname}`
-                            : '立项进「新询盘」'
+                          actingId === item.id
+                            ? '处理中…'
+                            : screenTag(item) === 'spam'
+                              ? '仍要立项'
+                              : defaultAssigneeId
+                                ? `立项派给 ${users.find((u) => u.id === defaultAssigneeId)?.nickname}`
+                                : '立项进「新询盘」'
                         }}
                       </span>
                     </button>
@@ -823,6 +1074,20 @@ defineExpose({ reload: loadTriage });
   background: #d6e8ff;
 }
 
+.td-batch-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.td-batch-btn--danger {
+  color: #c93400;
+  background: #ffece6;
+}
+
+.td-batch-btn--danger:hover {
+  background: #ffded4;
+}
+
 .td-spin {
   flex: 1;
   min-height: 0;
@@ -914,6 +1179,11 @@ defineExpose({ reload: loadTriage });
   background: #fff4e0;
 }
 
+.td-ai-tag--gray {
+  color: #6e6e73;
+  background: #f2f2f7;
+}
+
 .td-ai-tag--collision {
   color: #c93400;
   background: #ffece6;
@@ -992,6 +1262,15 @@ defineExpose({ reload: loadTriage });
 .td-btn--ghost:hover {
   color: #d70015;
   background: #ffeceb;
+}
+
+.td-btn--danger {
+  color: #c93400;
+  background: #ffece6;
+}
+
+.td-btn--danger:hover {
+  background: #ffded4;
 }
 
 .td-btn--blue-soft {
