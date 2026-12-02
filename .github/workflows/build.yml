@@ -56,12 +56,11 @@ jobs:
         working-directory: backend
         run: mvn -B -ntp -T 2C -DskipTests -Dmaven.javadoc.skip=true clean install 2>&1 | tee ../build.log; exit ${PIPESTATUS[0]}
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/cache/save@v4
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
-          name: yudao-server-jar
+          key: cgch-jar-${{ github.sha }}
           path: backend/yudao-server/target/yudao-server.jar
-          retention-days: 1
 
       - name: 导入数据库
         run: |
@@ -2812,12 +2811,11 @@ jobs:
             echo "::error title=登录页没有渲染出来::$(grep -iE 'console|error' ../login-console.log | tail -15 | sed 's/%/%25/g' | cut -c1-300 | awk '{printf "%s%%0A", $0}')"; exit 1; }
           echo "::notice title=登录页::正常渲染"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/cache/save@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
-          name: web-antd-dist
-          path: frontend/apps/web-antd/dist*
-          if-no-files-found: warn
-          retention-days: 1
+          key: cgch-webdist-${{ github.sha }}
+          path: frontend/apps/web-antd/dist
 
   unittests:
     name: 后端单元测试（framework/common）
@@ -2971,15 +2969,22 @@ jobs:
           bash -n deploy/cleanup.sh
           echo "部署脚本语法正常"
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/cache/restore@v4
         with:
-          name: yudao-server-jar
-          path: ctx/backend
+          key: cgch-jar-${{ github.sha }}
+          path: backend/yudao-server/target/yudao-server.jar
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/cache/restore@v4
         with:
-          name: web-antd-dist
-          path: ctx/web-artifact
+          key: cgch-webdist-${{ github.sha }}
+          path: frontend/apps/web-antd/dist
+
+      - name: 归档到镜像构建目录
+        run: |
+          set -e
+          mkdir -p ctx/backend ctx/web-artifact
+          cp backend/yudao-server/target/yudao-server.jar ctx/backend/
+          cp -r frontend/apps/web-antd/dist ctx/web-artifact/dist
 
       - name: 准备镜像内容
         run: |
