@@ -942,8 +942,8 @@ function addMember(code: string, phone: string) {
     message.info('该号码已在成员列表里');
     return;
   }
-  if (groupMembers.value.length >= 256) {
-    message.warning('一个群最多 256 位成员');
+  if (groupMembers.value.length >= GROUP_MAX_MEMBERS) {
+    message.warning(`一个群最多 ${GROUP_MAX_MEMBERS} 位成员`);
     return;
   }
   groupMembers.value = [...groupMembers.value, { phone: digits }];
@@ -1718,6 +1718,9 @@ const newAccountOptions = computed(() =>
 const filterCountry = (input: string, option: any) =>
   (option?.label || '').toLowerCase().includes(input.toLowerCase());
 
+/** WhatsApp 群成员上限（2023 起官方上限 1024；如产品另有口径，只改这里） */
+const GROUP_MAX_MEMBERS = 1024;
+
 /** 区号 + 号码 → 纯数字 */
 function phoneDigits(code: string, phone: string) {
   return `${code}${phone}`.replaceAll(/\D/g, '');
@@ -2369,13 +2372,21 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                 :title="
                   live
                     ? '实时推送已连接，新消息会立即出现'
-                    : '实时推送未连接，每 10 秒自动刷新'
+                    : '实时推送未连接，正在自动重连；期间每 10 秒刷新兜底'
                 "
               >
-                <span
-                  class="inline-block size-2 rounded-full"
-                  :class="live ? 'bg-[#34C759]' : 'bg-[#D1D1D6]'"
-                ></span>
+                <span class="flex items-center gap-1.5">
+                  <span
+                    class="inline-block size-2 rounded-full"
+                    :class="live ? 'bg-[#34C759]' : 'bg-[#D1D1D6]'"
+                  ></span>
+                  <span
+                    v-if="!live"
+                    class="text-[11.5px] font-medium text-[#FF9F0A]"
+                  >
+                    实时连接中断，正在重连…
+                  </span>
+                </span>
               </Tooltip>
 
               <label
@@ -3644,13 +3655,16 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
     @ok="confirmNewChat"
   >
     <div class="nc-body">
-      <Select
-        v-if="waAccounts.length > 1"
-        v-model:value="newForm.accountId"
-        :options="newAccountOptions"
-        class="mb-3 w-full"
-        placeholder="选择发送号码"
-      />
+      <div v-if="waAccounts.length > 1" class="nc-field">
+        <div class="nc-label">发送号码</div>
+        <Select
+          v-model:value="newForm.accountId"
+          :options="newAccountOptions"
+          class="w-full"
+          aria-label="发送号码"
+          placeholder="选择发送号码"
+        />
+      </div>
       <div class="nc-phone">
         <Select
           v-model:value="newCountry"
@@ -3658,10 +3672,13 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
           :filter-option="filterCountry"
           show-search
           class="nc-code"
+          aria-label="区号"
+          placeholder="区号"
         />
         <Input
           v-model:value="newPhone"
           class="nc-input"
+          aria-label="电话号码"
           placeholder="请输入电话号码"
           allow-clear
           @press-enter="confirmNewChat"
@@ -3691,6 +3708,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
               label: x.displayPhone || x.name || '扫码号码',
             }))
           "
+          aria-label="建群号码"
           placeholder="选择用于建群的号码"
         />
       </div>
@@ -3700,6 +3718,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
           v-model:value="groupForm.subject"
           :maxlength="25"
           allow-clear
+          aria-label="群聊名称"
           placeholder="请输入群聊名称"
         >
           <template #suffix>
@@ -3726,10 +3745,13 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
             :filter-option="filterCountry"
             show-search
             class="gc-code"
+            aria-label="区号"
+            placeholder="区号"
           />
           <Input
             v-model:value="memberPhone"
             class="gc-input"
+            aria-label="成员电话号码"
             :placeholder="memberCountry + ' 请输入电话号码'"
             allow-clear
             @press-enter="addManualMember"
@@ -3746,7 +3768,9 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
             </button>
           </span>
         </div>
-        <p class="gc-hint">已添加 {{ groupMembers.length }} / 256 位成员</p>
+        <p class="gc-hint">
+          已添加 {{ groupMembers.length }} / {{ GROUP_MAX_MEMBERS }} 位成员
+        </p>
       </div>
     </div>
   </Modal>
@@ -4441,6 +4465,17 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
 /* ===== 发起新对话 / 新建群聊（新版弹窗） ===== */
 .nc-body {
   padding: 4px 2px 0;
+}
+.nc-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.nc-label {
+  font-size: 14px;
+  font-weight: 600;
+  color: #1c1c1e;
 }
 .nc-phone {
   display: flex;
