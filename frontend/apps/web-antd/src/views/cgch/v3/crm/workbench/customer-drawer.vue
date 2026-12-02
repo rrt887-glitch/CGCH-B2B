@@ -21,6 +21,7 @@ import { useRouter } from 'vue-router';
 
 import { DICT_TYPE } from '@vben/constants';
 import { getDictOptions } from '@vben/hooks';
+import { useAccess } from '@vben/access';
 import { IconifyIcon } from '@vben/icons';
 import { useUserStore } from '@vben/stores';
 
@@ -67,6 +68,7 @@ import {
 } from '#/api/crm/contact';
 import { deleteContract, getContractPageByCustomer } from '#/api/crm/contract';
 import {
+  deleteCustomer,
   getCustomer,
   lockCustomer,
   putCustomerPool,
@@ -93,6 +95,7 @@ import {
   saveCustomerDealBoard,
   toggleCustomerStarred,
 } from './crm-actions';
+import { isValidEmail, isValidPhone } from './customer-input';
 import type { CurrencyCode } from './deal-meta';
 import {
   analyzeCustomerHealth,
@@ -141,6 +144,10 @@ const emit = defineEmits<{
 
 const router = useRouter();
 const userStore = useUserStore();
+const { hasAccessByCodes } = useAccess();
+const canDeleteCustomer = computed(() =>
+  hasAccessByCodes(['crm:customer:delete']),
+);
 
 const loading = ref(false);
 const detail = ref<null | Record<string, any>>(null);
@@ -165,6 +172,8 @@ const boardForm = reactive({
 
 // 顶部快捷设置下次跟进日期浮窗
 const headerRemindOpen = ref(false);
+/** 「更多」菜单：自己管开关，Esc 时先关菜单而不是整张抽屉 */
+const moreOpen = ref(false);
 const headerRemindDate = ref('');
 const headerRemindSaving = ref(false);
 
@@ -172,8 +181,10 @@ const headerRemindSaving = ref(false);
 const timelineLoading = ref(false);
 const channelItems = ref<TimelineChannelItem[]>([]);
 const followUpItems = ref<any[]>([]);
-const streamFilter = ref<'all' | 'followup' | 'message'>('all');
+const streamFilter = ref<'all' | 'followup' | 'message' | 'stage'>('all');
 const followNote = ref('');
+/** 每个客户各留一份未保存的跟进草稿，切回来还在，但绝不串到别的客户 */
+const followDrafts = new Map<number, string>();
 const followQuickKey = ref<'2w' | '3d' | 'custom' | 'mon' | 'tmr'>('3d');
 const followCustomDate = ref(dayjs().add(3, 'day').format('YYYY-MM-DD'));
 const submittingFollow = ref(false);
@@ -263,6 +274,7 @@ const unifiedStream = computed(() => {
     mailId?: number;
     nextTime?: any;
     platformLabel: string;
+    stageLog?: boolean;
     subject?: string;
     ts: number;
   }> = [];
@@ -300,13 +312,17 @@ const unifiedStream = computed(() => {
 
   if (streamFilter.value !== 'message') {
     followUpItems.value.forEach((f) => {
+      const isStageLog = String(f.content || '').startsWith('客户阶段：');
+      if (streamFilter.value === 'followup' && isStageLog) return;
+      if (streamFilter.value === 'stage' && !isStageLog) return;
       const ts = dayjs(f.createTime).isValid() ? dayjs(f.createTime).valueOf() : 0;
       merged.push({
         id: `fu-${f.id}`,
         kind: 'followup',
+        stageLog: isStageLog,
         followupId: f.id,
         ts,
-        platformLabel: '跟进小记',
+        platformLabel: isStageLog ? '阶段变更' : '跟进小记',
         creator: f.creatorName || '我方跟进',
         content: f.content || '',
         nextTime: f.nextTime,
@@ -315,6 +331,25 @@ const unifiedStream = computed(() => {
   }
 
   return merged.sort((a, b) => b.ts - a.ts);
+});
+
+/** 阶段变更和人工跟进小记分开计数，筛选条上的数字才不会把两者混为一谈 */
+const stageLogCount = computed(
+  () =>
+    followUpItems.value.filter((f) =>
+      String(f.content || '').startsWith('客户阶段：'),
+    ).length,
+);
+const followNoteCount = computed(
+  () => followUpItems.value.length - stageLogCount.value,
+);
+
+/** 空态按当前筛选说明「没有哪一类记录」，不再一律说没有聊天与跟进 */
+const streamEmptyText = computed(() => {
+  if (streamFilter.value === 'message') return '暂无聊天与邮件记录';
+  if (streamFilter.value === 'stage') return '暂无阶段变更记录';
+  if (streamFilter.value === 'followup') return '暂无跟进小记';
+  return '暂无聊天与跟进记录';
 });
 
 const totalOrderAmount = computed(() =>
@@ -389,6 +424,14 @@ async function handleCreateContact() {
   if (!detail.value) return;
   if (!contactForm.name.trim()) {
     message.warning('请填写联系人姓名');
+    return;
+  }
+  if (!isValidEmail(contactForm.email)) {
+    message.warning('联系人邮箱格式不正确');
+    return;
+  }
+  if (!isValidPhone(contactForm.whatsapp)) {
+    message.warning('联系人 WhatsApp / 电话格式不正确');
     return;
   }
   contactSaving.value = true;
@@ -776,6 +819,7 @@ async function handleAddFollowUp() {
       nextTime: nextMoment.toDate(),
     });
     followNote.value = '';
+    followDrafts.delete(detail.value.id);
     detail.value.contactNextTime = nextMoment.toISOString();
     detail.value.contactLastTime = new Date().toISOString();
     message.success(`跟进已保存，下次提醒：${nextMoment.format('MM-DD')}`);
@@ -823,6 +867,14 @@ async function handleSaveProfile() {
   if (!detail.value) return;
   if (!profileForm.name.trim()) {
     message.warning('客户名称不能为空');
+    return;
+  }
+  if (!isValidEmail(profileForm.email)) {
+    message.warning('电子邮箱格式不正确，请检查后再保存');
+    return;
+  }
+  if (!isValidPhone(profileForm.whatsapp)) {
+    message.warning('WhatsApp / 电话格式不正确，请填写含国家/地区码的号码');
     return;
   }
   profileSaving.value = true;
@@ -901,12 +953,45 @@ function jumpToMessageItem(item: {
   }
 }
 
-async function handlePutPool() {
+function handlePutPool() {
   if (!detail.value) return;
-  await putCustomerPool(detail.value.id);
-  message.success(`已将「${detail.value.name}」放回公海池`);
-  emit('update:open', false);
-  emit('changed');
+  const id = detail.value.id;
+  const name = detail.value.name;
+  Modal.confirm({
+    title: `将「${name}」退回公海池？`,
+    content:
+      '退回后该客户会从你的跟进管道移除，其他成员可以在公海池领取；客户资料和跟进记录会保留。',
+    okText: '退回公海',
+    cancelText: '取消',
+    onOk: async () => {
+      await putCustomerPool(id);
+      followDrafts.delete(id);
+      message.success(`已将「${name}」放回公海池`);
+      emit('update:open', false);
+      emit('changed');
+    },
+  });
+}
+
+function handleDeleteCustomer() {
+  if (!detail.value) return;
+  const id = detail.value.id;
+  const name = detail.value.name;
+  Modal.confirm({
+    title: `删除客户「${name}」？`,
+    content:
+      '删除后该客户及其跟进记录将不再显示，且不可恢复。如果只是暂时不跟进，建议用「标记为已暂缓客户」或「退回客户公海池」。',
+    okText: '删除',
+    okType: 'danger',
+    cancelText: '取消',
+    onOk: async () => {
+      await deleteCustomer(id);
+      followDrafts.delete(id);
+      message.success('客户已删除');
+      emit('update:open', false);
+      emit('changed');
+    },
+  });
 }
 
 async function openTransferModal() {
@@ -945,8 +1030,50 @@ function fmtStreamTime(ts: number) {
     : d.format('YYYY-MM-DD HH:mm');
 }
 
+/** 抽屉里可能同时开着下拉/浮层，Esc 只关浮层，不要把整个客户抽屉一起关掉 */
+function hasOpenOverlay() {
+  const selectors = [
+    '.ant-popover',
+    '.ant-dropdown',
+    '.ant-select-dropdown',
+    '.ant-picker-dropdown',
+    '.ant-modal-wrap',
+  ];
+  return selectors.some((sel) =>
+    [...document.querySelectorAll<HTMLElement>(sel)].some((el) => {
+      const style = getComputedStyle(el);
+      return (
+        style.display !== 'none' &&
+        style.visibility !== 'hidden' &&
+        el.getClientRects().length > 0
+      );
+    }),
+  );
+}
+
 function onKeydown(e: KeyboardEvent) {
   if (!props.open) return;
+  if (e.key === 'Escape') {
+    // 项目里自管的浮层先关浮层（Ant Design Popover/Dropdown 默认不响应 Esc）
+    if (headerRemindOpen.value) {
+      headerRemindOpen.value = false;
+      return;
+    }
+    if (pitchOpen.value) {
+      pitchOpen.value = false;
+      return;
+    }
+    if (moreOpen.value) {
+      moreOpen.value = false;
+      return;
+    }
+    // 其他浮层（Select / DatePicker / Modal）交给组件自己关闭
+    if (hasOpenOverlay()) return;
+    emit('update:open', false);
+    return;
+  }
+  // 下拉/日期/模态打开时，方向键属于浮层，不再用来切换上一位/下一位客户
+  if (hasOpenOverlay()) return;
   const tag = (e.target as HTMLElement | null)?.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA') return;
   if (e.key === 'ArrowUp' && props.hasPrev) {
@@ -958,10 +1085,21 @@ function onKeydown(e: KeyboardEvent) {
   }
 }
 
+/** 记录当前抽屉展示的客户，用于区分「同客户重开」和「切到另一个客户」 */
+let lastCustomerId: number | undefined;
 watch(
   () => [props.open, props.customerId] as const,
   ([isOpen, cid]) => {
     if (isOpen && cid) {
+      // 切客户时先存下上一位的草稿，再恢复当前客户的草稿
+      if (cid !== lastCustomerId) {
+        if (lastCustomerId) followDrafts.set(lastCustomerId, followNote.value);
+        followNote.value = followDrafts.get(cid) ?? '';
+        followQuickKey.value = '3d';
+        followCustomDate.value = dayjs().add(3, 'day').format('YYYY-MM-DD');
+        streamFilter.value = 'all';
+        lastCustomerId = cid;
+      }
       boardEditing.value = false;
       contactAddOpen.value = false;
       pitchResult.value = null;
@@ -974,9 +1112,10 @@ watch(
   { immediate: true },
 );
 
-onMounted(() => window.addEventListener('keydown', onKeydown));
+// capture 阶段先判断浮层，避免 Ant Design Drawer 的 Esc 监听把抽屉也关掉
+onMounted(() => window.addEventListener('keydown', onKeydown, true));
 onBeforeUnmount(() => {
-  window.removeEventListener('keydown', onKeydown);
+  window.removeEventListener('keydown', onKeydown, true);
   stopResearchPoll();
 });
 
@@ -994,6 +1133,7 @@ defineExpose({
     :width="680"
     placement="right"
     :closable="false"
+    :keyboard="false"
     root-class-name="crm-360-drawer"
     @close="emit('update:open', false)"
   >
@@ -1087,6 +1227,7 @@ defineExpose({
                   type="button"
                   class="cd-icon-btn"
                   :disabled="!hasPrev"
+                  aria-label="上一位客户"
                   @click="emit('prev')"
                 >
                   <IconifyIcon icon="lucide:chevron-up" class="size-4" />
@@ -1097,6 +1238,7 @@ defineExpose({
                   type="button"
                   class="cd-icon-btn"
                   :disabled="!hasNext"
+                  aria-label="下一位客户"
                   @click="emit('next')"
                 >
                   <IconifyIcon icon="lucide:chevron-down" class="size-4" />
@@ -1289,13 +1431,18 @@ defineExpose({
             </Popover>
 
             <!-- 低频管理操作全部收纳进右侧「更多」菜单 -->
-            <Dropdown trigger="click" placement="bottomRight">
+            <Dropdown
+              :open="moreOpen"
+              trigger="click"
+              placement="bottomRight"
+              @open-change="(v: boolean) => (moreOpen = v)"
+            >
               <button type="button" class="cd-act ml-auto">
                 <IconifyIcon icon="lucide:ellipsis" class="size-4" />
                 <span>更多</span>
               </button>
               <template #overlay>
-                <Menu>
+                <Menu @click="moreOpen = false">
                   <MenuItem key="transfer" @click="openTransferModal">
                     <span class="inline-flex items-center gap-2">
                       <IconifyIcon icon="lucide:arrow-right-left" class="size-3.5" />
@@ -1340,6 +1487,13 @@ defineExpose({
                     <span class="inline-flex items-center gap-2 text-[#D70015]">
                       <IconifyIcon icon="lucide:globe" class="size-3.5" />
                       退回客户公海池
+                    </span>
+                  </MenuItem>
+                  <MenuDivider v-if="canDeleteCustomer" />
+                  <MenuItem v-if="canDeleteCustomer" key="delete" @click="handleDeleteCustomer">
+                    <span class="inline-flex items-center gap-2 text-[#D70015]">
+                      <IconifyIcon icon="lucide:trash-2" class="size-3.5" />
+                      删除客户（不可恢复）
                     </span>
                   </MenuItem>
                 </Menu>
@@ -1579,13 +1733,14 @@ defineExpose({
               </div>
             </div>
 
-            <div class="flex items-center justify-between">
-              <div class="flex gap-1">
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex flex-wrap gap-1">
                 <button
                   v-for="f in [
                     { k: 'all', l: '全部记录' },
                     { k: 'message', l: `聊天与邮件 (${channelItems.length})` },
-                    { k: 'followup', l: `跟进小记 (${followUpItems.length})` },
+                    { k: 'followup', l: `跟进小记 (${followNoteCount})` },
+                    { k: 'stage', l: `阶段变更 (${stageLogCount})` },
                   ]"
                   :key="f.k"
                   type="button"
@@ -1609,7 +1764,7 @@ defineExpose({
               <Empty
                 v-if="!timelineLoading && unifiedStream.length === 0"
                 :image="Empty.PRESENTED_IMAGE_SIMPLE"
-                description="暂无聊天与跟进记录"
+                :description="streamEmptyText"
               />
               <div v-else class="cd-stream">
                 <div
@@ -1633,7 +1788,9 @@ defineExpose({
                         class="cd-stream-badge"
                         :class="
                           item.kind === 'followup'
-                            ? 'cd-stream-badge--amber'
+                            ? item.stageLog
+                              ? 'cd-stream-badge--blue'
+                              : 'cd-stream-badge--amber'
                             : item.channel === 'mail'
                               ? 'cd-stream-badge--purple'
                               : 'cd-stream-badge--green'
@@ -1659,7 +1816,11 @@ defineExpose({
                       </button>
                       <Popconfirm
                         v-else-if="item.kind === 'followup' && item.followupId"
-                        title="确定删除这条跟进记录吗？"
+                        :title="
+                          item.stageLog
+                            ? '删除这条阶段变更记录？'
+                            : '确定删除这条跟进记录吗？'
+                        "
                         ok-text="删除"
                         cancel-text="取消"
                         @confirm="handleDeleteFollowUp(item.followupId)"
@@ -2563,6 +2724,11 @@ defineExpose({
 .cd-stream-badge--amber {
   color: #b25000;
   background: #fff4e0;
+}
+
+.cd-stream-badge--blue {
+  color: #0055b3;
+  background: #e8f2ff;
 }
 
 .cd-card-box {

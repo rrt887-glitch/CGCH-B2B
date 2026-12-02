@@ -74,10 +74,13 @@ import {
   toggleCustomerStarred,
 } from './crm-actions';
 import CustomerDrawer from './customer-drawer.vue';
+import { findDuplicateCustomers, isValidEmail, isValidPhone } from './customer-input';
 import {
   analyzeCustomerHealth,
   corporateDomain,
   countryFlag,
+  countryFromEmailTld,
+  countryFromPhoneDigits,
   formatDealMoney,
   getBuyerLocalClock,
   getStageMeta,
@@ -205,13 +208,28 @@ const creating = ref(false);
 const newCustForm = reactive({
   name: '',
   companyName: '',
-  countryCode: 'US' as string | undefined,
+  countryCode: undefined as string | undefined,
   whatsapp: '',
   email: '',
   ownerUserId: undefined as number | undefined,
   amount: undefined as number | undefined,
   productQty: '',
 });
+
+/** 用户手动选过国家后，不再用电话/邮箱自动覆盖 */
+const countryTouched = ref(false);
+
+/** 电话区号（+49 / +86…）或邮箱后缀（.de / .co.uk）能识别国家时自动补全 */
+watch(
+  () => [newCustForm.whatsapp, newCustForm.email],
+  () => {
+    if (countryTouched.value) return;
+    const inferred =
+      countryFromPhoneDigits(newCustForm.whatsapp) ||
+      countryFromEmailTld(newCustForm.email);
+    if (inferred) newCustForm.countryCode = inferred;
+  },
+);
 
 /** 同企业域名映射表：自动检测同一家海外买家公司 */
 const domainOwnersMap = computed(() => {
@@ -325,6 +343,8 @@ const filteredCustomers = computed(() => {
         c.companyName,
         c.email,
         c.whatsapp,
+        c.mobile,
+        c.telephone,
         c.ownerUserName,
         c.countryCode,
         countryName(c.countryCode),
@@ -639,16 +659,76 @@ function handleOrderSaved() {
   ordersPanelRef.value?.reload();
 }
 
+/** 仅在提交时校验，避免用户还没填完就报红 */
+const createErrors = reactive({ contact: '', email: '', phone: '' });
+
+/** 用户一开始修改就清掉上次的红色提示，不把旧错误一直挂在表单上 */
+watch(
+  () => [
+    newCustForm.name,
+    newCustForm.companyName,
+    newCustForm.email,
+    newCustForm.whatsapp,
+  ],
+  () => {
+    createErrors.contact = '';
+    createErrors.email = '';
+    createErrors.phone = '';
+  },
+);
+
 function openCreateCustomerModal() {
   newCustForm.ownerUserId = userStore.userInfo?.id;
+  createErrors.contact = '';
+  createErrors.email = '';
+  createErrors.phone = '';
   createOpen.value = true;
 }
 
 async function handleCreateCustomer() {
-  if (!newCustForm.name.trim() && !newCustForm.companyName.trim()) {
+  createErrors.contact = '';
+  createErrors.email = '';
+  createErrors.phone = '';
+  const name = newCustForm.name.trim();
+  const company = newCustForm.companyName.trim();
+  if (!name && !company) {
+    createErrors.contact = '客户姓名与公司名称至少填写一项';
     message.warning('请填写客户姓名或海外公司名称');
     return;
   }
+  const email = newCustForm.email.trim();
+  if (!isValidEmail(email)) {
+    createErrors.email = '邮箱格式不正确，例如 buyer@company.com';
+    message.warning('电子邮箱格式不正确');
+    return;
+  }
+  const phone = newCustForm.whatsapp.trim();
+  if (!isValidPhone(phone)) {
+    createErrors.phone = '请填写含国家/地区码的电话，只能包含数字、空格、+、-、()';
+    message.warning('电话 / WhatsApp 格式不正确');
+    return;
+  }
+  const duplicates = findDuplicateCustomers(allCustomers.value, {
+    name,
+    companyName: company,
+    email,
+    whatsapp: phone,
+  });
+  if (duplicates.length) {
+    const names = duplicates.map((c: any) => `「${c.name}」`).join('、');
+    Modal.confirm({
+      title: '发现可能重复的客户',
+      content: `客户列表里已有${names}，与本次填写的姓名、公司、邮箱或号码相同。仍要新建吗？重复建档后可用「同企撞单提醒」核对。`,
+      okText: '仍然创建',
+      cancelText: '返回检查',
+      onOk: () => doCreateCustomer(),
+    });
+    return;
+  }
+  await doCreateCustomer();
+}
+
+async function doCreateCustomer() {
   creating.value = true;
   try {
     const targetOwner = newCustForm.ownerUserId || userStore.userInfo?.id || 1;
@@ -688,13 +768,14 @@ async function handleCreateCustomer() {
     Object.assign(newCustForm, {
       name: '',
       companyName: '',
-      countryCode: 'US',
+      countryCode: undefined,
       whatsapp: '',
       email: '',
       ownerUserId: userStore.userInfo?.id,
       amount: undefined,
       productQty: '',
     });
+    countryTouched.value = false;
     await loadPipeline();
     if (
       typeof createdId === 'number' &&
@@ -814,6 +895,8 @@ async function handleExportCustomers() {
     sceneType,
     stage: typeof activeStage.value === 'number' ? activeStage.value : undefined,
     name: keyword.value.trim() || undefined,
+    starred: quickChip.value === 'starred' ? true : undefined,
+    tagId: filterTagId.value,
   });
   downloadFileFromBlobPart({ fileName: '客户.xls', source: data });
 }
@@ -1028,6 +1111,7 @@ onBeforeUnmount(() => {
           type="button"
           class="wb-stage-pill"
           :class="{ on: activeStage === null }"
+          :title="`共 ${activePool.length} 位跟进中客户（当前范围全部客户，不随搜索/阶段筛选变化）`"
           @click="activeStage = null"
         >
           <span class="wb-stage-bar" style="background: #0071e3" />
@@ -1046,6 +1130,7 @@ onBeforeUnmount(() => {
           type="button"
           class="wb-stage-pill"
           :class="{ on: activeStage === st.value }"
+          :title="`${st.label}：${st.count} 个（当前范围全部客户，不随搜索/阶段筛选变化）`"
           :style="
             activeStage === st.value
               ? { borderColor: st.color, background: st.bg }
@@ -1067,6 +1152,7 @@ onBeforeUnmount(() => {
           type="button"
           class="wb-stage-pill wb-stage-pill--archived"
           :class="{ on: activeStage === 'archived' }"
+          :title="`已暂缓 ${archivedPool.length} 位（当前范围全部客户，不随搜索/阶段筛选变化）`"
           @click="activeStage = activeStage === 'archived' ? null : 'archived'"
         >
           <span class="wb-stage-bar" style="background: #8e8e93" />
@@ -1097,7 +1183,7 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="flex flex-wrap items-center gap-1.5">
-          <Tooltip title="点击客户旁边的 ☆ 星星即可加入星标重点">
+          <Tooltip title="点击客户旁边的 ☆ 星星即可加入星标重点；数字为当前范围全部客户统计">
             <button
               type="button"
               class="wb-chip"
@@ -1109,7 +1195,7 @@ onBeforeUnmount(() => {
             </button>
           </Tooltip>
 
-          <Tooltip title="在客户卡片或详情里点了「设跟进提醒」且今天到期/已逾期的客户会自动汇总到这里">
+          <Tooltip title="在客户卡片或详情里点了「设跟进提醒」且今天到期/已逾期的客户会自动汇总到这里；数字为当前范围全部客户统计">
             <button
               type="button"
               class="wb-chip"
@@ -1135,7 +1221,7 @@ onBeforeUnmount(() => {
           <Input
             v-model:value="keyword"
             allow-clear
-            placeholder="搜索客户、公司、产品、国家…"
+            placeholder="搜索客户、公司、产品、国家、电话…"
             class="w-52"
           >
             <template #prefix>
@@ -1945,15 +2031,24 @@ onBeforeUnmount(() => {
       wrap-class-name="ap-modal-sheet"
       @ok="handleCreateCustomer"
     >
-      <div class="grid grid-cols-2 gap-3 pt-2">
+      <p class="wb-modal-hint">
+        <span>*</span> 客户姓名与公司名称至少填一项；保存后自动进入「1. 新询盘」。
+      </p>
+      <div class="grid grid-cols-2 gap-3 pt-1">
         <div>
-          <label class="wb-modal-lbl">客户姓名 / 称呼 <span>*</span></label>
-          <Input v-model:value="newCustForm.name" placeholder="例如：Michael Miller" />
+          <label class="wb-modal-lbl">客户姓名 / 称呼</label>
+          <Input
+            v-model:value="newCustForm.name"
+            aria-label="客户姓名或称呼"
+            placeholder="例如：Michael Miller"
+          />
+          <p v-if="createErrors.contact" class="wb-modal-err">{{ createErrors.contact }}</p>
         </div>
         <div>
           <label class="wb-modal-lbl">公司名称</label>
           <Input
             v-model:value="newCustForm.companyName"
+            aria-label="公司名称"
             placeholder="例如：Nordic Home GmbH"
           />
         </div>
@@ -1961,16 +2056,20 @@ onBeforeUnmount(() => {
           <label class="wb-modal-lbl">国家 / 地区</label>
           <Select
             v-model:value="newCustForm.countryCode"
+            aria-label="国家或地区"
             show-search
             option-filter-prop="label"
+            placeholder="选择国家/地区（可自动识别）"
             :options="COUNTRY_OPTIONS"
             class="w-full"
+            @change="countryTouched = true"
           />
         </div>
         <div>
           <label class="wb-modal-lbl">跟进负责人</label>
           <Select
             v-model:value="newCustForm.ownerUserId"
+            aria-label="跟进负责人"
             show-search
             option-filter-prop="label"
             placeholder="默认归属自己"
@@ -1980,16 +2079,27 @@ onBeforeUnmount(() => {
         </div>
         <div>
           <label class="wb-modal-lbl">WhatsApp / 电话</label>
-          <Input v-model:value="newCustForm.whatsapp" placeholder="+49 151 23456789" />
+          <Input
+            v-model:value="newCustForm.whatsapp"
+            aria-label="WhatsApp 或电话"
+            placeholder="+49 151 23456789"
+          />
+          <p v-if="createErrors.phone" class="wb-modal-err">{{ createErrors.phone }}</p>
         </div>
         <div>
           <label class="wb-modal-lbl">电子邮箱</label>
-          <Input v-model:value="newCustForm.email" placeholder="buyer@company.com" />
+          <Input
+            v-model:value="newCustForm.email"
+            aria-label="电子邮箱"
+            placeholder="buyer@company.com"
+          />
+          <p v-if="createErrors.email" class="wb-modal-err">{{ createErrors.email }}</p>
         </div>
         <div>
           <label class="wb-modal-lbl">意向产品与数量（选填）</label>
           <Input
             v-model:value="newCustForm.productQty"
+            aria-label="意向产品与数量"
             placeholder="如：高速吹风机 1000台"
           />
         </div>
@@ -1997,6 +2107,7 @@ onBeforeUnmount(() => {
           <label class="wb-modal-lbl">预估金额 USD（选填）</label>
           <InputNumber
             v-model:value="newCustForm.amount"
+            aria-label="预估金额 USD"
             :min="0"
             placeholder="如 15000"
             class="w-full"
@@ -2044,7 +2155,7 @@ onBeforeUnmount(() => {
     >
       <div class="flex flex-col gap-3 py-2">
         <div class="rounded-xl bg-[#F5F5F7] p-3 text-[12.5px] text-[#48484A]">
-          支持标准 `.xlsx` 表格导入。
+          支持标准 `.xls` / `.xlsx` 表格导入（可直接下载下面的模板）。
           <button
             type="button"
             class="ml-1 cursor-pointer border-none bg-transparent p-0 font-semibold text-[#0071E3] hover:underline"
@@ -2879,5 +2990,23 @@ onBeforeUnmount(() => {
 
 .wb-modal-lbl span {
   color: #ff3b30;
+}
+
+.wb-modal-hint {
+  margin: 0 0 10px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: #6e6e73;
+}
+
+.wb-modal-hint span {
+  color: #ff3b30;
+}
+
+.wb-modal-err {
+  margin: 4px 0 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: #d70015;
 }
 </style>

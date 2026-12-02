@@ -196,10 +196,15 @@ export interface AiFollowupResp {
 }
 
 export const getAiHealth = () =>
-  requestClient.get<TenantAiHealth>('/channel/ai/health');
+  requestClient.get<TenantAiHealth>('/channel/ai/health', {
+    // 健康探测是后台能力：远端尚未部署该接口时静默降级，不要每次进页面都弹红字
+    showErrorMessage: false,
+  });
 
 export const dismissAiHealth = () =>
-  requestClient.post<boolean>('/channel/ai/health/dismiss');
+  requestClient.post<boolean>('/channel/ai/health/dismiss', undefined, {
+    showErrorMessage: false,
+  });
 
 export const assistPolish = (data: AiPolishReq) =>
   requestClient.post<{ content: string; deep?: boolean; model?: string }>(
