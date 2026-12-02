@@ -18,6 +18,7 @@ import { getDashboardOverview } from '#/api/channel/dashboard';
 import { getSimpleUserList } from '#/api/system/user';
 import { countryName } from '#/views/cgch/crm/shared/countries';
 import { crmAvatarBg, crmInitial, fmtMoney } from '#/views/cgch/v3/crm/components/shared';
+import { formatDelta } from './delta';
 
 defineOptions({ name: 'CgchBoardOverview' });
 
@@ -59,15 +60,11 @@ const prev = computed(() => data.value?.previous);
 
 const pct = (v?: number) => `${((v ?? 0) * 100).toFixed(1)}%`;
 function delta(key: keyof ChannelDashboardApi.Totals, rate = false) {
-  const a = Number(cur.value?.[key] ?? 0);
-  const b = Number(prev.value?.[key] ?? 0);
-  if (rate) {
-    const d = (a - b) * 100;
-    return { text: `${d >= 0 ? '+' : ''}${d.toFixed(1)}pt`, up: d >= 0, flat: Math.abs(d) < 0.05 };
-  }
-  if (b === 0) return { text: a === 0 ? '持平' : '上期无数据', up: true, flat: true };
-  const d = ((a - b) / b) * 100;
-  return { text: `${d >= 0 ? '+' : ''}${d.toFixed(0)}%`, up: d >= 0, flat: Math.abs(d) < 0.5 };
+  return formatDelta(
+    Number(cur.value?.[key] ?? 0),
+    Number(prev.value?.[key] ?? 0),
+    rate,
+  );
 }
 
 const tiles = computed(() => {
