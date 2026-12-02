@@ -1,6 +1,7 @@
 package cn.iocoder.yudao.module.channel.controller.admin.site;
 
 import cn.hutool.core.util.StrUtil;
+import lombok.extern.slf4j.Slf4j;
 import cn.iocoder.yudao.framework.tenant.core.aop.TenantIgnore;
 import cn.iocoder.yudao.module.channel.framework.oauth.ChannelSiteProperties;
 import io.swagger.v3.oas.annotations.Operation;
@@ -16,6 +17,9 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.util.HtmlUtils;
 
+import java.net.URI;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -23,6 +27,7 @@ import java.util.Map;
  * Meta / 微软 / Google 审核授权应用时要求提供这些页面的公开地址；Nginx 把 /about、/privacy、/terms、/data-deletion
  * 转到这里（见 deploy/nginx.conf）。页面是服务端直接输出的 HTML，审核方的抓取工具不执行脚本也能看到全文。
  */
+@Slf4j
 @Tag(name = "公开页面 - 产品介绍与隐私政策")
 @RestController
 @RequestMapping("/public/site")
@@ -30,6 +35,9 @@ public class ChannelPublicSiteController {
 
     @Resource
     private ChannelSiteProperties site;
+
+    @org.springframework.beans.factory.annotation.Value("${PUBLIC_BASE_URL:}")
+    private String publicBaseUrl;
 
     @GetMapping(value = "/{page}", produces = MediaType.TEXT_HTML_VALUE + ";charset=UTF-8")
     @Operation(summary = "公开页面：about、privacy、terms、data-deletion")
@@ -50,21 +58,69 @@ public class ChannelPublicSiteController {
     }
 
     String render(String title, String body) {
-        String company = StrUtil.blankToDefault(site.getCompanyName(), "（请配置 CGCH_COMPANY_NAME）");
+        // 平台审核会逐字看这些页面：绝不能出现「（请配置 XXX）」这种占位符。
+        // 公司名缺省时用产品名兜底，邮箱缺省时按对外域名推导，地址缺省就整段不显示。
+        String product = StrUtil.blankToDefault(site.getProductName(), "CGCH");
+        String company = StrUtil.blankToDefault(site.getCompanyName(), product);
         String companyEn = StrUtil.blankToDefault(site.getCompanyNameEn(), company);
-        String email = StrUtil.blankToDefault(site.getContactEmail(), "（请配置 CGCH_CONTACT_EMAIL）");
+        String email = StrUtil.blankToDefault(site.getContactEmail(), defaultEmail());
+        String address = StrUtil.blankToDefault(site.getAddress(), "");
+
+        if (StrUtil.isBlank(site.getCompanyName()) || StrUtil.isBlank(site.getContactEmail())) {
+            log.warn("[public-site] 公开页面运营主体信息不完整：companyName={} contactEmail={}，"
+                            + "请在 .env 配置 CGCH_COMPANY_NAME / CGCH_COMPANY_NAME_EN / CGCH_CONTACT_EMAIL / CGCH_COMPANY_ADDRESS",
+                    StrUtil.blankToDefault(site.getCompanyName(), "<空>"),
+                    StrUtil.blankToDefault(site.getContactEmail(), "<空>"));
+        }
+
+        String footer = buildFooter(companyEn, address, email);
         Map<String, String> vars = Map.of(
-                "{product}", HtmlUtils.htmlEscape(site.getProductName()),
+                "{product}", HtmlUtils.htmlEscape(product),
                 "{company}", HtmlUtils.htmlEscape(company),
                 "{companyEn}", HtmlUtils.htmlEscape(companyEn),
                 "{email}", HtmlUtils.htmlEscape(email),
-                "{address}", HtmlUtils.htmlEscape(StrUtil.blankToDefault(site.getAddress(), "—")),
-                "{date}", HtmlUtils.htmlEscape(site.getEffectiveDate()));
+                "{address}", HtmlUtils.htmlEscape(address),
+                "{date}", HtmlUtils.htmlEscape(site.getEffectiveDate()),
+                "{footer}", footer);
         String html = LAYOUT.replace("{title}", HtmlUtils.htmlEscape(title)).replace("{body}", body);
         for (Map.Entry<String, String> e : vars.entrySet()) {
             html = html.replace(e.getKey(), e.getValue());
         }
         return html;
+    }
+
+    /** 联系邮箱缺省值：取对外域名，例如 https://crm.example.com → contact@crm.example.com */
+    private String defaultEmail() {
+        String base = StrUtil.blankToDefault(publicBaseUrl, "");
+        if (StrUtil.isBlank(base)) {
+            return "";
+        }
+        try {
+            String host = URI.create(base.trim()).getHost();
+            // 只有域名才推导（IP 直连时 contact@1.2.3.4 没有意义）
+            if (StrUtil.isBlank(host) || !host.matches("[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+")) {
+                return "";
+            }
+            return "contact@" + host;
+        } catch (IllegalArgumentException e) {
+            return "";
+        }
+    }
+
+    /** 页脚：只拼有值的片段，避免出现孤零零的「—」 */
+    private String buildFooter(String companyEn, String address, String email) {
+        List<String> parts = new ArrayList<>();
+        if (StrUtil.isNotBlank(companyEn)) {
+            parts.add(HtmlUtils.htmlEscape(companyEn));
+        }
+        if (StrUtil.isNotBlank(address)) {
+            parts.add(HtmlUtils.htmlEscape(address));
+        }
+        if (StrUtil.isNotBlank(email)) {
+            String safe = HtmlUtils.htmlEscape(email);
+            parts.add("<a href=\"mailto:" + safe + "\">" + safe + "</a>");
+        }
+        return String.join(" · ", parts);
     }
 
     private static final String LAYOUT = """
@@ -84,7 +140,7 @@ public class ChannelPublicSiteController {
             </style></head><body><main>
             <nav><strong>{product}</strong><a href="/about">About</a><a href="/privacy">Privacy Policy</a><a href="/terms">Terms of Service</a><a href="/data-deletion">Data Deletion</a><a href="/">Sign in</a></nav>
             {body}
-            <hr><p class="muted">{companyEn} · {address} · <a href="mailto:{email}">{email}</a></p>
+            <hr><p class="muted">{footer}</p>
             </main></body></html>
             """;
 

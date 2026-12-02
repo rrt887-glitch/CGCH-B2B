@@ -110,12 +110,13 @@ REDIS_PASSWORD=$(rand 16)
 CGCH_SITE=:80
 PUBLIC_BASE_URL=http://${IP}
 
-# 公开页面（隐私政策等）里的公司信息：平台审核会检查，请填写真实信息后执行 docker compose up -d
-CGCH_PRODUCT_NAME=CGCH
-CGCH_COMPANY_NAME=
-CGCH_COMPANY_NAME_EN=
-CGCH_CONTACT_EMAIL=
-CGCH_COMPANY_ADDRESS=
+# 公开页面（隐私政策等）里的公司信息：Meta / Google 审核会逐字检查，不能留空，
+# 否则页面会出现「（请配置 …）」占位符。这里给的是可用的默认值，请按营业执照改成真实信息。
+CGCH_PRODUCT_NAME=${CGCH_PRODUCT_NAME:-CGCH}
+CGCH_COMPANY_NAME=${CGCH_COMPANY_NAME:-草根出海}
+CGCH_COMPANY_NAME_EN=${CGCH_COMPANY_NAME_EN:-Hig Global}
+CGCH_CONTACT_EMAIL=${CGCH_CONTACT_EMAIL:-}
+CGCH_COMPANY_ADDRESS=${CGCH_COMPANY_ADDRESS:-}
 
 # Meta（Facebook 主页 / Instagram / WhatsApp）
 CGCH_META_APP_ID=
@@ -147,6 +148,19 @@ if ! grep -q '^CGCH_EVOLUTION_API_KEY=' .env; then
 fi
 grep -q '^EVOLUTION_DB_PASSWORD=' .env || echo "EVOLUTION_DB_PASSWORD=$(rand 16)" >> .env
 grep -q '^CGCH_META_LOGIN_CONFIG_ID=' .env || printf '\n# Facebook 主页 / Instagram 扫码授权的登录配置编号（Meta 后台 → 企业版 Facebook 登录 → 配置）\nCGCH_META_LOGIN_CONFIG_ID=\n' >> .env
+# 老版本 .env 里运营主体信息可能是空的 → 页面会显示占位符，这里只补空值、不覆盖已有配置
+ensure_env_default() {
+  key="$1"; val="$2"
+  cur=$(grep -E "^${key}=" .env 2>/dev/null | head -1 | cut -d= -f2-)
+  if [ -z "$cur" ] && [ -n "$val" ]; then
+    if grep -qE "^${key}=" .env 2>/dev/null; then
+      sed -i "s|^${key}=.*|${key}=${val}|" .env
+    else
+      printf '%s=%s\n' "$key" "$val" >> .env
+    fi
+  fi
+}
+
 if [ -n "${DOMAIN:-}" ]; then
   say "绑定域名 $DOMAIN（启用 HTTPS）"
   SITE="$DOMAIN"
@@ -155,6 +169,9 @@ if [ -n "${DOMAIN:-}" ]; then
     SITE="${DOMAIN}, www.${DOMAIN}"
   fi
   sed -i "s|^CGCH_SITE=.*|CGCH_SITE=\"${SITE}\"|; s|^PUBLIC_BASE_URL=.*|PUBLIC_BASE_URL=https://${DOMAIN}|" .env
+  ensure_env_default CGCH_CONTACT_EMAIL "contact@${DOMAIN}"
+  ensure_env_default CGCH_COMPANY_NAME "草根出海"
+  ensure_env_default CGCH_COMPANY_NAME_EN "Hig Global"
 fi
 
 # ---------- 3. 编排文件（每次执行都更新到最新） ----------
