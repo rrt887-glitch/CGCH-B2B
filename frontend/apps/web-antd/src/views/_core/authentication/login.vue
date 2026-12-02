@@ -126,30 +126,5 @@ const formSchema = computed((): VbenFormSchema[] => {
       mode="pop"
       @on-success="handleVerifySuccess"
     />
-    <!-- AGPL-3.0 第 13 条：通过网络使用本系统的人，应能拿到对应的源代码 -->
-    <div class="agpl-source">
-      <span>本系统基于</span>
-      <a
-        href="https://github.com/rrt887-glitch/CGCH-B2B"
-        target="_blank"
-        rel="noopener noreferrer"
-        >AGPL-3.0 开源</a
-      >
-      <span>，可查看源代码</span>
-    </div>
   </div>
 </template>
-
-<style scoped>
-.agpl-source {
-  margin-top: 16px;
-  font-size: 12px;
-  color: #8e8e93;
-  text-align: center;
-}
-
-.agpl-source a {
-  color: #007aff;
-  text-decoration: underline;
-}
-</style>
