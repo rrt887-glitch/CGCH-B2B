@@ -444,7 +444,8 @@ async function handleCreateContact() {
       ownerUserId: detail.value.ownerUserId || userStore.userInfo?.id || 1,
       post: contactForm.post.trim() || undefined,
       email: rawEmail && rawEmail.includes('@') ? rawEmail : undefined,
-      wechat: rawWa || undefined,
+      // 表单这一栏是 WhatsApp / 电话，应该落到 mobile；写进 wechat 会让按手机号查联系人失效
+      mobile: rawWa || undefined,
       master: contactForm.master,
     } as any);
     message.success(`已添加联系人「${contactForm.name.trim()}」`);

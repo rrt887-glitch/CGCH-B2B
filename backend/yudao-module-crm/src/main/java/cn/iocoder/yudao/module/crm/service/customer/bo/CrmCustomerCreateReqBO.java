@@ -1,10 +1,9 @@
 package cn.iocoder.yudao.module.crm.service.customer.bo;
 
-import cn.iocoder.yudao.framework.common.validation.Mobile;
-import cn.iocoder.yudao.framework.common.validation.Telephone;
 import cn.iocoder.yudao.module.crm.enums.DictTypeConstants;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
 
@@ -57,12 +56,12 @@ public class CrmCustomerCreateReqBO {
     /**
      * 手机
      */
-    @Mobile
+    @Pattern(regexp = "^$|^\\+?[\\d\\s()-]{6,24}$", message = "手机号格式不正确")
     private String mobile;
     /**
      * 电话
      */
-    @Telephone
+    @Pattern(regexp = "^$|^\\+?[\\d\\s()-]{6,24}$", message = "电话格式不正确")
     private String telephone;
     /**
      * QQ

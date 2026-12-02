@@ -11,6 +11,7 @@ import type { CgchCrmApi } from '#/api/crm/cgch';
 import {
   computed,
   defineAsyncComponent,
+  h,
   onBeforeUnmount,
   onMounted,
   reactive,
@@ -137,6 +138,8 @@ function setMainTab(next: MainTab) {
 
 function setViewMode(m: ViewMode) {
   viewMode.value = m;
+  tablePage.value = 1;
+  selectedIds.value = [];
   localStorage.setItem('cgch_crm_pipeline_view_v2', m);
 }
 
@@ -458,6 +461,9 @@ async function loadPipeline() {
       list.push(...(second?.list ?? []));
     }
     allCustomers.value = list;
+    //  reload 后丢掉已经被删除/移出当前范围的勾选，避免批量操作作用到看不见的客户
+    const validIds = new Set(list.map((c: any) => c.id));
+    selectedIds.value = selectedIds.value.filter((id) => validIds.has(id));
 
     const ids = list.slice(0, 150).map((c: any) => c.id).filter(Boolean);
     if (ids.length) {
@@ -823,6 +829,21 @@ async function confirmBatchTransfer() {
   }
 }
 
+function confirmBatchResearch() {
+  const n = selectedIds.value.length;
+  if (!n) return;
+  Modal.confirm({
+    title: `为选中的 ${Math.min(n, 10)} 位客户发起 AI 背调？`,
+    content:
+      n > 10
+        ? `一次最多处理前 10 位，会消耗模型额度；剩余 ${n - 10} 位需要再操作一次。`
+        : '会消耗模型额度，背调结果稍后在「AI 背调」列查看。',
+    okText: '开始背调',
+    cancelText: '取消',
+    onOk: () => handleBatchResearch(),
+  });
+}
+
 async function handleBatchResearch() {
   const targets = allCustomers.value.filter((c) =>
     selectedIds.value.includes(c.id),
@@ -845,18 +866,35 @@ async function handleBatchResearch() {
   message.success(`已为 ${count} 位客户后台启动 AI 背调`);
 }
 
+function confirmBatchPutPool() {
+  const n = selectedIds.value.length;
+  if (!n) return;
+  Modal.confirm({
+    title: `将选中的 ${n} 位客户放回公海池？`,
+    content:
+      '这些客户会从你的跟进管道移除，其他成员可以在公海池领取；客户资料和跟进记录会保留。',
+    okText: '放回公海',
+    cancelText: '取消',
+    onOk: () => handleBatchPutPool(),
+  });
+}
+
 async function handleBatchPutPool() {
   let ok = 0;
-  for (const id of selectedIds.value) {
+  let failed = 0;
+  const ids = [...selectedIds.value];
+  for (const id of ids) {
     try {
       await putCustomerPool(id);
       ok++;
     } catch {
-      // 跳过
+      failed++;
     }
   }
   selectedIds.value = [];
-  message.success(`已将 ${ok} 位客户放回公海池`);
+  message.success(
+    `已将 ${ok} 位客户放回公海池${failed ? `；${failed} 位失败` : ''}`,
+  );
   await loadPipeline();
   poolPanelRef.value?.reload();
 }
@@ -874,16 +912,48 @@ async function handleDoImport() {
   }
   importing.value = true;
   try {
-    await importCustomer({
+    const result: any = await importCustomer({
       file: importFile.value,
       updateSupport: importUpdate.value,
       ownerUserId: userStore.userInfo?.id ?? 1,
     } as any);
-    message.success('客户批量导入成功');
+    const created = result?.createCustomerNames?.length || 0;
+    const updated = result?.updateCustomerNames?.length || 0;
+    const failures = Object.entries(
+      result?.failureCustomerNames || {},
+    ) as [string, string][];
     importOpen.value = false;
     importFile.value = undefined;
     importFileList.value = [];
     await loadPipeline();
+    if (failures.length) {
+      Modal.warning({
+        title: `导入完成：新增 ${created}、更新 ${updated}、失败 ${failures.length}`,
+        content: h(
+          'div',
+          {
+            style:
+              'max-height: 260px; overflow: auto; font-size: 12.5px; line-height: 1.6;',
+          },
+          [
+            h('div', `失败 ${failures.length} 条：`),
+            h(
+              'ul',
+              { style: 'margin: 4px 0 0; padding-left: 18px;' },
+              failures
+                .slice(0, 20)
+                .map(([name, reason]) => h('li', `${name}：${reason}`)),
+            ),
+            failures.length > 20
+              ? h('div', `…还有 ${failures.length - 20} 条，请下载模板核对`)
+              : null,
+          ],
+        ),
+        okText: '知道了',
+      });
+    } else {
+      message.success(`导入完成：新增 ${created} 位、更新 ${updated} 位`);
+    }
   } finally {
     importing.value = false;
   }
@@ -960,11 +1030,28 @@ watch(
 
 watch(sceneScope, (sc) => {
   tablePage.value = 1;
+  selectedIds.value = [];
   if (sc === 'mine' && filterOwnerId.value && filterOwnerId.value !== myUserId.value) {
     filterOwnerId.value = undefined;
   }
   void loadPipeline();
 });
+
+// 搜索/阶段/快捷筛选/负责人/标签变化时，回到第 1 页并清空勾选：
+// 否则批量操作会作用到已经被筛掉、当前看不见的客户。
+watch(
+  () => [
+    keyword.value,
+    activeStage.value,
+    quickChip.value,
+    filterOwnerId.value,
+    filterTagId.value,
+  ],
+  () => {
+    tablePage.value = 1;
+    selectedIds.value = [];
+  },
+);
 
 onMounted(() => {
   if (!isSalesmind.value) {
@@ -1664,11 +1751,11 @@ onBeforeUnmount(() => {
             <IconifyIcon icon="lucide:arrow-right-left" class="size-3.5" />
             <span>批量转交成员</span>
           </button>
-          <button type="button" class="wb-ghost-btn !h-8" @click="handleBatchResearch">
+          <button type="button" class="wb-ghost-btn !h-8" @click="confirmBatchResearch">
             <IconifyIcon icon="lucide:radar" class="size-3.5" />
             <span>批量 AI 背调</span>
           </button>
-          <button type="button" class="wb-ghost-btn !h-8" @click="handleBatchPutPool">
+          <button type="button" class="wb-ghost-btn !h-8" @click="confirmBatchPutPool">
             <IconifyIcon icon="lucide:globe" class="size-3.5" />
             <span>放回公海</span>
           </button>
@@ -2802,8 +2889,9 @@ onBeforeUnmount(() => {
 
 .wb-remind-btn--empty {
   font-weight: 500;
-  color: #86868b;
-  background: #f5f5f7;
+  color: #3a3a3c;
+  background: #fff;
+  border: 0.5px solid rgb(60 60 67 / 18%);
 }
 
 .wb-remind-btn--empty:hover {

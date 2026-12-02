@@ -2,8 +2,6 @@ package cn.iocoder.yudao.module.crm.controller.admin.customer.vo.customer;
 
 import cn.iocoder.yudao.framework.common.validation.InEnum;
 import java.util.List;
-import cn.iocoder.yudao.framework.common.validation.Mobile;
-import cn.iocoder.yudao.framework.common.validation.Telephone;
 import cn.iocoder.yudao.framework.excel.core.annotations.DictFormat;
 import cn.iocoder.yudao.module.crm.enums.customer.CrmCustomerLevelEnum;
 import cn.iocoder.yudao.module.crm.framework.operatelog.core.CrmCustomerIndustryParseFunction;
@@ -16,6 +14,7 @@ import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
 import org.springframework.format.annotation.DateTimeFormat;
@@ -48,12 +47,12 @@ public class CrmCustomerSaveReqVO {
 
     @Schema(description = "手机", example = "18000000000")
     @DiffLogField(name = "手机")
-    @Mobile
+    @Pattern(regexp = "^$|^\\+?[\\d\\s()-]{6,24}$", message = "手机号格式不正确")
     private String mobile;
 
     @Schema(description = "电话", example = "18000000000")
     @DiffLogField(name = "电话")
-    @Telephone
+    @Pattern(regexp = "^$|^\\+?[\\d\\s()-]{6,24}$", message = "电话格式不正确")
     private String telephone;
 
     @Schema(description = "QQ", example = "123456789")

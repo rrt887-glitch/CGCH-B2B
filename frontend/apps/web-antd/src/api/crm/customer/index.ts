@@ -86,9 +86,21 @@ export function importCustomerTemplate() {
   return requestClient.download('/crm/customer/get-import-template');
 }
 
+export interface CrmCustomerImportRespVO {
+  /** 新增成功的客户名称 */
+  createCustomerNames: string[];
+  /** 覆盖更新成功的客户名称 */
+  updateCustomerNames: string[];
+  /** 失败客户：名称 → 原因 */
+  failureCustomerNames: Record<string, string>;
+}
+
 /** 导入客户 */
 export function importCustomer(data: CrmCustomerApi.CustomerImportReqVO) {
-  return requestClient.upload('/crm/customer/import', data);
+  return requestClient.upload<CrmCustomerImportRespVO>(
+    '/crm/customer/import',
+    data,
+  );
 }
 
 /** 获取客户精简信息列表 */

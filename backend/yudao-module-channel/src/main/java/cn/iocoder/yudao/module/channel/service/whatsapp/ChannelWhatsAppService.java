@@ -1787,6 +1787,14 @@ public class ChannelWhatsAppService {
                 conversationMapper.updateById(new ChannelWaConversationDO().setId(c.getId()).setCustomerId(resolvedCustomerId));
             }
             CrmCustomerDO cu = resolvedCustomerId == null ? null : customers.get(resolvedCustomerId);
+            // 客户/线索已被删除时，不要把一个失效的 id 返回给前端，否则会话页会点开一个不存在的客户
+            if (resolvedCustomerId != null && cu == null) {
+                resolvedCustomerId = null;
+                vo.setCustomerId(null);
+            }
+            if (c.getClueId() != null && cl == null) {
+                vo.setClueId(null);
+            }
             vo.setCustomerName(cu == null ? null : cu.getName());
             vo.setCustomerLevel(cu == null ? null : cu.getLevel());
             vo.setClueName(cl == null ? null : cl.getName());
