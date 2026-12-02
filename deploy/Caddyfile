@@ -29,7 +29,12 @@
 
 	# 实时推送（WebSocket）：新消息到达时通知页面刷新
 	handle /infra/ws* {
-		reverse_proxy backend:48080
+		reverse_proxy backend:48080 {
+			# 部署窗口后端容器重建时，WebSocket 握手不要立刻失败（否则浏览器报
+			# Unexpected response code: 200 并静默丢实时消息），先在这里排队重试
+			lb_try_duration 30s
+			lb_try_interval 500ms
+		}
 	}
 
 	handle /admin-api/* {
