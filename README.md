@@ -1,5 +1,7 @@
 # 草根出海 · 跨境 B2B AI 数字员工平台
 
+[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
+
 WhatsApp、Facebook、Instagram、邮箱、官网在线客服等多渠道询盘由 AI 数字员工自动接待，客户与对话沉淀到 CRM（线索、客户、商机、订单）。AI 使用客户自己配置的大模型 API Key，费用由客户直接结算给模型厂商。
 
 ## 目录结构
@@ -111,4 +113,30 @@ git log --oneline origin/main..HEAD        # 我们比远端多的提交
 
 ## 第三方许可
 
-见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。WhatsApp 扫码接入使用 [Evolution API](https://github.com/evolution-foundation/evolution-api)（Apache-2.0）。
+见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+## 许可证
+
+本项目以 **GNU AGPL-3.0** 许可证发布，全文见 [LICENSE](LICENSE)。
+
+简单说明：
+
+- 可以自由使用、修改、分发，包括商用部署
+- **如果你修改后通过网络向用户提供服务，必须向这些用户提供修改后的完整源代码**
+- 不提供任何担保
+
+## 参与贡献
+
+- 提交前请先读 [CONTRIBUTING.md](CONTRIBUTING.md)
+- 发现安全问题请走 [SECURITY.md](SECURITY.md) 的私下渠道，不要公开提 issue
+
+## 用你自己的仓库部署（Fork 用户）
+
+如果你 fork 了本项目并想用自己的镜像和脚本，需要改这几处默认值：
+
+| 位置 | 默认值 | 说明 |
+| --- | --- | --- |
+| `.github/workflows/build.yml` | `REGISTRY: ghcr.io/${{ github.repository_owner }}` | 已自动跟随仓库所有者，无需改 |
+| `deploy/install.sh` | `REGISTRY=ghcr.io/rrt887-glitch` | 安装时可用 `CGCH_IMAGE_REGISTRY=ghcr.io/你的用户名` 覆盖 |
+| `deploy/install.sh` / `deploy/auto-deploy-install.sh` | `CGCH_SOURCE_REPO` | 用环境变量改成 `你的用户名/仓库名` |
+| 文档里的 raw 链接 | `rrt887-glitch/CGCH-B2B` | 换成你的仓库路径 |WhatsApp 扫码接入使用 [Evolution API](https://github.com/evolution-foundation/evolution-api)（Apache-2.0）。

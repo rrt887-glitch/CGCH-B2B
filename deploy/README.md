@@ -13,7 +13,7 @@
 ## 日常升级
 
 ```bash
-cd /opt/cgch && curl -fsSL https://raw.githubusercontent.com/rrt887-glitch/CGCH-B2B/main/deploy/install.sh | DOMAIN=hig.global bash
+cd /opt/cgch && curl -fsSL https://raw.githubusercontent.com/rrt887-glitch/CGCH-B2B/main/deploy/install.sh | DOMAIN=crm.example.com bash
 ```
 
 ## 自动部署
@@ -55,7 +55,7 @@ Docker Hub 的镜像（postgres / redis / mysql 基础镜像）在国内拉取�
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/rrt887-glitch/CGCH-B2B/main/deploy/install.sh -o /tmp/install.sh
-CGCH_DOCKER_MIRROR=https://xxxx.mirror.aliyuncs.com DOMAIN=hig.global bash /tmp/install.sh
+CGCH_DOCKER_MIRROR=https://xxxx.mirror.aliyuncs.com DOMAIN=crm.example.com bash /tmp/install.sh
 ```
 
 > 只影响 docker.io 的镜像；`ghcr.io` 上的后端/前端镜像不走这个加速器。

@@ -23,7 +23,7 @@ flock -n 9 || exit 0
 log() { printf '[%s] %s\n' "$(date '+%F %T')" "$*"; }
 
 DOMAIN=$(grep '^PUBLIC_BASE_URL=' .env 2>/dev/null | head -1 | sed 's#^[^=]*=##; s#.*//##; s#/.*##' || true)
-DOMAIN=${DOMAIN:-hig.global}
+DOMAIN=${DOMAIN:-example.com}
 
 image_ids() {
   docker compose config --images 2>/dev/null | sort -u | while read -r img; do

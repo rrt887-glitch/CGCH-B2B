@@ -53,7 +53,7 @@ fi
 
 # 3) 用指定版本重新部署
 DOMAIN=$(grep '^PUBLIC_BASE_URL=' .env 2>/dev/null | head -1 | sed 's#^[^=]*=##; s#.*//##; s#/.*##' || true)
-DOMAIN=${DOMAIN:-hig.global}
+DOMAIN=${DOMAIN:-example.com}
 
 say "拉取并切换到版本 ${TARGET:0:8}，域名 $DOMAIN"
 if curl -fsSL --max-time 60 "https://raw.githubusercontent.com/rrt887-glitch/CGCH-B2B/main/deploy/install.sh" -o /tmp/cgch-install-rollback.sh; then

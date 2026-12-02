@@ -894,7 +894,7 @@ jobs:
                   return {'Authorization': 'Bearer ' + lg['data']['accessToken'], 'tenant-id': str(lg['data']['tenantId']),
                           'Content-Type': 'application/json'}
               # 不登录拿不到客户名单
-              for p in ['/system/tenant/simple-list', '/system/tenant/get-id-by-name?name=x', '/system/tenant/get-by-website?website=hig.global']:
+              for p in ['/system/tenant/simple-list', '/system/tenant/get-id-by-name?name=x', '/system/tenant/get-by-website?website=example.com']:
                   d = req_x({'tenant-id': '1'}, 'GET', p)
                   assert d['code'] == 401, f'{p} 不应公开: {d}'
               pkgs = call('GET', '/system/tenant-package/get-simple-list')
@@ -2959,7 +2959,7 @@ jobs:
       contents: write
       packages: write
     env:
-      REGISTRY: ghcr.io/rrt887-glitch
+      REGISTRY: ghcr.io/${{ github.repository_owner }}
     steps:
       - uses: actions/checkout@v5
 
