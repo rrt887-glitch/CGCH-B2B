@@ -12,16 +12,28 @@
 
 ## 日常升级
 
+仓库已转为私有，`raw.githubusercontent.com` 匿名下载会 404。二选一：
+
 ```bash
-cd /opt/cgch && curl -fsSL https://raw.githubusercontent.com/rrt887-glitch/CGCH-B2B/main/deploy/install.sh | DOMAIN=crm.example.com bash
+# 方式 1（推荐）：在已 clone 本仓库、有读权限的机器上执行
+cd /path/to/CGCH-B2B && DOMAIN=crm.example.com bash deploy/install.sh
+
+# 方式 2：服务器上放只读 token（/opt/cgch/.github-token，chmod 600），再拉脚本执行
+cd /opt/cgch && curl -fsSL -H "Authorization: token $(cat /opt/cgch/.github-token)" \
+  https://raw.githubusercontent.com/rrt887-glitch/CGCH-B2B/main/deploy/install.sh | DOMAIN=crm.example.com bash
 ```
+
+> 只读 token 用 fine-grained PAT：仓库选 CGCH-B2B，权限只给 **Contents: Read-only**。
+> token 只放服务器本地，不要提交进仓库。
 
 ## 自动部署
 
 装一次即可（之后不用再手动部署）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/rrt887-glitch/CGCH-B2B/main/deploy/auto-deploy-install.sh | bash
+# 需要服务器上已放只读 token（见上）
+curl -fsSL -H "Authorization: token $(cat /opt/cgch/.github-token)" \
+  https://raw.githubusercontent.com/rrt887-glitch/CGCH-B2B/main/deploy/auto-deploy-install.sh | bash
 ```
 
 原理：
@@ -44,6 +56,23 @@ systemctl disable --now cgch-autodeploy.timer # 关掉
 ```
 
 > 自动部署只会在**镜像更新后**触发（CI 构建成功才会推镜像），所以不会反复重启服务。
+
+## 平台审核页面（Meta / Google 授权必看）
+
+`/about`、`/privacy`、`/terms`、`/data-deletion` 是 Meta、Google 审核授权应用时要检查的公开页面，
+由后端服务端直出 HTML。页面里的运营主体信息来自 `/opt/cgch/.env`：
+
+```bash
+CGCH_PRODUCT_NAME=CGCH
+CGCH_COMPANY_NAME=草根出海
+CGCH_COMPANY_NAME_EN=Hig Global
+CGCH_CONTACT_EMAIL=contact@你的域名
+CGCH_COMPANY_ADDRESS=营业执照上的地址
+```
+
+- 留空时后端会兜底：公司名用产品名、邮箱按对外域名推导、地址整段不显示，
+  **不会再出现「（请配置 CGCH_COMPANY_NAME）」这类占位符**；仍建议按营业执照填真实信息
+- 改完 `.env` 后执行 `cd /opt/cgch && docker compose up -d backend` 重启后端即可生效（不用重新部署前端）
 
 ## 镜像加速（可选，国内建议开）
 
