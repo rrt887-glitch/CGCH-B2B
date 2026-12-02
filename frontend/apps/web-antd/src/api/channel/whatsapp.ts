@@ -5,6 +5,8 @@ import { requestClient } from '#/api/request';
 export namespace ChannelWaApi {
   export interface Account {
     id?: number;
+    userId?: number;
+    userName?: string;
     name?: string;
     /** whatsapp（默认）、messenger（Facebook 主页私信）、instagram */
     platform?:
@@ -181,8 +183,10 @@ export namespace ChannelWaApi {
 }
 
 // ===== 号码 =====
-export const getWaAccountList = () =>
-  requestClient.get<ChannelWaApi.Account[]>('/channel/wa-account/list');
+export const getWaAccountList = (params?: { mineOnly?: boolean }) =>
+  requestClient.get<ChannelWaApi.Account[]>('/channel/wa-account/list', {
+    params,
+  });
 export const createWaAccount = (data: ChannelWaApi.Account) =>
   requestClient.post<number>('/channel/wa-account/create', data);
 export const updateWaAccount = (data: ChannelWaApi.Account) =>
@@ -244,9 +248,11 @@ export const createWaGroup = (data: {
 }) => requestClient.post<number>('/channel/wa/conversation/group', data);
 
 export const remarkWaConversation = (id: number, name: string) =>
-  requestClient.put('/channel/wa/conversation/remark', null, {
-    params: { id, name },
-  });
+  requestClient.put(
+    '/channel/wa/conversation/remark',
+    { id, name },
+    { params: { id, name } },
+  );
 export const transferWaConversation = (id: number, userId: number) =>
   requestClient.put(
     `/channel/wa/conversation/transfer?id=${id}&userId=${userId}`,
@@ -277,7 +283,7 @@ export const addWaConversationNote = (
 ) =>
   requestClient.post<ChannelWaApi.ConversationEvent>(
     '/channel/wa/conversation/note',
-    null,
+    { conversationId, content },
     { params: { conversationId, content } },
   );
 export const deleteWaConversationNote = (id: number) =>

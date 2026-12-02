@@ -243,8 +243,24 @@ public class ChannelWhatsAppService {
     }
 
     public List<ChannelWaAccountRespVO> listAccounts(Long userId) {
-        return visibleAccounts(userId).stream().map(a -> {
+        return listAccounts(userId, false);
+    }
+
+    public List<ChannelWaAccountRespVO> listAccounts(Long userId, boolean mineOnly) {
+        List<ChannelWaAccountDO> rows = mineOnly
+                ? accountMapper.selectList(new LambdaQueryWrapperX<ChannelWaAccountDO>()
+                        .eq(ChannelWaAccountDO::getUserId, userId))
+                : visibleAccounts(userId);
+        Map<Long, String> names = new HashMap<>();
+        return rows.stream().map(a -> {
             ChannelWaAccountRespVO vo = BeanUtils.toBean(a, ChannelWaAccountRespVO.class);
+            vo.setUserId(a.getUserId());
+            if (a.getUserId() != null) {
+                vo.setUserName(names.computeIfAbsent(a.getUserId(), uid -> {
+                    cn.iocoder.yudao.module.system.api.user.dto.AdminUserRespDTO u = adminUserApi.getUser(uid);
+                    return u == null ? null : u.getNickname();
+                }));
+            }
             vo.setPlatform(StrUtil.blankToDefault(a.getPlatform(), ChannelWaAccountDO.PLATFORM_WHATSAPP));
             vo.setAuthType(StrUtil.blankToDefault(a.getAuthType(), ChannelWaAccountDO.AUTH_MANUAL));
             vo.setWebhookPath(ChannelWaAccountDO.AUTH_OAUTH.equals(a.getAuthType())
@@ -1456,11 +1472,39 @@ public class ChannelWhatsAppService {
         return targetId;
     }
 
+    private static String cleanPlainText(String s) {
+        if (s == null || s.isEmpty()) {
+            return s;
+        }
+        String r = s.replace("&amp;", "&")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'")
+                .replace("&apos;", "'")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&nbsp;", " ")
+                .replace("\uFFFD", "");
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("&#(\\d+);").matcher(r);
+        StringBuilder sb = new StringBuilder();
+        while (m.find()) {
+            try {
+                int cp = Integer.parseInt(m.group(1));
+                m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(
+                        cp > 31 && Character.isValidCodePoint(cp) ? Character.toString(cp) : m.group(0)));
+            } catch (Exception ignore) {
+                m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(m.group(0)));
+            }
+        }
+        m.appendTail(sb);
+        return sb.toString();
+    }
+
     public void renameConversation(Long userId, Long id, String remarkName) {
         validateConversation(userId, id);
+        String cleaned = cleanPlainText(StrUtil.trim(remarkName));
         conversationMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<ChannelWaConversationDO>()
                 .eq(ChannelWaConversationDO::getId, id)
-                .set(ChannelWaConversationDO::getRemarkName, StrUtil.emptyToNull(StrUtil.maxLength(StrUtil.trim(remarkName), 100))));
+                .set(ChannelWaConversationDO::getRemarkName, StrUtil.emptyToNull(StrUtil.maxLength(cleaned, 100))));
     }
 
     /** 转交给同事：之后由对方处理（看得到、能回复），自己不再看到；转回号码所属业务员时清空负责人 */
@@ -1579,7 +1623,7 @@ public class ChannelWhatsAppService {
     /** 内部备注：只给团队看，不发给客户 */
     public ChannelWaConversationEventRespVO addConversationNote(Long userId, Long id, String content) {
         validateConversationReadable(userId, id); // 公开给团队的会话，同事也可以写内部备注帮忙
-        String text = StrUtil.trim(content);
+        String text = cleanPlainText(StrUtil.trim(content));
         if (StrUtil.isBlank(text)) {
             throw exception(AI_LLM_FAIL, "请填写备注内容");
         }
@@ -1681,6 +1725,7 @@ public class ChannelWhatsAppService {
         Map<Long, String> names = new HashMap<>();
         return list.stream().map(e -> {
             ChannelWaConversationEventRespVO vo = BeanUtils.toBean(e, ChannelWaConversationEventRespVO.class);
+            vo.setContent(cleanPlainText(vo.getContent()));
             if (e.getUserId() != null) {
                 vo.setUserName(names.computeIfAbsent(e.getUserId(), this::userName));
             }
@@ -1778,6 +1823,8 @@ public class ChannelWhatsAppService {
         Map<Long, String> names = new HashMap<>();
         return list.stream().map(c -> {
             ChannelWaConversationRespVO vo = BeanUtils.toBean(c, ChannelWaConversationRespVO.class);
+            vo.setRemarkName(cleanPlainText(vo.getRemarkName()));
+            vo.setProfileName(cleanPlainText(vo.getProfileName()));
             vo.setPlatform(StrUtil.blankToDefault(c.getPlatform(), ChannelWaAccountDO.PLATFORM_WHATSAPP));
             CrmClueDO cl = c.getClueId() == null ? null : clues.get(c.getClueId());
             Long resolvedCustomerId = c.getCustomerId();

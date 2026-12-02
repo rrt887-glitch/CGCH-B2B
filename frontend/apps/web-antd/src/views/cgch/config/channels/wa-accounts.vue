@@ -32,6 +32,8 @@ import {
 
 import type { WaSignupConfig } from '#/api/channel/oauth';
 
+import { useUserStore } from '@vben/stores';
+import { getSimpleUserList } from '#/api/system/user';
 import { getWaSignupConfig } from '#/api/channel/oauth';
 import { createWaAccount, deleteWaAccount, getWaAccountList, updateWaAccount } from '#/api/channel/whatsapp';
 
@@ -51,6 +53,7 @@ const PLATFORM: Record<Platform, { color: string; idLabel: string; label: string
 };
 const platformOf = (a: ChannelWaApi.Account): Platform => (a.platform as Platform) || 'whatsapp';
 
+const userStore = useUserStore();
 const loading = ref(false);
 const accounts = ref<ChannelWaApi.Account[]>([]);
 const origin = window.location.origin;
@@ -66,7 +69,29 @@ const columns = [
 async function load() {
   loading.value = true;
   try {
-    accounts.value = await getWaAccountList();
+    const [raw, simpleUsers] = await Promise.all([
+      getWaAccountList({ mineOnly: true }),
+      getSimpleUserList().catch(() => [] as { id?: number; nickname?: string }[]),
+    ]);
+    const myId = userStore.userInfo?.id ?? (userStore.userInfo as any)?.userId;
+    const myNick = (userStore.userInfo?.nickname || '').trim();
+    const otherNicks = new Set(
+      (simpleUsers || [])
+        .filter((u) => u?.id != null && myId != null && Number(u.id) !== Number(myId))
+        .map((u) => (u.nickname || '').trim())
+        .filter((n) => n && n !== myNick),
+    );
+    accounts.value = raw.filter((a) => {
+      if (a.userId != null && myId != null) {
+        return Number(a.userId) === Number(myId);
+      }
+      // 兼容旧版未返回 userId 的接口：若账号名称精确匹配其他成员昵称则归属该成员
+      const nm = (a.name || '').trim();
+      if (nm && otherNicks.has(nm)) {
+        return false;
+      }
+      return true;
+    });
     emit('changed');
   } finally {
     loading.value = false;

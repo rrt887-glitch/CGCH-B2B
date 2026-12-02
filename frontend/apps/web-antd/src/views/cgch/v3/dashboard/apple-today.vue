@@ -8,6 +8,7 @@ import { computed, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 
 import { IconifyIcon } from '@vben/icons';
+import { useUserStore } from '@vben/stores';
 import { message } from 'ant-design-vue';
 
 import { getMailAccountList } from '#/api/channel/mail';
@@ -27,6 +28,7 @@ const emit = defineEmits<{
   open: [item: ChannelDashboardV3Api.SupportItem];
 }>();
 const router = useRouter();
+const userStore = useUserStore();
 const { aiHealth } = useTenantAiStatus();
 const accounts = ref<ChannelWaApi.Account[]>();
 const mail = ref<ChannelMailApi.Account[]>();
@@ -76,10 +78,15 @@ const briefOneLiner = computed(() => {
 onMounted(async () => {
   void loadLatestBrief();
   const [imResult, mailResult] = await Promise.allSettled([
-    getWaAccountList(),
+    getWaAccountList({ mineOnly: true }),
     getMailAccountList(),
   ]);
-  if (imResult.status === 'fulfilled') accounts.value = imResult.value;
+  if (imResult.status === 'fulfilled') {
+    const myId = userStore.userInfo?.id ?? (userStore.userInfo as any)?.userId;
+    accounts.value = imResult.value.filter(
+      (a) => a.userId == null || myId == null || Number(a.userId) === Number(myId),
+    );
+  }
   if (mailResult.status === 'fulfilled') mail.value = mailResult.value;
 });
 

@@ -86,8 +86,9 @@ public class ChannelWaAccountController {
     @GetMapping("/list")
     @Operation(summary = "我的 WhatsApp 号码")
     @PreAuthorize("@ss.hasPermission('channel:wa-account:query')")
-    public CommonResult<List<ChannelWaAccountRespVO>> list() {
-        return success(whatsAppService.listAccounts(getLoginUserId()));
+    public CommonResult<List<ChannelWaAccountRespVO>> list(
+            @RequestParam(value = "mineOnly", required = false) Boolean mineOnly) {
+        return success(whatsAppService.listAccounts(getLoginUserId(), Boolean.TRUE.equals(mineOnly)));
     }
 
     @GetMapping("/templates")

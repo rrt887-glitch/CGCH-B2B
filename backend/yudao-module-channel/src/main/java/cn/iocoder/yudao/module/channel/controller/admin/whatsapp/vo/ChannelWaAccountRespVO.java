@@ -10,6 +10,10 @@ import java.time.LocalDateTime;
 public class ChannelWaAccountRespVO {
 
     private Long id;
+    @Schema(description = "归属成员用户编号")
+    private Long userId;
+    @Schema(description = "归属成员名称")
+    private String userName;
     private String name;
     private String phoneNumberId;
 

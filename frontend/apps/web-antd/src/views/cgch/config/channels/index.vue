@@ -596,7 +596,9 @@ async function syncHistory(a: ChannelWaApi.Account) {
     try {
       for (let i = 0; i < 60; i++) {
         await new Promise((r) => setTimeout(r, 3000));
-        const fresh = (await getWaAccountList()).find((x) => x.id === a.id);
+        const fresh = (await getWaAccountList({ mineOnly: true })).find(
+          (x) => x.id === a.id,
+        );
         if (
           fresh &&
           fresh.historySyncTime &&

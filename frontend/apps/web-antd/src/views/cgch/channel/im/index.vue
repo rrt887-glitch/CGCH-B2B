@@ -140,7 +140,8 @@ const emit = defineEmits<{ changed: [] }>();
 
 const router = useRouter();
 const route = useRoute();
-const myUserId = useUserStore().userInfo?.id;
+const userStore = useUserStore();
+const myUserId = userStore.userInfo?.id;
 const POLL_MS = 10_000; // 实时推送没连上时的定时刷新间隔
 const POLL_MS_LIVE = 60_000; // 实时推送连上后只做兜底刷新
 
@@ -198,14 +199,59 @@ const listTitle = computed(() => {
   }
   return teamView.value ? '团队会话' : '我的会话';
 });
+const GENERIC_ACC_PREFIX =
+  /^(whatsapp|facebook|instagram|messenger|linkedin|telegram|youtube|tiktok|官网)/i;
+
+function cleanText(s?: null | string): string {
+  if (!s) return '';
+  return s
+    .replaceAll('&amp;', '&')
+    .replaceAll('&quot;', '"')
+    .replaceAll('&#39;', "'")
+    .replaceAll('&apos;', "'")
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&nbsp;', ' ')
+    .replaceAll('\uFFFD', '')
+    .replaceAll(/&#(\d+);/g, (_, code) => {
+      const n = Number(code);
+      return Number.isFinite(n) && n > 31 ? String.fromCodePoint(n) : _;
+    });
+}
+
 const accountName = (id?: number) => {
   const a = accounts.value.find((x) => x.id === id);
-  return a ? a.name || a.displayPhone || a.phoneNumberId : '';
+  if (!a) return '';
+  const pLabel = plat(a).label;
+  let owner = a.userName?.trim() || '';
+  if (!owner && a.userId != null) {
+    owner =
+      users.value.find((u) => Number(u.id) === Number(a.userId))?.nickname?.trim() ||
+      (myUserId != null && Number(a.userId) === Number(myUserId)
+        ? userStore.userInfo?.nickname?.trim() || ''
+        : '');
+  }
+  const raw = (a.name || '').trim();
+  if (!owner && raw) {
+    const matched = users.value.find(
+      (u) => u.nickname?.trim().toLowerCase() === raw.toLowerCase(),
+    );
+    if (matched?.nickname?.trim()) owner = matched.nickname.trim();
+    else if (!GENERIC_ACC_PREFIX.test(raw) && !/^[+\d\s()-]+$/.test(raw)) {
+      owner = raw;
+    }
+  }
+  if (!owner) {
+    owner = userStore.userInfo?.nickname?.trim() || '';
+  }
+  return owner ? `${owner} · ${pLabel}` : raw || a.displayPhone || pLabel;
 };
 const PLATFORM_DOT: Record<string, string> = {
   whatsapp: '#16A34A',
   messenger: '#0071E3',
   instagram: '#DB2777',
+  linkedin: '#0A66C2',
+  telegram: '#26A5E4',
   web: '#4F46E5',
   youtube: '#DC2626',
   tiktok: '#1D1D1F',
@@ -278,6 +324,8 @@ const PLATFORM_META: Record<
   whatsapp: { label: 'WhatsApp', color: 'green', avatar: '!bg-green-600' },
   messenger: { label: 'Facebook', color: 'blue', avatar: '!bg-blue-600' },
   instagram: { label: 'Instagram', color: 'magenta', avatar: '!bg-pink-600' },
+  linkedin: { label: 'LinkedIn', color: 'blue', avatar: '!bg-sky-700' },
+  telegram: { label: 'Telegram', color: 'cyan', avatar: '!bg-sky-500' },
   web: { label: '官网IM', color: 'geekblue', avatar: '!bg-indigo-600' },
   youtube: { label: 'YouTube 评论', color: 'red', avatar: '!bg-red-600' },
   tiktok: { label: 'TikTok 评论', color: 'default', avatar: '!bg-gray-900' },
@@ -499,7 +547,10 @@ onMounted(async () => {
   }, 60_000);
   void loadCrmCountryHints();
   try {
-    accounts.value = await getWaAccountList();
+    [accounts.value, users.value] = await Promise.all([
+      getWaAccountList(),
+      getSimpleUserList().catch(() => [] as { id?: number; nickname: string }[]),
+    ]);
   } finally {
     accountsLoading.value = false;
   }
@@ -883,7 +934,7 @@ async function toggleArchive(c: ChannelWaApi.Conversation) {
 const remarkOpen = ref(false);
 const remarkText = ref('');
 function openRemark() {
-  remarkText.value = current.value?.remarkName || '';
+  remarkText.value = cleanText(current.value?.remarkName);
   remarkOpen.value = true;
 }
 async function saveRemark() {
@@ -1894,7 +1945,7 @@ const waNumber = (c: ChannelWaApi.Conversation) =>
       ? `隐藏号码联系人 ·${c.waId.replace('@lid', '').slice(-4)}`
       : `+${c.waId}`;
 const contact = (c: ChannelWaApi.Conversation) =>
-  c.profileName ||
+  cleanText(c.profileName) ||
   (isWa(c)
     ? waNumber(c)
     : c.platform === 'web'
@@ -2085,7 +2136,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                       v-if="c.group"
                       icon="lucide:users"
                       class="mr-1 inline size-3.5 align-[-2px] text-[#6E6E73]"
-                    />{{ c.remarkName || c.customerName || contact(c) }}
+                    />{{ cleanText(c.remarkName || c.customerName || contact(c)) }}
                   </span>
                   <span
                     class="shrink-0 text-[11.5px] tabular-nums"
@@ -2135,7 +2186,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                   </span>
                   <span
                     v-if="!c.group && convLocationClock(c)"
-                    class="inline-flex items-center gap-1 text-[11px] leading-4"
+                    class="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px] leading-4"
                     :title="`${convLocationClock(c)?.country}当地时间 ${convLocationClock(c)?.time}（${convLocationClock(c)?.statusText}）`"
                   >
                     <span>{{ convLocationClock(c)?.flag }}</span>
@@ -2207,10 +2258,10 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
         </div>
         <template v-else>
           <div
-            class="im-toolbar flex items-center justify-between gap-3 px-5 py-3"
-            :class="narrow ? 'flex-wrap !px-3' : ''"
+            class="im-toolbar flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 px-5 py-3"
+            :class="narrow ? '!px-3' : ''"
           >
-            <div class="flex min-w-0 flex-1 items-center gap-3">
+            <div class="flex min-w-[220px] flex-1 items-center gap-3">
               <Button
                 v-if="narrow"
                 type="text"
@@ -2236,25 +2287,28 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                 >{{ initials(current) }}</span
               >
               <div class="min-w-0 flex-1">
-                <div class="flex items-center gap-1.5">
-                  <span
-                    class="truncate text-[16px] font-bold tracking-tight text-[#1D1D1F]"
-                  >
-                    {{ current.remarkName || contact(current) }}
-                  </span>
-                  <button
-                    type="button"
-                    class="im-icon-ghost"
-                    :aria-label="remarkTitle"
-                    :title="remarkTitle"
-                    @click="openRemark"
-                  >
-                    <IconifyIcon icon="lucide:pencil" class="size-3.5" />
-                  </button>
+                <div class="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+                  <div class="flex min-w-0 max-w-full items-center gap-1">
+                    <span
+                      class="truncate text-[16px] font-bold leading-6 tracking-tight text-[#1D1D1F]"
+                      :title="cleanText(current.remarkName || contact(current))"
+                    >
+                      {{ cleanText(current.remarkName || contact(current)) }}
+                    </span>
+                    <button
+                      type="button"
+                      class="im-icon-ghost shrink-0"
+                      :aria-label="remarkTitle"
+                      :title="remarkTitle"
+                      @click="openRemark"
+                    >
+                      <IconifyIcon icon="lucide:pencil" class="size-3.5" />
+                    </button>
+                  </div>
                   <button
                     v-if="current.customerName"
                     type="button"
-                    class="im-crm-chip im-crm-chip--blue"
+                    class="im-crm-chip im-crm-chip--blue max-w-[180px] truncate"
                     @click="
                       router.push({
                         path: '/v3/crm',
@@ -2262,22 +2316,22 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                       })
                     "
                   >
-                    客户 · {{ current.customerName }}
+                    客户 · {{ cleanText(current.customerName) }}
                   </button>
                   <button
                     v-else-if="current.clueName"
                     type="button"
-                    class="im-crm-chip im-crm-chip--teal"
+                    class="im-crm-chip im-crm-chip--teal max-w-[180px] truncate"
                     @click="
                       router.push({ path: '/v3/crm', query: { triage: '1' } })
                     "
                   >
-                    待甄别 · {{ current.clueName }}
+                    待甄别 · {{ cleanText(current.clueName) }}
                   </button>
                   <button
                     v-if="!current.customerId && !current.group && !readOnly"
                     type="button"
-                    class="im-crm-chip im-crm-chip--blue"
+                    class="im-crm-chip im-crm-chip--blue shrink-0"
                     :disabled="capturingCustomer"
                     title="从会话内容自动提取买家姓名、国家、邮箱、WhatsApp与产品需求并建档为正式客户"
                     @click="handleCaptureToCustomer"
@@ -2286,60 +2340,63 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                   </button>
                 </div>
                 <div
-                  class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-[#86868B]"
+                  class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] leading-5 text-[#86868B]"
                 >
-                  <span>{{ plat(current).label }}</span>
-                  <template v-if="currentLocationClock">
-                    <span>·</span>
-                    <span class="inline-flex items-center gap-1 text-[#3A3A3C]">
-                      <span>{{ currentLocationClock.flag }}</span>
-                      <span>{{ currentLocationClock.country }}</span>
-                      <span class="font-medium tabular-nums text-[#1D1D1F]">{{
-                        currentLocationClock.time
-                      }}</span>
-                      <span
-                        :class="
-                          currentLocationClock.isWorkTime
-                            ? 'text-[#15803D]'
-                            : 'text-[#86868B]'
-                        "
-                      >
-                        {{ currentLocationClock.statusText }}
-                      </span>
+                  <span class="shrink-0 whitespace-nowrap">{{ plat(current).label }}</span>
+                  <span
+                    v-if="currentLocationClock"
+                    class="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[#F2F2F7] px-2 py-0.5 text-[11.5px] leading-4 text-[#3A3A3C]"
+                    :title="`${currentLocationClock.country}当地时间 ${currentLocationClock.time}（${currentLocationClock.statusText}）`"
+                  >
+                    <span>{{ currentLocationClock.flag }}</span>
+                    <span class="font-medium">{{ currentLocationClock.country }}</span>
+                    <span class="font-semibold tabular-nums text-[#1D1D1F]">{{
+                      currentLocationClock.time
+                    }}</span>
+                    <span
+                      :class="
+                        currentLocationClock.isWorkTime
+                          ? 'font-medium text-[#15803D]'
+                          : 'text-[#6E6E73]'
+                      "
+                    >
+                      {{ currentLocationClock.statusText }}
                     </span>
-                  </template>
+                  </span>
                   <template v-if="isWa(current) && hiddenNumber(current)">
-                    <span>·</span>
+                    <span class="text-[#C7C7CC]">·</span>
                     <Tooltip
                       title="对方在 WhatsApp 上隐藏了手机号，可以照常收发消息；对方之后带上号码时会自动合并到号码会话"
                     >
-                      <span class="cursor-help">隐藏号码</span>
+                      <span class="shrink-0 cursor-help whitespace-nowrap">隐藏号码</span>
                     </Tooltip>
                   </template>
                   <template v-else-if="current.group">
-                    <span>·</span>
-                    <span>群聊</span>
+                    <span class="text-[#C7C7CC]">·</span>
+                    <span class="shrink-0 whitespace-nowrap">群聊</span>
                   </template>
                   <template v-else-if="isWa(current)">
-                    <span>·</span>
-                    <span class="tabular-nums">+{{ current.waId }}</span>
+                    <span class="text-[#C7C7CC]">·</span>
+                    <span class="shrink-0 whitespace-nowrap tabular-nums">+{{ current.waId }}</span>
                   </template>
-                  <span v-if="current.remarkName" class="truncate text-[#A1A1A6]"
+                  <span
+                    v-if="current.remarkName"
+                    class="max-w-[160px] truncate text-[#A1A1A6]"
                     >（{{ contact(current) }}）</span
                   >
-                  <span>·</span>
+                  <span class="text-[#C7C7CC]">·</span>
                   <Tooltip
                     v-if="current.windowOpen"
                     :title="`回复窗口在 ${fmtDateTime(current.windowExpireTime)} 关闭`"
                   >
-                    <span class="inline-flex items-center gap-1 text-[#248A3D]">
+                    <span class="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[#248A3D]">
                       <span class="size-1.5 rounded-full bg-[#34C759]"></span>
                       24h 窗口内
                     </span>
                   </Tooltip>
                   <span
                     v-else
-                    class="inline-flex items-center gap-1 text-[#C93400]"
+                    class="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[#C93400]"
                   >
                     <span class="size-1.5 rounded-full bg-[#FF9500]"></span>
                     {{ isWa(current) ? '仅可发模板' : '等待客户来信' }}
@@ -2366,8 +2423,8 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
               </div>
             </div>
 
-            <!-- 顶栏右侧：AI 托管开关 + 转给同事 + 收藏 + 更多 + 标为已解决 -->
-            <div class="flex shrink-0 items-center gap-2">
+            <!-- 顶栏右侧：AI 托管开关 + 转交 + 收藏 + 更多 + 标为已解决 -->
+            <div class="flex shrink-0 flex-wrap items-center gap-1.5">
               <Tooltip
                 :title="
                   live
@@ -2391,7 +2448,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
 
               <label
                 v-if="isWa(current)"
-                class="im-ai-toggle"
+                class="im-ai-toggle whitespace-nowrap"
                 :title="aiReplyLabel"
               >
                 <Switch
@@ -2417,16 +2474,21 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                 title="AI 提炼 3 行前情与卡点摘要"
                 @click="summarizeChatNow"
               >
-                {{ imSummarizing ? '提炼中…' : '✦ 总结前情' }}
+                {{ imSummarizing ? '提炼中…' : '✦ 前情' }}
               </button>
 
               <button
                 v-if="!readOnly"
                 type="button"
                 class="im-pill-action im-pill-action--soft"
+                :title="
+                  current.handlerName
+                    ? `当前处理人：${current.handlerName}，点击转交给其他同事`
+                    : '转交给同事'
+                "
                 @click="openTransfer"
               >
-                {{ current.handlerName ? `转交 · ${current.handlerName}` : '转给同事' }}
+                转交
               </button>
 
               <Tooltip :title="current.starred ? '取消收藏' : '收藏会话'">
@@ -2540,7 +2602,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                       · 客户看不到
                     </div>
                     <div class="whitespace-pre-wrap break-words">
-                      {{ it.ev.content }}
+                      {{ cleanText(it.ev.content) }}
                     </div>
                     <div
                       class="mt-1 flex items-center justify-end gap-2 text-[11px] text-[#A05A00]/80"
@@ -3102,7 +3164,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
           >
           <div class="w-full min-w-0">
             <div class="truncate text-[16px] font-bold tracking-tight text-[#1D1D1F]">
-              {{ customer?.name || current.remarkName || contact(current) }}
+              {{ cleanText(customer?.name || current.remarkName || contact(current)) }}
             </div>
             <div class="mt-0.5 truncate text-[12px] text-[#86868B]">
               {{
@@ -3192,7 +3254,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
           >
             <span
               v-if="currentLocationClock"
-              class="inline-flex items-center gap-1 rounded-full bg-[#F5F5F7] px-2.5 py-0.5 text-[11.5px] text-[#3A3A3C]"
+              class="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[#F5F5F7] px-2.5 py-0.5 text-[11.5px] text-[#3A3A3C]"
             >
               {{ currentLocationClock.flag }} {{ currentLocationClock.country }} ·
               <span class="font-medium tabular-nums text-[#1D1D1F]">{{
@@ -4098,6 +4160,9 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
     0 0 0 0.5px rgb(0 122 255 / 14%);
 }
 .apple-im .im-toolbar {
+  flex-shrink: 0;
+  height: auto;
+  min-height: 64px;
   margin: 0;
   padding: 11px 20px;
   border: 0;

@@ -11,6 +11,7 @@ import { useRoute, useRouter } from 'vue-router';
 
 import { Button, Drawer, Empty, Spin, Tag } from 'ant-design-vue';
 import { IconifyIcon } from '@vben/icons';
+import { useUserStore } from '@vben/stores';
 
 import { getMailAccountList } from '#/api/channel/mail';
 import {
@@ -18,6 +19,7 @@ import {
   getWaConversationPage,
   getWaInboxCounts,
 } from '#/api/channel/whatsapp';
+import { getSimpleUserList } from '#/api/system/user';
 import MailWorkbench from '#/views/cgch/channel/mail/index.vue';
 import ImWorkbench from '#/views/cgch/channel/im/index.vue';
 
@@ -25,12 +27,14 @@ defineOptions({ name: 'CgchV3Conversation' });
 
 const route = useRoute();
 const router = useRouter();
+const userStore = useUserStore();
 
 const loading = ref(true);
 const loadFailed = ref(false);
 const filtersOpen = ref(false);
 const waAccounts = ref<ChannelWaApi.Account[]>([]);
 const mailAccounts = ref<ChannelMailApi.Account[]>([]);
+const simpleUsers = ref<{ id?: number; nickname?: string }[]>([]);
 
 /** 当前选择：im:全部 / im:账号编号 / mail:全部 / mail:邮箱编号 */
 const selected = ref<{ id?: number; kind: 'im' | 'mail' }>({ kind: 'im' });
@@ -107,25 +111,88 @@ const PLATFORM_COLOR: Record<string, string> = {
   mail: '#5856D6',
 };
 
-const channelPills = computed(() => {
-  const countsByPlat = new Map<string, number>();
-  for (const a of waAccounts.value) {
-    const p = a.platform || 'whatsapp';
-    countsByPlat.set(p, (countsByPlat.get(p) ?? 0) + 1);
+const GENERIC_CHANNEL_PREFIX =
+  /^(whatsapp|facebook|instagram|messenger|linkedin|telegram|youtube|tiktok|官网)/i;
+
+const userNickMap = computed(() => {
+  const map = new Map<number, string>();
+  for (const u of simpleUsers.value) {
+    if (u?.id != null && u.nickname?.trim()) {
+      map.set(Number(u.id), u.nickname.trim());
+    }
   }
+  const myId = userStore.userInfo?.id ?? (userStore.userInfo as any)?.userId;
+  const myNick = userStore.userInfo?.nickname?.trim();
+  if (myId != null && myNick && !map.has(Number(myId))) {
+    map.set(Number(myId), myNick);
+  }
+  return map;
+});
+
+function resolveAccountOwnerName(a: ChannelWaApi.Account): string {
+  if (a.userName?.trim()) return a.userName.trim();
+  if (a.userId != null) {
+    const byId = userNickMap.value.get(Number(a.userId));
+    if (byId) return byId;
+  }
+  const rawName = (a.name || '').trim();
+  if (rawName) {
+    const matchedUser = simpleUsers.value.find(
+      (u) => u.nickname?.trim().toLowerCase() === rawName.toLowerCase(),
+    );
+    if (matchedUser?.nickname?.trim()) return matchedUser.nickname.trim();
+    if (
+      !GENERIC_CHANNEL_PREFIX.test(rawName) &&
+      !/^[+\d\s()-]+$/.test(rawName)
+    ) {
+      return rawName;
+    }
+  }
+  return userStore.userInfo?.nickname?.trim() || '';
+}
+
+function resolveAccountShortTag(
+  a: ChannelWaApi.Account,
+  ownerName: string,
+): string {
+  const rawName = (a.name || '').trim();
+  if (
+    rawName &&
+    rawName.toLowerCase() !== ownerName.toLowerCase() &&
+    !GENERIC_CHANNEL_PREFIX.test(rawName) &&
+    !/^[+\d\s()-]+$/.test(rawName)
+  ) {
+    return rawName;
+  }
+  const digits = (a.displayPhone || a.phoneNumberId || '').replace(/\D/g, '');
+  return digits.length >= 4 ? digits.slice(-4) : '';
+}
+
+const channelPills = computed(() => {
   const list: { value: string; label: string; title: string; color: string }[] = [];
   if (showIm.value) {
     list.push({ value: 'im:all', label: '全部', title: '全部即时消息', color: '#007AFF' });
   }
-  for (const a of waAccounts.value) {
+  const prepared = waAccounts.value.map((a) => {
     const p = a.platform || 'whatsapp';
     const pName = PLATFORM[p] || p;
-    const accName = a.name || imLabel(a);
-    const dup = (countsByPlat.get(p) ?? 0) > 1;
+    const owner = resolveAccountOwnerName(a);
+    const baseLabel = owner ? `${owner} · ${pName}` : pName;
+    return { a, p, pName, owner, baseLabel };
+  });
+  const baseCounts = new Map<string, number>();
+  for (const item of prepared) {
+    baseCounts.set(item.baseLabel, (baseCounts.get(item.baseLabel) ?? 0) + 1);
+  }
+  for (const { a, p, owner, baseLabel } of prepared) {
+    const dupSameMemberPlat = (baseCounts.get(baseLabel) ?? 0) > 1;
+    const tag = dupSameMemberPlat ? resolveAccountShortTag(a, owner) : '';
+    const label = tag ? `${baseLabel} · ${tag}` : baseLabel;
+    const detail = a.displayPhone || a.name || a.phoneNumberId || '';
     list.push({
       value: `im:${a.id}`,
-      label: dup ? `${pName}·${accName}` : pName,
-      title: `${pName} · ${accName}`,
+      label,
+      title: detail && !label.includes(detail) ? `${label}（${detail}）` : label,
       color: PLATFORM_COLOR[p] || '#007AFF',
     });
   }
@@ -155,8 +222,6 @@ const PLATFORM: Record<string, string> = {
   youtube: 'YouTube',
   tiktok: 'TikTok',
 };
-const imLabel = (a: ChannelWaApi.Account) =>
-  a.displayPhone || a.name || a.phoneNumberId;
 /** 自己没有号码时，可能有同事转交过来的会话 */
 const hasTransferred = ref(false);
 const showIm = computed(
@@ -188,9 +253,10 @@ async function loadInbox() {
   loading.value = true;
   loadFailed.value = false;
   try {
-    [waAccounts.value, mailAccounts.value] = await Promise.all([
+    [waAccounts.value, mailAccounts.value, simpleUsers.value] = await Promise.all([
       getWaAccountList(),
       getMailAccountList(),
+      getSimpleUserList().catch(() => [] as { id?: number; nickname?: string }[]),
     ]);
     if (waAccounts.value.length > 0) {
       hasTransferred.value = false;

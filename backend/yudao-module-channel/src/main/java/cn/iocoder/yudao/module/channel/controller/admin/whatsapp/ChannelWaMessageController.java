@@ -118,9 +118,17 @@ public class ChannelWaMessageController {
     }
 
     @PutMapping("/conversation/remark")
-    @Operation(summary = "设置备注名（空表示清除）")    @PreAuthorize("@ss.hasPermission('channel:wa-message:query')")
-    public CommonResult<Boolean> remark(@RequestParam("id") Long id, @RequestParam(value = "name", required = false) String name) {
-        whatsAppService.renameConversation(getLoginUserId(), id, name);
+    @Operation(summary = "设置备注名（空表示清除）")
+    @PreAuthorize("@ss.hasPermission('channel:wa-message:query')")
+    public CommonResult<Boolean> remark(
+            @RequestParam(value = "id", required = false) Long id,
+            @RequestParam(value = "name", required = false) String name,
+            @RequestBody(required = false) java.util.Map<String, Object> body) {
+        Long targetId = id != null ? id : (body != null && body.get("id") != null ? Long.valueOf(String.valueOf(body.get("id"))) : null);
+        String targetName = body != null && body.containsKey("name")
+                ? (body.get("name") == null ? null : String.valueOf(body.get("name")))
+                : name;
+        whatsAppService.renameConversation(getLoginUserId(), targetId, targetName);
         return success(true);
     }
 
@@ -165,9 +173,16 @@ public class ChannelWaMessageController {
     @PostMapping("/conversation/note")
     @Operation(summary = "写内部备注（客户看不到）")
     @PreAuthorize("@ss.hasPermission('channel:wa-message:query')")
-    public CommonResult<ChannelWaConversationEventRespVO> note(@RequestParam("conversationId") Long conversationId,
-                                                               @RequestParam("content") String content) {
-        return success(whatsAppService.addConversationNote(getLoginUserId(), conversationId, content));
+    public CommonResult<ChannelWaConversationEventRespVO> note(
+            @RequestParam(value = "conversationId", required = false) Long conversationId,
+            @RequestParam(value = "content", required = false) String content,
+            @RequestBody(required = false) java.util.Map<String, Object> body) {
+        Long targetConvId = conversationId != null ? conversationId
+                : (body != null && body.get("conversationId") != null ? Long.valueOf(String.valueOf(body.get("conversationId"))) : null);
+        String targetContent = body != null && body.get("content") != null
+                ? String.valueOf(body.get("content"))
+                : content;
+        return success(whatsAppService.addConversationNote(getLoginUserId(), targetConvId, targetContent));
     }
 
     @DeleteMapping("/conversation/note")
