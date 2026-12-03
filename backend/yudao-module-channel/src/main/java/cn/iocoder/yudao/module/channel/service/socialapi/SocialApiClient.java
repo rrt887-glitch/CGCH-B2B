@@ -122,6 +122,18 @@ public class SocialApiClient {
         return call(cfg, "POST", "/v1/inbox/conversations/" + conversationId + "/messages", body);
     }
 
+    /** 回复 TikTok 评论（或给视频发一条评论） */
+    public static JsonNode replyComment(ChannelSocialApiProperties cfg, String accountId, String postId,
+            String commentId, String text) {
+        ObjectNode body = JSON.createObjectNode();
+        body.put("account_id", accountId);
+        if (StrUtil.isNotBlank(commentId)) {
+            body.put("comment_id", commentId);
+        }
+        body.put("text", text);
+        return call(cfg, "POST", "/v1/inbox/comments/" + postId, body);
+    }
+
     /** 读某个账号的会话列表（补偿同步用） */
     public static JsonNode listConversations(ChannelSocialApiProperties cfg, String accountId) {
         return call(cfg, "GET", "/v1/inbox/conversations?account_id=" + accountId + "&limit=50", null);

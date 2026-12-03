@@ -164,14 +164,6 @@ const CHANNELS: Channel[] = [
     oauth: 'google',
   },
   {
-    key: 'tiktok',
-    name: 'TikTok',
-    abbr: 'TT',
-    color: '#111111',
-    kind: 'social',
-    platform: 'tiktok',
-  },
-  {
     key: 'youtube',
     name: 'YouTube',
     abbr: 'YT',
@@ -195,6 +187,14 @@ const CHANNELS: Channel[] = [
     color: '#d62976',
     kind: 'socialapi',
     provider: 'instagram',
+  },
+  {
+    key: 'tiktok-comment',
+    name: 'TikTok（评论）',
+    abbr: 'TT',
+    color: '#111111',
+    kind: 'socialapi',
+    provider: 'tiktok',
   },
 
   {
@@ -329,9 +329,9 @@ function accountsOf(c: Channel): AccountRow[] {
         .filter((a) => a.platform === c.platform && a.authType === 'oauth')
         .map(waRow);
     case 'socialapi':
-      // SocialAPI：Facebook Page 落在 messenger，Instagram 落在 instagram
+      // SocialAPI：Facebook Page → messenger，Instagram → instagram，TikTok 评论 → tiktok
       return waAccounts.value
-        .filter((a) => a.platform === (c.provider === 'instagram' ? 'instagram' : 'messenger') && a.authType === 'socialapi')
+        .filter((a) => a.platform === ({ facebook: 'messenger', instagram: 'instagram', tiktok: 'tiktok' } as Record<string, string>)[c.provider ?? 'facebook'] && a.authType === 'socialapi')
         .map(waRow);
     case 'wa':
       return waAccounts.value
@@ -376,8 +376,8 @@ async function connect(c: Channel) {
       socialOpen.value = true;
       break;
     case 'socialapi': {
-      // 官方托管连接器：Facebook / Instagram 都跳对应官方授权页（零安装）
-      const platform = c.provider === 'instagram' ? 'instagram' : 'facebook';
+      // 官方托管连接器：Facebook / Instagram / TikTok 都跳对应官方授权页（零安装）
+      const platform = (c.provider ?? 'facebook') as 'facebook' | 'instagram' | 'tiktok';
       const r = await connectSocialApi(platform);
       window.open(r.authUrl, '_blank', 'noopener');
       message.info('已打开官方授权页，授权完成后回到本页刷新');
@@ -868,7 +868,7 @@ const addOpen = ref(false);
 const ADD_GROUPS: { keys: string[]; title: string }[] = [
   {
     title: '即时消息',
-      keys: ['whatsapp', 'facebook-page', 'instagram-page'],
+      keys: ['whatsapp', 'facebook-page', 'instagram-page', 'tiktok-comment'],
   },
   {
     title: '邮箱',
@@ -881,7 +881,7 @@ const ADD_GROUPS: { keys: string[]; title: string }[] = [
         'aliyun',
       ],
   },
-  { title: '视频评论', keys: ['youtube', 'tiktok'] },
+  { title: '视频评论', keys: ['youtube'] },
 ];
 const CHANNEL_DESC: Record<string, string> = {
   whatsapp: '手机扫码或输入配对码，几分钟就能用，可同步历史聊天',
@@ -892,7 +892,7 @@ const CHANNEL_DESC: Record<string, string> = {
   'instagram-page': '授权 Instagram 专业账号，接收私信（零安装）',
 
   youtube: '授权频道，视频评论进会话统一回复',
-  tiktok: '授权账号，视频评论进会话统一回复',
+  'tiktok-comment': '授权 TikTok 账号，视频评论进会话统一回复（零安装）',
 };
 const channelOf = (k: string) => CHANNELS.find((c) => c.key === k)!;
 function addConnect(c: Channel) {

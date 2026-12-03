@@ -216,6 +216,7 @@ public class ChannelSocialApiService {
         switch (event) {
             case "dm.received" -> ingest(data, true);
             case "dm.sent" -> ingest(data, false);
+            case "comment.received" -> ingestComment(data);
             case "account.connected" -> onAccountState(data, ChannelWaAccountDO.CONN_OPEN);
             case "account.disconnected" -> onAccountState(data, ChannelWaAccountDO.CONN_CLOSE);
             default -> {
@@ -324,6 +325,95 @@ public class ChannelSocialApiService {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    // ==================== 评论（TikTok） ====================
+
+    /** 评论事件：按「评论人」建会话，消息里带评论编号与视频编号，回复时按评论回复 */
+    private void ingestComment(JsonNode d) {
+        String accountId = d.path("account_id").asText("");
+        if (StrUtil.isBlank(accountId)) {
+            return;
+        }
+        ChannelWaAccountDO acc = TenantUtils.executeIgnore(() -> accountMapper.selectByPhoneNumberId(accountId));
+        if (acc == null) {
+            log.debug("[ingestComment][未找到 SocialAPI 账号 {}，忽略]", accountId);
+            return;
+        }
+        String commentId = d.path("id").asText("");
+        String postId = d.path("platform_post_id").asText("");
+        String text = d.path("content").path("text").asText("");
+        JsonNode author = d.path("author");
+        String authorId = StrUtil.blankToDefault(author.path("id").asText(""), "unknown");
+        String authorName = StrUtil.blankToDefault(author.path("name").asText(null), author.path("username").asText(null));
+        String waId = "tt_" + authorId;
+        LocalDateTime time = parseTime(d.path("received_at").asText(""));
+
+        TenantUtils.execute(acc.getTenantId(), () -> {
+            ChannelWaConversationDO conv = conversationMapper.selectByAccountIdAndWaId(acc.getId(), waId);
+            if (conv == null) {
+                ChannelWaConversationDO row = ChannelWaConversationDO.builder()
+                        .accountId(acc.getId())
+                        .platform(ChannelWaAccountDO.PLATFORM_TIKTOK)
+                        .waId(waId)
+                        .providerChatId(StrUtil.blankToDefault(postId, null))
+                        .profileName(StrUtil.maxLength(authorName, 100))
+                        .unreadCount(0)
+                        .build();
+                try {
+                    conversationMapper.insert(row);
+                } catch (Exception e) {
+                    row = conversationMapper.selectByAccountIdAndWaId(acc.getId(), waId);
+                }
+                conv = row;
+            }
+            if (conv == null) {
+                return;
+            }
+            if (StrUtil.isNotBlank(commentId) && messageMapper.selectByWaMessageId(acc.getId(), commentId) != null) {
+                return; // 重复投递
+            }
+            ChannelWaMessageDO msg = ChannelWaMessageDO.builder()
+                    .accountId(acc.getId()).conversationId(conv.getId())
+                    .direction(ChannelWaMessageDO.DIRECTION_IN)
+                    .waMessageId(StrUtil.blankToDefault(commentId, null))
+                    .mediaId(StrUtil.blankToDefault(postId, null))
+                    .type("text").textBody(StrUtil.maxLength(text, 4000))
+                    .senderName(authorName)
+                    .messageTime(time == null ? LocalDateTime.now() : time)
+                    .status(ChannelWaMessageDO.STATUS_SENT)
+                    .build();
+            messageMapper.insert(msg);
+            ChannelWaConversationDO upd = new ChannelWaConversationDO().setId(conv.getId())
+                    .setLastMessageTime(msg.getMessageTime())
+                    .setLastMessagePreview(StrUtil.maxLength(text, 100))
+                    .setProviderChatId(StrUtil.blankToDefault(postId, conv.getProviderChatId()))
+                    .setLastInboundTime(msg.getMessageTime())
+                    .setUnreadCount((conv.getUnreadCount() == null ? 0 : conv.getUnreadCount()) + 1);
+            conversationMapper.updateById(upd);
+        });
+    }
+
+    /** 回复 TikTok 评论：用会话里最后一条来信的评论编号 */
+    public String replyComment(ChannelWaAccountDO account, ChannelWaConversationDO conv, String text) {
+        java.util.List<ChannelWaMessageDO> recent = messageMapper.selectRecent(conv.getId(), null, 50);
+        ChannelWaMessageDO last = null;
+        for (int i = recent.size() - 1; i >= 0; i--) {
+            ChannelWaMessageDO m = recent.get(i);
+            if (ChannelWaMessageDO.DIRECTION_IN == (m.getDirection() == null ? 0 : m.getDirection())
+                    && StrUtil.isNotBlank(m.getWaMessageId())) {
+                last = m;
+                break;
+            }
+        }
+        if (last == null) {
+            throw new IllegalStateException("这个会话里还没有可回复的评论");
+        }
+        String postId = StrUtil.blankToDefault(last.getMediaId(), conv.getProviderChatId());
+        JsonNode r = SocialApiClient.replyComment(props, account.getPhoneNumberId(), postId,
+                last.getWaMessageId(), text);
+        String id = r.path("comment_id").asText("");
+        return StrUtil.blankToDefault(id, "sapi_cmt_out_" + IdUtil.fastSimpleUUID());
     }
 
     // ==================== 发送 ====================

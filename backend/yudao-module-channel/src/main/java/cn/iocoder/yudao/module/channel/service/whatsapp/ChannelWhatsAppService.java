@@ -1070,7 +1070,9 @@ public class ChannelWhatsAppService {
             wamid = a.isWeb() ? "webout_" + cn.hutool.core.util.IdUtil.fastSimpleUUID()
                     : cn.iocoder.yudao.module.channel.service.social.ChannelSocialService.isSocial(a.getPlatform())
                     ? channelSocialService.reply(a, conv, req.getText())
-                    : a.isSocialApi() ? socialApiService.sendText(a, conv, req.getText())
+                    : a.isSocialApi() && ChannelWaAccountDO.PLATFORM_TIKTOK.equals(a.getPlatform())
+                    ? socialApiService.replyComment(a, conv, req.getText())
+                : a.isSocialApi() ? socialApiService.sendText(a, conv, req.getText())
                 : a.isEvolution() ? evolutionService.sendText(a, conv.getWaId(), req.getText())
 
                     : template

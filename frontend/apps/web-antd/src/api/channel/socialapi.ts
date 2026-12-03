@@ -6,7 +6,7 @@ export interface SocialApiConnectResult {
 }
 
 /** 发起连接（facebook / instagram），返回官方授权地址 */
-export function connectSocialApi(platform: 'facebook' | 'instagram' = 'facebook') {
+export function connectSocialApi(platform: 'facebook' | 'instagram' | 'tiktok' = 'facebook') {
   return requestClient.post<SocialApiConnectResult>('/channel/socialapi/connect', null, {
     params: { platform },
   });
