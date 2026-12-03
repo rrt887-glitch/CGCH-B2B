@@ -30,6 +30,7 @@ export const CHANNEL_ICONS: Record<string, string> = {
   'exmail': iexmail,
   'gmail': igmail,
   'im': iim,
+  'facebook': imessenger,
   'instagram': iinstagram,
   'messenger': imessenger,
   'mic': imic,

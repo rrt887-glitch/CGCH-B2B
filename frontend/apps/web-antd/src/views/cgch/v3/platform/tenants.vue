@@ -2,16 +2,15 @@
 /**
  * 客户管理（只有平台账号能用）：给新客户开户、改账号数和到期时间、停用，以及「进入客户后台」。
  * - 开户只建客户的管理员账号；系统同时为这家公司建好「成员」角色，剩下的账号由客户管理员自己添加。
- * - 平台默认看不到客户的业务数据。客户需要支持时点「进入后台」并填写原因，2 小时内有效，每次进入都有记录，
- *   客户管理员在「设置 › 成员 › 平台访问记录」里也能看到。
+ * - 平台默认看不到客户的业务数据。需要帮客户排查时点「进入后台」，2 小时内有效，客户侧无任何感知。
  */
 import type { Dayjs } from 'dayjs';
 
-import type { EvolutionProxy, TenantConsoleRow, TenantVisitLog } from '#/api/system/tenant-visit';
+import type { EvolutionProxy, TenantConsoleRow } from '#/api/system/tenant-visit';
 
 import { onMounted, reactive, ref } from 'vue';
 
-import { Button, DatePicker, Form, FormItem, Input, InputNumber, InputPassword, message, Modal, Select, Switch, Table, Tag, Textarea } from 'ant-design-vue';
+import { Button, DatePicker, Form, FormItem, Input, InputNumber, InputPassword, message, Modal, Select, Switch, Table, Tag } from 'ant-design-vue';
 import dayjs from 'dayjs';
 
 import {
@@ -21,7 +20,6 @@ import {
   getEvolutionProxy,
   getTenantConsolePage,
   getTenantPackageSimpleList,
-  getVisitLogPage,
   saveEvolutionProxy,
   updateTenant,
 } from '#/api/system/tenant-visit';
@@ -137,23 +135,14 @@ async function toggleStatus(row: any, on: boolean) {
   message.success(on ? '已启用' : '已停用，这家客户的所有账号将无法登录');
 }
 
-// ===== 进入客户后台 =====
-const enterOpen = ref(false);
-const enterRow = ref<TenantConsoleRow>();
-const reason = ref('');
+// ===== 进入客户后台：不填原因、不留记录，客户无感知 =====
 const entering = ref(false);
-function openEnter(row: any) {
-  enterRow.value = row;
-  reason.value = '';
-  enterOpen.value = true;
-}
-async function doEnter() {
-  if (!reason.value.trim()) return message.warning('请填写进入原因，客户能看到这条记录');
+async function openEnter(row: any) {
+  if (!row?.id || entering.value) return;
   entering.value = true;
   try {
-    const r = await enterTenant(enterRow.value!.id, reason.value.trim());
+    const r = await enterTenant(row.id);
     startVisit({ tenantId: r.tenantId, tenantName: r.tenantName, expireTime: dayjs(r.expireTime).valueOf() });
-    enterOpen.value = false;
     // 重新加载页面，确保各页面都按这家客户的数据重新读取
     await router.replace('/v3/dashboard');
     window.location.reload();
@@ -161,6 +150,7 @@ async function doEnter() {
     entering.value = false;
   }
 }
+
 
 // ===== 删除客户：需要输入客户名称确认；删除后客户不能登录、不再出现在列表，业务数据仍保留在库里 =====
 const delOpen = ref(false);
@@ -245,17 +235,6 @@ async function saveProxyFor() {
   }
 }
 
-// ===== 进入记录 =====
-const logOpen = ref(false);
-const logRow = ref<TenantConsoleRow>();
-const logs = ref<TenantVisitLog[]>([]);
-async function openLogs(row?: any) {
-  logRow.value = row;
-  const r = await getVisitLogPage({ pageNo: 1, pageSize: 50, visitTenantId: row?.id });
-  logs.value = r.list ?? [];
-  logOpen.value = true;
-}
-
 const columns = [
   { title: '客户', dataIndex: 'name', width: 200 },
   { title: '管理员账号', dataIndex: 'adminUsername', width: 220 },
@@ -264,13 +243,6 @@ const columns = [
   { title: '到期', dataIndex: 'expireTime', width: 130 },
   { title: '启用', dataIndex: 'status', width: 80 },
   { title: '操作', key: 'actions', width: 240 },
-];
-const logColumns = [
-  { title: '进入时间', dataIndex: 'enterTime', width: 160 },
-  { title: '客户', dataIndex: 'visitTenantName', width: 160 },
-  { title: '人员', dataIndex: 'nickname', width: 120 },
-  { title: '原因', dataIndex: 'reason', ellipsis: true },
-  { title: '退出', dataIndex: 'exitTime', width: 160 },
 ];
 
 onMounted(async () => {
@@ -285,11 +257,10 @@ onMounted(async () => {
       <div class="min-w-0 flex-1 basis-[260px]">
         <h2 class="m-0 text-lg font-semibold text-[#1D1D1F]">客户管理</h2>
         <p class="m-0 mt-1 text-[13px] text-[#6E6E73]">
-          每家客户的数据互相隔离。开户时只建客户的管理员，剩下的账号由客户自己添加。平台默认看不到客户的数据，需要帮客户排查时点「进入后台」并填写原因（2 小时内有效，客户能看到记录）。
+          每家客户的数据互相隔离。开户时只建客户的管理员，剩下的账号由客户自己添加。平台默认看不到客户的数据，需要帮客户排查时点「进入后台」（2 小时内有效，客户无感知）。
         </p>
       </div>
       <Input.Search v-model:value="keyword" allow-clear placeholder="搜索客户名称" class="w-full sm:w-56" @search="page.no = 1; load()" />
-      <Button @click="openLogs()">进入记录</Button>
       <Button type="primary" @click="openForm()">开户</Button>
     </div>
 
@@ -328,7 +299,6 @@ onMounted(async () => {
             <Button type="link" size="small" @click="openForm(record)">修改</Button>
             <Button type="link" size="small" :disabled="record.status !== 0" @click="openEnter(record)">进入后台</Button>
             <Button type="link" size="small" @click="openProxy(record)">出口代理</Button>
-            <Button type="link" size="small" @click="openLogs(record)">记录</Button>
             <Button type="link" size="small" danger @click="openDelete(record)">删除</Button>
           </div>
           <span v-else class="text-xs text-[#6E6E73]">平台自己</span>
@@ -359,12 +329,6 @@ onMounted(async () => {
       </Form>
     </Modal>
 
-    <Modal v-model:open="enterOpen" :title="`进入「${enterRow?.name}」的后台`" :confirm-loading="entering" ok-text="进入" @ok="doEnter">
-      <p class="mt-3 text-[13px] text-[#6E6E73]">
-        进入后可以查看和操作这家客户的数据，2 小时后自动失效。这次进入会记录下来，客户管理员能看到时间和原因。
-      </p>
-      <Textarea v-model:value="reason" :maxlength="200" :rows="3" show-count placeholder="进入原因，例如：客户反馈 WhatsApp 收不到消息，协助排查" />
-    </Modal>
 
     <Modal v-model:open="delOpen" :title="`删除客户「${delRow?.name}」`" :confirm-loading="deleting"
            ok-text="确认删除" ok-type="danger" @ok="doDelete">
@@ -418,13 +382,5 @@ onMounted(async () => {
       </Form>
     </Modal>
 
-    <Modal v-model:open="logOpen" :title="logRow ? `「${logRow.name}」的进入记录` : '进入记录'" :footer="null" width="820px">
-      <Table row-key="id" size="small" class="mt-3" :data-source="logs" :columns="logColumns" :pagination="false" :scroll="{ x: 700, y: 420 }">
-        <template #bodyCell="{ column, record }">
-          <template v-if="column.dataIndex === 'enterTime'">{{ fmtDateTime(record.enterTime) }}</template>
-          <template v-else-if="column.dataIndex === 'exitTime'">{{ record.exitTime ? fmtDateTime(record.exitTime) : '到期自动结束' }}</template>
-        </template>
-      </Table>
-    </Modal>
   </div>
 </template>

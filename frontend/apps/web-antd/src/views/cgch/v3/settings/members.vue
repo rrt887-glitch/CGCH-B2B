@@ -6,22 +6,19 @@
  * 登录账号用邮箱或手机号（全平台唯一），登录时不用选公司。
  * 角色按「编码」识别（每家公司的角色编号都不一样）：管理员 tenant_admin（平台里是 super_admin），成员 cgch_sales。
  */
-import type { TenantVisitLog } from '#/api/system/tenant-visit';
 import type { SystemUserApi } from '#/api/system/user';
 
 import { computed, onMounted, reactive, ref } from 'vue';
 
 import { useUserStore } from '@vben/stores';
 
-import { Button, Collapse, CollapsePanel, Form, FormItem, Input, InputPassword, message, Modal, Radio, RadioGroup, Switch, Table, Tag } from 'ant-design-vue';
+import { Button, Form, FormItem, Input, InputPassword, message, Modal, Radio, RadioGroup, Switch, Table, Tag } from 'ant-design-vue';
 
 import { assignUserRole, getUserRoleList } from '#/api/system/permission';
 import { getSimpleRoleList } from '#/api/system/role';
-import { getMyVisitLogPage } from '#/api/system/tenant-visit';
 import { createUser, deleteUser, getUserPage, resetUserPassword, updateUser, updateUserStatus } from '#/api/system/user';
 import { getHandoverCheck } from '#/api/channel/whatsapp';
 import { isStrongPassword, PASSWORD_TIP } from '#/utils/password';
-import { fmtDateTime } from '#/utils/datetime';
 
 import { useEscapeToClose } from '#/utils/modal-escape';
 
@@ -217,36 +214,9 @@ const columns = [
   { title: '操作', key: 'actions', width: 200 },
 ];
 
-// ===== 平台访问记录：平台客服进入本公司后台的记录（每次进入都要填写原因） =====
-const visits = ref<TenantVisitLog[]>([]);
-const visitTotal = ref(0);
-/** 访问记录分页：之前固定取前 20 条且表格没有翻页，总数 23 时后 3 条永远看不到 */
-const visitPage = reactive({ no: 1, size: 10 });
-async function loadVisits() {
-  const r = await getMyVisitLogPage({ pageNo: visitPage.no, pageSize: visitPage.size }).catch(() => null);
-  visits.value = r?.list ?? [];
-  visitTotal.value = r?.total ?? 0;
-}
-function onVisitPageChange(no: number, size: number) {
-  if (size !== visitPage.size) {
-    visitPage.no = 1;
-    visitPage.size = size;
-  } else {
-    visitPage.no = no;
-  }
-  loadVisits();
-}
-const visitColumns = [
-  { title: '进入时间', dataIndex: 'enterTime', width: 170 },
-  { title: '平台人员', dataIndex: 'nickname', width: 140 },
-  { title: '原因', dataIndex: 'reason', ellipsis: true },
-  { title: '退出时间', dataIndex: 'exitTime', width: 170 },
-];
-
 onMounted(async () => {
   await loadRoles();
   await load();
-  loadVisits();
 });
 </script>
 
@@ -303,26 +273,6 @@ onMounted(async () => {
       </template>
     </Table>
 
-    <Collapse ghost>
-      <CollapsePanel key="visits" :header="`平台访问记录（${visitTotal}）`">
-        <p class="m-0 mb-2 text-[13px] text-[#6E6E73]">
-          平台客服默认看不到你公司的数据。只有在你需要帮助时，客服登记原因后才能进入，每次进入都会记录在这里，2 小时后自动失效。
-        </p>
-        <Table
-          row-key="id"
-          size="small"
-          :data-source="visits"
-          :columns="visitColumns"
-          :scroll="{ x: 600 }"
-          :pagination="visitTotal > visitPage.size ? { current: visitPage.no, pageSize: visitPage.size, total: visitTotal, size: 'small', showSizeChanger: true, pageSizeOptions: ['10', '20', '50'], showTotal: (t: number) => `共 ${t} 条`, onChange: onVisitPageChange } : false"
-        >
-          <template #bodyCell="{ column, record }">
-            <template v-if="column.dataIndex === 'enterTime'">{{ fmtDateTime(record.enterTime) }}</template>
-            <template v-else-if="column.dataIndex === 'exitTime'">{{ record.exitTime ? fmtDateTime(record.exitTime) : '到期自动结束' }}</template>
-          </template>
-        </Table>
-      </CollapsePanel>
-    </Collapse>
 
     <Modal v-model:open="open" :mask-closable="true" :title="form.id ? '编辑成员' : '添加成员'" :confirm-loading="saving" ok-text="保存" @ok="save">
       <Form layout="vertical" class="mt-3">

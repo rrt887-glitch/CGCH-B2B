@@ -67,7 +67,7 @@ public class ChannelSocialApiService {
     // ==================== 连接 ====================
 
     /** 第 1 步：给当前租户建 brand（没有的话），返回授权地址 */
-    public Map<String, Object> startConnect(Long userId) {
+    public Map<String, Object> startConnect(Long userId, String platform) {
         if (!props.ready()) {
             throw ServiceExceptionUtil.exception(
                     cn.iocoder.yudao.module.channel.enums.ErrorCodeConstants.AI_LLM_FAIL,
@@ -86,7 +86,7 @@ public class ChannelSocialApiService {
         String redirect = base + props.getCallbackPath();
         JsonNode r;
         try {
-            r = SocialApiClient.connect(props, "facebook", brandId, redirect, state);
+            r = SocialApiClient.connect(props, StrUtil.blankToDefault(platform, "facebook"), brandId, redirect, state);
         } catch (SocialApiClient.SocialApiException e) {
             throw ServiceExceptionUtil.exception(
                     cn.iocoder.yudao.module.channel.enums.ErrorCodeConstants.AI_LLM_FAIL, e.getMessage());
@@ -147,14 +147,25 @@ public class ChannelSocialApiService {
         return TenantUtils.execute(tenantId, () -> bindAccount(accId, userId));
     }
 
+    /** SocialAPI 平台 → 本地渠道平台 */
+    private static String localPlatform(JsonNode acc) {
+        String platform = acc.path("platform").asText("");
+        return switch (platform) {
+            case "instagram" -> ChannelWaAccountDO.PLATFORM_INSTAGRAM;
+            case "tiktok" -> ChannelWaAccountDO.PLATFORM_TIKTOK;
+            default -> ChannelWaAccountDO.PLATFORM_MESSENGER;
+        };
+    }
+
     /** 绑定（或更新）一个 SocialAPI 账号到本租户 */
     public Long bindAccount(String accountId, Long userId) {
         JsonNode acc = fetchAccount(accountId);
         String name = StrUtil.blankToDefault(acc.path("name").asText(null), acc.path("username").asText(null));
+        String platform = localPlatform(acc);
         ChannelWaAccountDO exist = accountMapper.selectByPhoneNumberId(accountId);
         if (exist == null) {
             ChannelWaAccountDO row = ChannelWaAccountDO.builder()
-                    .platform(ChannelWaAccountDO.PLATFORM_MESSENGER)
+                    .platform(platform)
                     .authType(ChannelWaAccountDO.AUTH_SOCIALAPI)
                     .phoneNumberId(accountId)
                     .displayPhone(StrUtil.maxLength(StrUtil.blankToDefault(name, accountId), 64))
@@ -168,6 +179,7 @@ public class ChannelSocialApiService {
         }
         accountMapper.updateById(new ChannelWaAccountDO().setId(exist.getId())
                 .setAuthType(ChannelWaAccountDO.AUTH_SOCIALAPI)
+                .setPlatform(localPlatform(acc))
                 .setDisplayPhone(StrUtil.maxLength(StrUtil.blankToDefault(name, accountId), 64))
                 .setConnState(ChannelWaAccountDO.CONN_OPEN).setEnabled(true));
         return exist.getId();
@@ -255,7 +267,7 @@ public class ChannelSocialApiService {
             if (conv == null) {
                 ChannelWaConversationDO row = ChannelWaConversationDO.builder()
                         .accountId(acc.getId())
-                        .platform(ChannelWaAccountDO.PLATFORM_MESSENGER)
+                        .platform(StrUtil.blankToDefault(acc.getPlatform(), ChannelWaAccountDO.PLATFORM_MESSENGER))
                         .waId(authorId)
                         .providerChatId(StrUtil.blankToDefault(conversationId, null))
                         .profileName(StrUtil.maxLength(authorName, 100))

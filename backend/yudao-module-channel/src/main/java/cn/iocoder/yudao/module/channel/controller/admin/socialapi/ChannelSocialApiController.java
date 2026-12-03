@@ -39,10 +39,11 @@ public class ChannelSocialApiController {
     private ChannelSocialApiProperties props;
 
     @PostMapping("/connect")
-    @Operation(summary = "发起 Facebook Page 连接（返回授权地址）")
+    @Operation(summary = "发起连接（facebook / instagram），返回授权地址")
     @PreAuthorize("@ss.hasPermission('channel:wa-account:create')")
-    public CommonResult<Map<String, Object>> connect() {
-        return success(channelSocialApiService.startConnect(getLoginUserId()));
+    public CommonResult<Map<String, Object>> connect(
+            @RequestParam(value = "platform", required = false, defaultValue = "facebook") String platform) {
+        return success(channelSocialApiService.startConnect(getLoginUserId(), platform));
     }
 
     @GetMapping("/callback")

@@ -2,21 +2,6 @@ import type { PageParam, PageResult } from '@vben/request';
 
 import { requestClient } from '#/api/request';
 
-/** 平台运营「进入客户后台」记录 */
-export interface TenantVisitLog {
-  id: number;
-  userId: number;
-  username?: string;
-  nickname?: string;
-  visitTenantId: number;
-  visitTenantName?: string;
-  reason: string;
-  ip?: string;
-  enterTime: number | string;
-  expireTime: number | string;
-  exitTime?: number | string;
-}
-
 export interface TenantVisitEnterResult {
   tenantId: number;
   tenantName: string;
@@ -61,21 +46,15 @@ export const deleteTenant = (id: number) => requestClient.delete(`/system/tenant
 export const getTenantPackageSimpleList = () =>
   requestClient.get<{ id: number; name: string }[]>('/system/tenant-package/get-simple-list', PLATFORM);
 
-/** 进入客户后台：登记原因，返回有效期 */
-export const enterTenant = (tenantId: number, reason: string) =>
-  requestClient.post<TenantVisitEnterResult>('/system/tenant-visit/enter', { tenantId, reason }, PLATFORM);
+/** 进入客户后台：只返回有效期，不填原因、不留记录 */
+export const enterTenant = (tenantId: number) =>
+  requestClient.post<TenantVisitEnterResult>('/system/tenant-visit/enter', { tenantId }, PLATFORM);
 
 /** 退出客户后台 */
 export const exitTenant = (tenantId: number) =>
   requestClient.post(`/system/tenant-visit/exit?tenantId=${tenantId}`, {}, PLATFORM);
 
-/** 进入记录（平台运营） */
-export const getVisitLogPage = (params: PageParam & { visitTenantId?: number }) =>
-  requestClient.get<PageResult<TenantVisitLog>>('/system/tenant-visit/page', { params, ...PLATFORM });
 
-/** 平台进入过本公司后台的记录（客户管理员查看） */
-export const getMyVisitLogPage = (params: PageParam) =>
-  requestClient.get<PageResult<TenantVisitLog>>('/system/tenant-visit/my-page', { params });
 
 /** WhatsApp 扫码接入的出口代理（平台按客户配置） */
 export interface EvolutionProxy {

@@ -5,7 +5,9 @@ export interface SocialApiConnectResult {
   authUrl: string;
 }
 
-/** 发起 Facebook Page 连接，返回 Facebook 官方授权地址 */
-export function connectSocialApi() {
-  return requestClient.post<SocialApiConnectResult>('/channel/socialapi/connect');
+/** 发起连接（facebook / instagram），返回官方授权地址 */
+export function connectSocialApi(platform: 'facebook' | 'instagram' = 'facebook') {
+  return requestClient.post<SocialApiConnectResult>('/channel/socialapi/connect', null, {
+    params: { platform },
+  });
 }

@@ -79,26 +79,12 @@ const MAIL: Record<string, MailProvider> = {
     guide:
       '在 Google 账号中开启两步验证，然后在「安全性 → 应用专用密码」生成 16 位密码，填到下方。',
   },
-  '126': {
-    imap: ['imap.126.com', 993, true],
-    smtp: ['smtp.126.com', 465, true],
-    secret: '授权码',
-    guide:
-      '登录网页版 126 邮箱 → 设置 → POP3/SMTP/IMAP，开启 IMAP/SMTP 服务，按提示获取授权码。',
-  },
   outlook: {
     imap: ['outlook.office365.com', 993, true],
     smtp: ['smtp.office365.com', 587, false],
     secret: '密码',
     guide:
       '个人 Outlook 账号需在网页版设置中开启 IMAP；企业账号可能被管理员禁用了密码登录，建议使用一键授权。',
-  },
-  '263': {
-    imap: ['imap.263.net', 993, true],
-    smtp: ['smtp.263.net', 465, true],
-    secret: '密码',
-    guide:
-      '使用 263 企业邮箱的登录密码；如管理员开启了客户端授权码，请填写授权码。',
   },
   aliyun: {
     imap: ['imap.qiye.aliyun.com', 993, true],
@@ -121,12 +107,6 @@ const MAIL: Record<string, MailProvider> = {
     guide:
       '登录腾讯企业邮箱 → 设置 → 账户 → 开启安全登录后生成「客户端专用密码」。',
   },
-  boss: {
-    imap: ['p80w.chinaemail.cn', 143, false],
-    smtp: ['s80w.chinaemail.cn', 465, true],
-    secret: '授权码',
-    guide: '在 BOSS 邮箱网页版的设置中开启 IMAP/SMTP，获取客户端授权码。',
-  },
   qq: {
     imap: ['imap.qq.com', 993, true],
     smtp: ['smtp.qq.com', 465, true],
@@ -137,7 +117,6 @@ const MAIL: Record<string, MailProvider> = {
 };
 
 type Kind =
-  | 'lead'
   | 'mail'
   | 'meta'
   | 'social'
@@ -166,7 +145,6 @@ const CHANNELS: Channel[] = [
     color: '#25d366',
     kind: 'wa',
   },
-
 
   {
     key: '163',
@@ -202,24 +180,23 @@ const CHANNELS: Channel[] = [
     platform: 'youtube',
   },
 
-
-
   {
     key: 'facebook-page',
     name: 'Facebook（Page）',
     abbr: 'f',
     color: '#1877f2',
     kind: 'socialapi',
+    provider: 'facebook',
+  },
+  {
+    key: 'instagram-page',
+    name: 'Instagram（Page）',
+    abbr: 'IG',
+    color: '#d62976',
+    kind: 'socialapi',
+    provider: 'instagram',
   },
 
-  {
-    key: '126',
-    name: '126 邮箱',
-    abbr: '126',
-    color: '#1a7f37',
-    kind: 'mail',
-    provider: '126',
-  },
   {
     key: 'outlook',
     name: 'Outlook邮箱',
@@ -230,22 +207,6 @@ const CHANNELS: Channel[] = [
     oauth: 'microsoft',
   },
   {
-    key: 'alibaba',
-    name: '阿里国际',
-    abbr: '阿',
-    color: '#ff6a00',
-    kind: 'lead',
-  },
-  { key: 'mic', name: '中国制造网', abbr: 'M', color: '#c8102e', kind: 'lead' },
-  {
-    key: '263',
-    name: '263邮箱',
-    abbr: '263',
-    color: '#c8102e',
-    kind: 'mail',
-    provider: '263',
-  },
-  {
     key: 'aliyun',
     name: '阿里邮箱',
     abbr: 'M',
@@ -254,28 +215,12 @@ const CHANNELS: Channel[] = [
     provider: 'aliyun',
   },
   {
-    key: 'custom',
-    name: '其他邮箱',
-    abbr: '@',
-    color: '#0ea5a4',
-    kind: 'mail',
-    provider: 'custom',
-  },
-  {
     key: 'exmail',
     name: '腾讯企业邮箱',
     abbr: 'M',
     color: '#1677ff',
     kind: 'mail',
     provider: 'exmail',
-  },
-  {
-    key: 'boss',
-    name: 'BOSS邮箱',
-    abbr: 'BOSS',
-    color: '#00a6a7',
-    kind: 'mail',
-    provider: 'boss',
   },
   {
     key: 'qq',
@@ -384,9 +329,9 @@ function accountsOf(c: Channel): AccountRow[] {
         .filter((a) => a.platform === c.platform && a.authType === 'oauth')
         .map(waRow);
     case 'socialapi':
-      // SocialAPI：官方 Meta 托管连接器，Facebook Page 落在 messenger 平台
+      // SocialAPI：Facebook Page 落在 messenger，Instagram 落在 instagram
       return waAccounts.value
-        .filter((a) => a.platform === 'messenger' && a.authType === 'socialapi')
+        .filter((a) => a.platform === (c.provider === 'instagram' ? 'instagram' : 'messenger') && a.authType === 'socialapi')
         .map(waRow);
     case 'wa':
       return waAccounts.value
@@ -427,18 +372,15 @@ async function connect(c: Channel) {
     case 'meta':
       waRef.value?.connect(c.platform as 'instagram' | 'messenger');
       break;
-    case 'lead':
-      leadOpen.value = true;
-      break;
-    case 'social':
       socialPlatform.value = c.platform as SocialPlatform;
       socialOpen.value = true;
       break;
     case 'socialapi': {
-      // 官方 Meta 托管连接器：跳 Facebook 授权页（零安装）
-      const r = await connectSocialApi();
+      // 官方托管连接器：Facebook / Instagram 都跳对应官方授权页（零安装）
+      const platform = c.provider === 'instagram' ? 'instagram' : 'facebook';
+      const r = await connectSocialApi(platform);
       window.open(r.authUrl, '_blank', 'noopener');
-      message.info('已打开 Facebook 授权页，授权完成后回到本页刷新');
+      message.info('已打开官方授权页，授权完成后回到本页刷新');
       break;
     }
   }
@@ -711,7 +653,6 @@ function assignText(a?: ChannelWaApi.Account) {
   return n ? `接待成员(${n})` : '接待成员';
 }
 
-
 // ===== 号码转交：成员离职时把号码和名下会话一起交给别人 =====
 const transferOpen = ref(false);
 const transferAccount = ref<ChannelWaApi.Account>();
@@ -782,8 +723,7 @@ const KIND_LABEL: Record<Kind, string> = {
   meta: '社媒私信',
   mail: '邮箱',
   social: '视频评论',
-  socialapi: 'Facebook · 官方',
-  lead: '询盘平台',
+  socialapi: '官方 API',
   soon: '',
 };
 const inboxes = computed<InboxRow[]>(() =>
@@ -928,25 +868,20 @@ const addOpen = ref(false);
 const ADD_GROUPS: { keys: string[]; title: string }[] = [
   {
     title: '即时消息',
-    keys: ['whatsapp', 'facebook-page'],
+      keys: ['whatsapp', 'facebook-page', 'instagram-page'],
   },
   {
     title: '邮箱',
-    keys: [
-      'gmail',
-      'outlook',
-      'exmail',
-      'qq',
-      '163',
-      '126',
-      'aliyun',
-      '263',
-      'boss',
-      'custom',
-    ],
+      keys: [
+        'gmail',
+        'outlook',
+        'exmail',
+        'qq',
+        '163',
+        'aliyun',
+      ],
   },
   { title: '视频评论', keys: ['youtube', 'tiktok'] },
-  { title: '询盘平台', keys: ['alibaba', 'mic'] },
 ];
 const CHANNEL_DESC: Record<string, string> = {
   whatsapp: '手机扫码或输入配对码，几分钟就能用，可同步历史聊天',
@@ -954,12 +889,10 @@ const CHANNEL_DESC: Record<string, string> = {
 
   linkedin: '扫码登录 LinkedIn（第三方托管），接收私信',
   telegram: '扫码登录 Telegram（第三方托管），接收私信',
-  instagram: '授权专业账号，接收 Instagram 私信',
+  'instagram-page': '授权 Instagram 专业账号，接收私信（零安装）',
 
   youtube: '授权频道，视频评论进会话统一回复',
   tiktok: '授权账号，视频评论进会话统一回复',
-  alibaba: '通过留资邮箱把询盘转进系统',
-  mic: '通过留资邮箱把询盘转进系统',
 };
 const channelOf = (k: string) => CHANNELS.find((c) => c.key === k)!;
 function addConnect(c: Channel) {

@@ -27,6 +27,8 @@ public class ChannelWaAccountDO extends TenantBaseDO {
     public static final String PLATFORM_WHATSAPP = "whatsapp";
     public static final String PLATFORM_MESSENGER = "messenger";
     public static final String PLATFORM_INSTAGRAM = "instagram";
+    /** TikTok（SocialAPI 托管，只支持评论，不支持私信） */
+    public static final String PLATFORM_TIKTOK = "tiktok";
     /** 官网 IM：网站上嵌入的在线聊天窗口。phoneNumberId 存站点密钥（嵌入代码里的 k），displayPhone 存绑定域名 */
     public static final String PLATFORM_WEB = "web";
     /** LinkedIn（通过 Unipile 托管接入） */
