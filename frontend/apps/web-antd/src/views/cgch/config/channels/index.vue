@@ -889,12 +889,26 @@ const CHANNEL_DESC: Record<string, string> = {
 
   linkedin: '扫码登录 LinkedIn（第三方托管），接收私信',
   telegram: '扫码登录 Telegram（第三方托管），接收私信',
+  'facebook-page': '官方 Meta 托管，零安装授权 Page，接收主页私信',
   'instagram-page': '授权 Instagram 专业账号，接收私信（零安装）',
 
   youtube: '授权频道，视频评论进会话统一回复',
   'tiktok-comment': '授权 TikTok 账号，视频评论进会话统一回复（零安装）',
 };
 const channelOf = (k: string) => CHANNELS.find((c) => c.key === k)!;
+
+/** 渠道卡片说明文案：新接入方式（socialapi）不能回退成"填写邮箱和授权码" */
+function channelDesc(k: string): string {
+  const fixed = CHANNEL_DESC[k];
+  if (fixed) return fixed;
+  const c = channelOf(k);
+  if (c.kind === 'socialapi') return '官方授权接入，消息自动进收件箱（零安装）';
+  if (c.oauth && oauthProviders.value.includes(c.oauth)) {
+    return '一键授权登录，自动收发邮件';
+  }
+  if (c.kind === 'mail') return '填写邮箱和授权码，自动收发邮件';
+  return '添加后客户消息自动进收件箱';
+}
 function addConnect(c: Channel) {
   addOpen.value = false;
   connect(c);
@@ -1105,11 +1119,7 @@ onBeforeUnmount(() => window.removeEventListener('message', onOAuthMessage));
                   channelOf(k).name
                 }}</span>
                 <span class="text-xs leading-[18px] text-[#86868B]">{{
-                  CHANNEL_DESC[k] ??
-                  (channelOf(k).oauth &&
-                  oauthProviders.includes(channelOf(k).oauth!)
-                    ? '一键授权登录，自动收发邮件'
-                    : '填写邮箱和授权码，自动收发邮件')
+                  channelDesc(k)
                 }}</span>
               </span>
             </button>
