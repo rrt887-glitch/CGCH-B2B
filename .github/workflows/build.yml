@@ -1007,12 +1007,12 @@ jobs:
               assert all(c.get('teamPublic') is True for c in ta_team['list']), '团队会话里只能是公开的：{ta_team}'
               callx(HA, 'PUT', f'/channel/wa/conversation/team-public?id={cid}&enabled=false')
               assert req_x(HM, 'GET', f'/channel/wa/conversation/get?id={cid}')['code'] != 0, '取消公开后成员看不到'
-          # 平台进入客户后台：不填原因、不留记录（客户无感知）；有效期内能看全部数据；退出后失效
+              # 平台进入客户后台：不填原因、不留记录（客户无感知）；有效期内能看全部数据；退出后失效
               HV = dict(H, **{'visit-tenant-id': str(ta)})
               d = req_x(HV, 'GET', '/channel/wa/conversation/page?pageNo=1&pageSize=20&team=true')
               assert d['code'] == 403 and '进入客户后台' in d['msg'], f'没有登记不能访问客户数据: {d}'
               assert rawreq('POST', '/system/tenant-visit/enter', {'tenantId': 1})['code'] == 1002015008
-          ent = call('POST', '/system/tenant-visit/enter', {'tenantId': ta})
+              ent = call('POST', '/system/tenant-visit/enter', {'tenantId': ta})
               assert ent['tenantId'] == ta and ent['tenantName'] == '客户A-CI', ent
               vp = callx(HV, 'GET', '/channel/wa/conversation/page?pageNo=1&pageSize=20')
               assert any(c['id'] == cid for c in vp['list']), f'进入后能看到客户的全部会话: {vp}'
@@ -1039,9 +1039,9 @@ jobs:
               assert m1 in [u['id'] for u in callx(HA, 'GET', '/system/user/page?pageNo=1&pageSize=20')['list']], '被拒后管理员还在'
               assert code_of(HV, 'POST', '/system/permission/assign-user-role',
                              {'userId': m1, 'roleIds': [member_role]}) == 0, '恢复成员角色'
-          # 进入记录功能已移除：平台与客户侧都查不到记录（接口不存在）
-          assert code_of(H, 'GET', f'/system/tenant-visit/page?pageNo=1&pageSize=10&visitTenantId={ta}') != 0, '进入记录接口应已移除'
-          assert code_of(HA, 'GET', '/system/tenant-visit/my-page?pageNo=1&pageSize=10') != 0, '客户侧进入记录接口应已移除'
+              # 进入记录功能已移除：平台与客户侧都查不到记录（接口不存在）
+              assert code_of(H, 'GET', f'/system/tenant-visit/page?pageNo=1&pageSize=10&visitTenantId={ta}') != 0, '进入记录接口应已移除'
+              assert code_of(HA, 'GET', '/system/tenant-visit/my-page?pageNo=1&pageSize=10') != 0, '客户侧进入记录接口应已移除'
               call('POST', f'/system/tenant-visit/exit?tenantId={ta}')
               assert req_x(HV, 'GET', '/crm/customer/page?pageNo=1&pageSize=1')['code'] == 403, '退出后失效'
               # 客户管理列表：开户信息、管理员账号、已建账号数；停用后客户不能登录
