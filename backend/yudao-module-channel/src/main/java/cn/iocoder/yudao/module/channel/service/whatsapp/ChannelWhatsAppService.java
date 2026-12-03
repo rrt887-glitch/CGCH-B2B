@@ -95,6 +95,10 @@ public class ChannelWhatsAppService {
     @org.springframework.context.annotation.Lazy
     private cn.iocoder.yudao.module.channel.service.evolution.ChannelEvolutionService evolutionService;
 
+    @Resource
+    @org.springframework.context.annotation.Lazy
+    private cn.iocoder.yudao.module.channel.service.quickreply.ChannelQuickReplyService quickReplyService;
+
 
     /** 会话平台：取号码的平台，没填按 WhatsApp 处理 */
     /**
@@ -1148,41 +1152,71 @@ public class ChannelWhatsAppService {
 
     /** 发送图片、视频、语音或文件（24 小时窗口内） */
     public ChannelWaMessageRespVO sendMedia(Long userId, Long conversationId, MultipartFile file, String caption) throws Exception {
+        if (file == null || file.isEmpty()) {
+            throw exception(WA_CONTENT_EMPTY);
+        }
+        return sendMediaBytes(userId, conversationId, file.getBytes(), file.getOriginalFilename(),
+                file.getContentType(), null, caption);
+    }
+
+    /** 发送已存储在话术库或系统文件服务中的附件（避免浏览器重复下载再上传） */
+    public ChannelWaMessageRespVO sendStoredMedia(Long userId, Long conversationId, String fileUrl,
+                                                  String fileName, String mimeType, String caption) throws Exception {
+        String cleanUrl = StrUtil.trim(fileUrl);
+        if (StrUtil.isBlank(cleanUrl)) {
+            throw exception(WA_CONTENT_EMPTY);
+        }
+        boolean localInfraFile = cleanUrl.contains("/admin-api/infra/file/");
+        if (!localInfraFile && !quickReplyService.isAttachmentUrlAllowed(userId, cleanUrl)) {
+            throw exception(AI_LLM_FAIL, "附件地址无效或无权访问");
+        }
+        byte[] bytes = fileHelper.load(cleanUrl);
+        if (bytes == null || bytes.length == 0) {
+            throw exception(WA_CONTENT_EMPTY);
+        }
+        return sendMediaBytes(userId, conversationId, bytes, fileName, mimeType, cleanUrl, caption);
+    }
+
+    private ChannelWaMessageRespVO sendMediaBytes(Long userId, Long conversationId, byte[] bytes,
+                                                  String originalFilename, String rawContentType,
+                                                  String existingUrl, String caption) throws Exception {
         ChannelWaConversationDO conv = validateConversation(userId, conversationId);
         ChannelWaAccountDO a = accountMapper.selectById(conv.getAccountId());
         if (!a.isWeb() && !windowOpen(conv)) {
             throw exception(WA_WINDOW_CLOSED);
         }
-        if (file == null || file.isEmpty()) {
+        if (bytes == null || bytes.length == 0) {
             throw exception(WA_CONTENT_EMPTY);
         }
         if (a.isWeb()) {
-            return sendWebMedia(userId, a, conv, file, caption);
+            return sendWebMediaBytes(a, conv, bytes, originalFilename, rawContentType, existingUrl, caption);
         }
         if (cn.iocoder.yudao.module.channel.service.social.ChannelSocialService.isSocial(a.getPlatform())) {
-            throw exception(AI_LLM_FAIL, "视频评论只能回复文字"); // 评论回复只能发文字
+            throw exception(AI_LLM_FAIL, "视频评论只能回复文字，请先移除附件"); // 评论回复只能发文字
+        }
+        if (a.isSocialApi()) {
+            throw exception(AI_LLM_FAIL, "当前 Facebook 托管连接暂不支持发送附件，请先移除附件");
         }
         if (!a.isWhatsApp()) {
-            return sendMessagingMedia(userId, a, conv, file, caption);
+            return sendMessagingMediaBytes(userId, a, conv, bytes, originalFilename, rawContentType, existingUrl, caption);
         }
-        String mime = StrUtil.blankToDefault(file.getContentType(), "application/octet-stream");
+        String mime = StrUtil.blankToDefault(rawContentType, "application/octet-stream");
         String kind = WaGraphClient.mediaKind(mime);
-        if (file.getSize() > ("image".equals(kind) ? IMAGE_LIMIT : OTHER_LIMIT)) {
+        if (bytes.length > ("image".equals(kind) ? IMAGE_LIMIT : OTHER_LIMIT)) {
             throw exception(WA_FILE_TOO_LARGE);
         }
-        if ("document".equals(kind) && mime.startsWith("image/")) {
-            mime = "application/octet-stream"; // 非 JPEG/PNG 的图片按文件发送
+        String uploadMime = mime;
+        if ("document".equals(kind) && uploadMime.startsWith("image/")) {
+            uploadMime = "application/octet-stream"; // 非 JPEG/PNG 的图片按文件发送
         }
-        byte[] bytes = file.getBytes();
-        String name = StrUtil.blankToDefault(file.getOriginalFilename(), "file" + extension(mime));
-        // 先存本地：文件服务会按内容校验真实类型，不通过就不发给客户
-        String url = fileHelper.save(bytes, name, "whatsapp", file.getContentType());
+        String name = StrUtil.blankToDefault(originalFilename, "file" + extension(uploadMime));
+        String url = StrUtil.isNotBlank(existingUrl) ? existingUrl : fileHelper.save(bytes, name, "whatsapp", rawContentType);
         String wamid;
         try {
             if (a.isEvolution()) {
-                wamid = evolutionService.sendMedia(a, conv.getWaId(), "sticker".equals(kind) ? "image" : kind, bytes, mime, name, caption);
+                wamid = evolutionService.sendMedia(a, conv.getWaId(), "sticker".equals(kind) ? "image" : kind, bytes, uploadMime, name, caption);
             } else {
-                String mediaId = WaGraphClient.upload(a, bytes, name, mime);
+                String mediaId = WaGraphClient.upload(a, bytes, name, uploadMime);
                 wamid = WaGraphClient.sendMedia(a, conv.getWaId(), kind, mediaId, caption, name);
             }
         } catch (WaGraphClient.WaApiException e) {
@@ -1191,7 +1225,7 @@ public class ChannelWhatsAppService {
         LocalDateTime now = LocalDateTime.now();
         ChannelWaMessageDO msg = ChannelWaMessageDO.builder()
                 .accountId(a.getId()).conversationId(conv.getId()).direction(ChannelWaMessageDO.DIRECTION_OUT)
-                .waMessageId(wamid).type(kind).textBody(StrUtil.emptyToNull(caption)).mimeType(file.getContentType())
+                .waMessageId(wamid).type(kind).textBody(StrUtil.emptyToNull(caption)).mimeType(rawContentType)
                 .fileName(name).fileUrl(url).fileSize((long) bytes.length)
                 .status(ChannelWaMessageDO.STATUS_SENT).messageTime(now).build();
         messageMapper.insert(msg);
@@ -1202,20 +1236,20 @@ public class ChannelWhatsAppService {
     }
 
     /** Messenger：先发附件，再把说明文字作为单独一条文本发出（附件消息不支持说明文字） */
-    private ChannelWaMessageRespVO sendMessagingMedia(Long userId, ChannelWaAccountDO a, ChannelWaConversationDO conv,
-                                                      MultipartFile file, String caption) throws Exception {
+    private ChannelWaMessageRespVO sendMessagingMediaBytes(Long userId, ChannelWaAccountDO a, ChannelWaConversationDO conv,
+                                                           byte[] bytes, String originalFilename, String rawContentType,
+                                                           String existingUrl, String caption) throws Exception {
         if (ChannelWaAccountDO.PLATFORM_INSTAGRAM.equals(a.getPlatform())) {
             throw exception(META_MEDIA_UNSUPPORTED);
         }
-        if (file.getSize() > MESSENGER_LIMIT) {
+        if (bytes.length > MESSENGER_LIMIT) {
             throw exception(WA_FILE_TOO_LARGE);
         }
         channelSendPolicyService.checkWhatsApp(a.getId(), conv.getWaId(), false);
-        String mime = StrUtil.blankToDefault(file.getContentType(), "application/octet-stream");
+        String mime = StrUtil.blankToDefault(rawContentType, "application/octet-stream");
         String kind = WaGraphClient.messagingKind(mime);
-        byte[] bytes = file.getBytes();
-        String name = StrUtil.blankToDefault(file.getOriginalFilename(), "file" + extension(mime));
-        String url = fileHelper.save(bytes, name, "whatsapp", file.getContentType());
+        String name = StrUtil.blankToDefault(originalFilename, "file" + extension(mime));
+        String url = StrUtil.isNotBlank(existingUrl) ? existingUrl : fileHelper.save(bytes, name, "whatsapp", rawContentType);
         String mid;
         try {
             mid = WaGraphClient.sendMessagingAttachment(a, conv.getWaId(), kind, bytes, name, mime);
@@ -1225,7 +1259,7 @@ public class ChannelWhatsAppService {
         LocalDateTime now = LocalDateTime.now();
         ChannelWaMessageDO msg = ChannelWaMessageDO.builder()
                 .accountId(a.getId()).conversationId(conv.getId()).direction(ChannelWaMessageDO.DIRECTION_OUT)
-                .waMessageId(mid).type("file".equals(kind) ? "document" : kind).mimeType(file.getContentType())
+                .waMessageId(mid).type("file".equals(kind) ? "document" : kind).mimeType(rawContentType)
                 .fileName(name).fileUrl(url).fileSize((long) bytes.length)
                 .status(ChannelWaMessageDO.STATUS_SENT).messageTime(now).build();
         messageMapper.insert(msg);
@@ -1239,21 +1273,21 @@ public class ChannelWhatsAppService {
     }
 
     /** 官网 IM：文件存到本系统，访客聊天窗口里显示下载链接 */
-    private ChannelWaMessageRespVO sendWebMedia(Long userId, ChannelWaAccountDO a, ChannelWaConversationDO conv,
-                                                MultipartFile file, String caption) throws Exception {
-        if (file.getSize() > MESSENGER_LIMIT) {
+    private ChannelWaMessageRespVO sendWebMediaBytes(ChannelWaAccountDO a, ChannelWaConversationDO conv,
+                                                     byte[] bytes, String originalFilename, String rawContentType,
+                                                     String existingUrl, String caption) {
+        if (bytes.length > MESSENGER_LIMIT) {
             throw exception(WA_FILE_TOO_LARGE);
         }
-        String mime = StrUtil.blankToDefault(file.getContentType(), "application/octet-stream");
-        byte[] bytes = file.getBytes();
-        String name = StrUtil.blankToDefault(file.getOriginalFilename(), "file" + extension(mime));
-        String url = fileHelper.save(bytes, name, "webim", file.getContentType());
+        String mime = StrUtil.blankToDefault(rawContentType, "application/octet-stream");
+        String name = StrUtil.blankToDefault(originalFilename, "file" + extension(mime));
+        String url = StrUtil.isNotBlank(existingUrl) ? existingUrl : fileHelper.save(bytes, name, "webim", rawContentType);
         LocalDateTime now = LocalDateTime.now();
         ChannelWaMessageDO msg = ChannelWaMessageDO.builder()
                 .accountId(a.getId()).conversationId(conv.getId()).direction(ChannelWaMessageDO.DIRECTION_OUT)
                 .waMessageId("webout_" + cn.hutool.core.util.IdUtil.fastSimpleUUID())
                 .type(mime.startsWith("image/") ? "image" : "document").textBody(StrUtil.emptyToNull(caption))
-                .mimeType(file.getContentType()).fileName(name).fileUrl(url).fileSize((long) bytes.length)
+                .mimeType(rawContentType).fileName(name).fileUrl(url).fileSize((long) bytes.length)
                 .status(ChannelWaMessageDO.STATUS_SENT).messageTime(now).build();
         messageMapper.insert(msg);
         channelRealtimeService.conversationChanged(msg.getConversationId(), msg.getId(), "out");

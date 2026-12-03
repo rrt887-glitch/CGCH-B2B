@@ -2579,7 +2579,21 @@ jobs:
           assert sorted(r['title'] for r in call_s('GET', '/channel/quick-reply/list')['data']) == ['MOQ', 'Mine'], '看不到别人的个人快捷回复'
           call('POST', f'/channel/quick-reply/used?id={q1}')
           assert next(r for r in call('GET', '/channel/quick-reply/list?keyword=MOQ') if r['id'] == q1)['useCount'] == 1
-          for q in (q0, q1):
+          cat_id = call('POST', '/channel/quick-reply/category/save', {'name': '产品介绍', 'description': '对外产品画册与规格介绍'})
+          q_cat = call('POST', '/channel/quick-reply/save', {
+              'scope': 'enterprise', 'categoryId': cat_id, 'title': '发送产品目录',
+              'content': '您好，{name}！这是我们的产品目录。',
+              'attachments': [{'name': '产品目录.pdf', 'url': '/admin-api/infra/file/1/get/demo.pdf', 'size': 2451200, 'mimeType': 'application/pdf'}]
+          })
+          cats_res = call_s('GET', '/channel/quick-reply/category/list')['data']
+          assert next(c for c in cats_res['categories'] if c['id'] == cat_id)['count'] == 1, cats_res
+          cat_rows = call_s('GET', f'/channel/quick-reply/list?categoryId={cat_id}')['data']
+          assert len(cat_rows) == 1 and cat_rows[0]['attachments'][0]['name'] == '产品目录.pdf', cat_rows
+          call('PUT', '/channel/quick-reply/move-category', {'ids': [q1], 'categoryId': cat_id})
+          assert len(call('GET', f'/channel/quick-reply/list?categoryId={cat_id}')) == 2
+          call('DELETE', f'/channel/quick-reply/category/delete?id={cat_id}')
+          assert any(r['id'] == q_cat for r in call('GET', '/channel/quick-reply/list?uncategorized=true')), '删除分类后归入未分类'
+          for q in (q0, q1, q_cat):
               call('DELETE', f'/channel/quick-reply/delete?id={q}')
           assert call_s('DELETE', f"/channel/quick-reply/delete?id={q2['data']}")['code'] == 0
           # 物料库：个人物料只有本人能看、能改，AI 只在本人负责的会话里用；公司物料列表不含个人物料

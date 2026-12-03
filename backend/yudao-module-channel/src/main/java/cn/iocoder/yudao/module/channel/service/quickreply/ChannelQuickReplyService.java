@@ -1,34 +1,202 @@
 package cn.iocoder.yudao.module.channel.service.quickreply;
 
+import cn.hutool.core.io.FileUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.iocoder.yudao.framework.common.exception.enums.GlobalErrorCodeConstants;
+import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
 import cn.iocoder.yudao.framework.security.core.service.SecurityFrameworkService;
+import cn.iocoder.yudao.module.channel.dal.dataobject.quickreply.ChannelQuickReplyCategoryDO;
 import cn.iocoder.yudao.module.channel.dal.dataobject.quickreply.ChannelQuickReplyDO;
+import cn.iocoder.yudao.module.channel.dal.mysql.quickreply.ChannelQuickReplyCategoryMapper;
 import cn.iocoder.yudao.module.channel.dal.mysql.quickreply.ChannelQuickReplyMapper;
+import cn.iocoder.yudao.module.channel.service.file.ChannelFileHelper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.Resource;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
 
-import java.util.List;
-import java.util.Objects;
+import java.util.*;
 
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
 import static cn.iocoder.yudao.module.channel.enums.ErrorCodeConstants.AI_LLM_FAIL;
 
 /**
- * 快捷回复：全员快捷回复只有有「全员快捷回复维护」权限的人能增删改，个人快捷回复只有本人能看到和修改
+ * 话术库（原快捷回复）：支持分类组织、正文变量与多附件配套，分全员可用（管理员维护）与个人可用（仅本人可见）
  */
 @Service
 public class ChannelQuickReplyService {
 
     public static final String PERMISSION_MANAGE = "channel:quick-reply:manage";
+    public static final int MAX_ATTACHMENTS = 5;
+    private static final Set<String> BLOCKED_EXTS = Set.of(
+            "exe", "bat", "cmd", "com", "scr", "msi", "vbs", "js", "ps1", "sh", "jar");
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final TypeReference<List<ChannelQuickReplyDO.Attachment>> ATT_LIST_TYPE = new TypeReference<>() {
+    };
 
     @Resource
     private ChannelQuickReplyMapper channelQuickReplyMapper;
     @Resource
+    private ChannelQuickReplyCategoryMapper categoryMapper;
+    @Resource
+    private ChannelFileHelper channelFileHelper;
+    @Resource
     private SecurityFrameworkService securityFrameworkService;
 
+    // ==================== 话术分类 ====================
+
+    public Map<String, Object> listCategoriesSummary(Long userId) {
+        List<ChannelQuickReplyCategoryDO> categories = categoryMapper.selectOrdered();
+        List<ChannelQuickReplyDO> visible = channelQuickReplyMapper.selectVisible(userId, null);
+        Set<Long> validCatIds = new HashSet<>();
+        for (ChannelQuickReplyCategoryDO c : categories) {
+            validCatIds.add(c.getId());
+        }
+        Map<Long, Integer> countByCat = new HashMap<>();
+        int uncategorized = 0;
+        for (ChannelQuickReplyDO item : visible) {
+            Long cid = item.getCategoryId();
+            if (cid == null || cid <= 0 || !validCatIds.contains(cid)) {
+                uncategorized++;
+            } else {
+                countByCat.merge(cid, 1, Integer::sum);
+            }
+        }
+        for (ChannelQuickReplyCategoryDO c : categories) {
+            c.setCount(countByCat.getOrDefault(c.getId(), 0));
+        }
+        Map<String, Object> res = new LinkedHashMap<>();
+        res.put("categories", categories);
+        res.put("totalCount", visible.size());
+        res.put("uncategorizedCount", uncategorized);
+        return res;
+    }
+
+    public Long saveCategory(Long userId, ChannelQuickReplyCategoryDO req) {
+        String name = StrUtil.trim(req == null ? null : req.getName());
+        if (StrUtil.isBlank(name)) {
+            throw exception(AI_LLM_FAIL, "请填写分类名称");
+        }
+        name = StrUtil.maxLength(name, 100);
+        String desc = StrUtil.maxLength(StrUtil.trimToEmpty(req.getDescription()), 250);
+        int sort = req.getSort() == null ? 0 : req.getSort();
+
+        ChannelQuickReplyCategoryDO same = categoryMapper.selectByName(name);
+        if (same != null && !Objects.equals(same.getId(), req.getId())) {
+            throw exception(AI_LLM_FAIL, "分类名称「" + name + "」已存在");
+        }
+        if (req.getId() == null) {
+            ChannelQuickReplyCategoryDO created = ChannelQuickReplyCategoryDO.builder()
+                    .name(name).description(desc).sort(sort).build();
+            categoryMapper.insert(created);
+            return created.getId();
+        }
+        ChannelQuickReplyCategoryDO old = categoryMapper.selectById(req.getId());
+        if (old == null) {
+            throw exception(AI_LLM_FAIL, "分类不存在");
+        }
+        if (!securityFrameworkService.hasPermission(PERMISSION_MANAGE)
+                && !Objects.equals(String.valueOf(userId), old.getCreator())) {
+            throw exception(GlobalErrorCodeConstants.FORBIDDEN);
+        }
+        categoryMapper.update(null, new LambdaUpdateWrapper<ChannelQuickReplyCategoryDO>()
+                .eq(ChannelQuickReplyCategoryDO::getId, req.getId())
+                .set(ChannelQuickReplyCategoryDO::getName, name)
+                .set(ChannelQuickReplyCategoryDO::getDescription, desc)
+                .set(ChannelQuickReplyCategoryDO::getSort, sort));
+        return req.getId();
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public void deleteCategory(Long userId, Long id) {
+        ChannelQuickReplyCategoryDO old = id == null ? null : categoryMapper.selectById(id);
+        if (old == null) {
+            throw exception(AI_LLM_FAIL, "分类不存在");
+        }
+        if (!securityFrameworkService.hasPermission(PERMISSION_MANAGE)) {
+            long entCount = channelQuickReplyMapper.selectCount(new LambdaQueryWrapperX<ChannelQuickReplyDO>()
+                    .eq(ChannelQuickReplyDO::getCategoryId, id)
+                    .eq(ChannelQuickReplyDO::getScope, ChannelQuickReplyDO.SCOPE_ENTERPRISE));
+            if (entCount > 0 || !Objects.equals(String.valueOf(userId), old.getCreator())) {
+                throw exception(GlobalErrorCodeConstants.FORBIDDEN);
+            }
+        }
+        // 删除分类后，原分类下模板自动归入「未分类」，不丢失任何话术
+        channelQuickReplyMapper.update(null, new LambdaUpdateWrapper<ChannelQuickReplyDO>()
+                .eq(ChannelQuickReplyDO::getCategoryId, id)
+                .set(ChannelQuickReplyDO::getCategoryId, null));
+        categoryMapper.deleteById(id);
+    }
+
+    // ==================== 话术模板 ====================
+
     public List<ChannelQuickReplyDO> list(Long userId, String keyword) {
-        return channelQuickReplyMapper.selectVisible(userId, StrUtil.trimToNull(keyword));
+        return list(userId, null, false, keyword);
+    }
+
+    public List<ChannelQuickReplyDO> list(Long userId, Long categoryId, boolean uncategorized, String keyword) {
+        List<ChannelQuickReplyDO> list = channelQuickReplyMapper.selectVisible(
+                userId, categoryId, uncategorized, StrUtil.trimToNull(keyword));
+        if (uncategorized) {
+            // 若分类已被删除但残留旧 categoryId，也一并归入未分类视图
+            Set<Long> validCatIds = new HashSet<>();
+            categoryMapper.selectOrdered().forEach(c -> validCatIds.add(c.getId()));
+            List<ChannelQuickReplyDO> all = channelQuickReplyMapper.selectVisible(userId, null, false, StrUtil.trimToNull(keyword));
+            list = all.stream().filter(r -> r.getCategoryId() == null || r.getCategoryId() <= 0 || !validCatIds.contains(r.getCategoryId())).toList();
+        }
+        list.forEach(this::hydrateAttachments);
+        return list;
+    }
+
+    private void hydrateAttachments(ChannelQuickReplyDO r) {
+        if (r == null) {
+            return;
+        }
+        r.setAttachments(parseAttachments(r.getAttachmentsJson()));
+    }
+
+    public static List<ChannelQuickReplyDO.Attachment> parseAttachments(String json) {
+        if (StrUtil.isBlank(json)) {
+            return Collections.emptyList();
+        }
+        try {
+            List<ChannelQuickReplyDO.Attachment> parsed = JSON.readValue(json, ATT_LIST_TYPE);
+            return parsed == null ? Collections.emptyList() : parsed;
+        } catch (Exception ignore) {
+            return Collections.emptyList();
+        }
+    }
+
+    private static String serializeAttachments(List<ChannelQuickReplyDO.Attachment> list) {
+        if (list == null || list.isEmpty()) {
+            return null;
+        }
+        if (list.size() > MAX_ATTACHMENTS) {
+            throw exception(AI_LLM_FAIL, "单条话术最多添加 " + MAX_ATTACHMENTS + " 个附件");
+        }
+        List<ChannelQuickReplyDO.Attachment> cleaned = new ArrayList<>();
+        for (ChannelQuickReplyDO.Attachment a : list) {
+            if (a == null || StrUtil.isBlank(a.getUrl())) {
+                continue;
+            }
+            cleaned.add(ChannelQuickReplyDO.Attachment.builder()
+                    .name(StrUtil.maxLength(StrUtil.blankToDefault(StrUtil.trim(a.getName()), "附件"), 200))
+                    .url(StrUtil.trim(a.getUrl()))
+                    .size(a.getSize() == null || a.getSize() < 0 ? 0L : a.getSize())
+                    .mimeType(StrUtil.maxLength(StrUtil.blankToDefault(StrUtil.trim(a.getMimeType()), "application/octet-stream"), 120))
+                    .build());
+        }
+        if (cleaned.isEmpty()) {
+            return null;
+        }
+        try {
+            return JSON.writeValueAsString(cleaned);
+        } catch (Exception e) {
+            throw exception(AI_LLM_FAIL, "附件信息保存失败");
+        }
     }
 
     private ChannelQuickReplyDO getEditable(Long userId, Long id) {
@@ -36,7 +204,7 @@ public class ChannelQuickReplyService {
         boolean mine = r != null && ChannelQuickReplyDO.SCOPE_PERSONAL.equals(r.getScope()) && Objects.equals(r.getOwnerUserId(), userId);
         boolean shared = r != null && ChannelQuickReplyDO.SCOPE_ENTERPRISE.equals(r.getScope());
         if (!mine && !shared) {
-            throw exception(AI_LLM_FAIL, "快捷回复不存在");
+            throw exception(AI_LLM_FAIL, "话术不存在");
         }
         if (shared) {
             checkManage();
@@ -51,27 +219,108 @@ public class ChannelQuickReplyService {
     }
 
     public Long save(Long userId, ChannelQuickReplyDO req) {
-        if (StrUtil.isBlank(req.getTitle()) || StrUtil.isBlank(req.getContent())) {
-            throw exception(AI_LLM_FAIL, "请填写标题和内容");
+        if (req == null || StrUtil.isBlank(req.getTitle()) || StrUtil.isBlank(req.getContent())) {
+            throw exception(AI_LLM_FAIL, "请填写标题和话术内容");
         }
         String scope = ChannelQuickReplyDO.SCOPE_ENTERPRISE.equals(req.getScope()) ? ChannelQuickReplyDO.SCOPE_ENTERPRISE
                 : ChannelQuickReplyDO.SCOPE_PERSONAL;
         if (ChannelQuickReplyDO.SCOPE_ENTERPRISE.equals(scope)) {
             checkManage();
         }
-        ChannelQuickReplyDO r = ChannelQuickReplyDO.builder().scope(scope)
-                .ownerUserId(ChannelQuickReplyDO.SCOPE_PERSONAL.equals(scope) ? userId : null)
-                .title(StrUtil.maxLength(req.getTitle().trim(), 100)).content(StrUtil.maxLength(req.getContent().trim(), 4000))
-                .sort(req.getSort() == null ? 0 : req.getSort()).build();
+        Long categoryId = req.getCategoryId() != null && req.getCategoryId() > 0 ? req.getCategoryId() : null;
+        if (categoryId != null && categoryMapper.selectById(categoryId) == null) {
+            throw exception(AI_LLM_FAIL, "所选话术分类不存在");
+        }
+        String attJson = serializeAttachments(req.getAttachments());
+        Long ownerUserId = ChannelQuickReplyDO.SCOPE_PERSONAL.equals(scope) ? userId : null;
+        String title = StrUtil.maxLength(req.getTitle().trim(), 100);
+        String content = StrUtil.maxLength(req.getContent().trim(), 4000);
+        int sort = req.getSort() == null ? 0 : req.getSort();
+
         if (req.getId() == null) {
-            r.setUseCount(0);
+            ChannelQuickReplyDO r = ChannelQuickReplyDO.builder()
+                    .categoryId(categoryId)
+                    .scope(scope)
+                    .ownerUserId(ownerUserId)
+                    .title(title)
+                    .content(content)
+                    .attachmentsJson(attJson)
+                    .sort(sort)
+                    .useCount(0)
+                    .build();
             channelQuickReplyMapper.insert(r);
+            return r.getId();
         } else {
             getEditable(userId, req.getId());
-            r.setId(req.getId());
-            channelQuickReplyMapper.updateById(r);
+            channelQuickReplyMapper.update(null, new LambdaUpdateWrapper<ChannelQuickReplyDO>()
+                    .eq(ChannelQuickReplyDO::getId, req.getId())
+                    .set(ChannelQuickReplyDO::getCategoryId, categoryId)
+                    .set(ChannelQuickReplyDO::getScope, scope)
+                    .set(ChannelQuickReplyDO::getOwnerUserId, ownerUserId)
+                    .set(ChannelQuickReplyDO::getTitle, title)
+                    .set(ChannelQuickReplyDO::getContent, content)
+                    .set(ChannelQuickReplyDO::getAttachmentsJson, attJson)
+                    .set(ChannelQuickReplyDO::getSort, sort));
+            return req.getId();
         }
-        return r.getId();
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public void moveCategory(Long userId, List<Long> ids, Long categoryId) {
+        if (ids == null || ids.isEmpty()) {
+            return;
+        }
+        Long targetCatId = categoryId != null && categoryId > 0 ? categoryId : null;
+        if (targetCatId != null && categoryMapper.selectById(targetCatId) == null) {
+            throw exception(AI_LLM_FAIL, "目标分类不存在");
+        }
+        for (Long id : ids) {
+            getEditable(userId, id);
+        }
+        channelQuickReplyMapper.update(null, new LambdaUpdateWrapper<ChannelQuickReplyDO>()
+                .in(ChannelQuickReplyDO::getId, ids)
+                .set(ChannelQuickReplyDO::getCategoryId, targetCatId));
+    }
+
+    public ChannelQuickReplyDO.Attachment uploadAttachment(Long userId, MultipartFile file) throws Exception {
+        if (file == null || file.isEmpty()) {
+            throw exception(AI_LLM_FAIL, "请选择要上传的附件文件");
+        }
+        byte[] bytes = file.getBytes();
+        if (bytes.length == 0) {
+            throw exception(AI_LLM_FAIL, "上传的文件内容为空");
+        }
+        if (bytes.length > ChannelFileHelper.MAX_BYTES) {
+            throw exception(AI_LLM_FAIL, "单个附件不能超过 25MB");
+        }
+        String rawName = StrUtil.blankToDefault(FileUtil.getName(StrUtil.nullToEmpty(file.getOriginalFilename())), "attachment");
+        String ext = StrUtil.nullToEmpty(FileUtil.extName(rawName)).toLowerCase();
+        if (BLOCKED_EXTS.contains(ext)) {
+            throw exception(AI_LLM_FAIL, "不支持上传可执行脚本文件（." + ext + "）");
+        }
+        String mimeType = StrUtil.blankToDefault(file.getContentType(), "application/octet-stream");
+        String url = channelFileHelper.save(bytes, rawName, "quick-reply", mimeType);
+        return ChannelQuickReplyDO.Attachment.builder()
+                .name(StrUtil.maxLength(rawName, 200))
+                .url(url)
+                .size((long) bytes.length)
+                .mimeType(StrUtil.maxLength(mimeType, 120))
+                .build();
+    }
+
+    public boolean isAttachmentUrlAllowed(Long userId, String url) {
+        if (StrUtil.isBlank(url)) {
+            return false;
+        }
+        String target = url.trim();
+        for (ChannelQuickReplyDO r : channelQuickReplyMapper.selectVisible(userId, null)) {
+            for (ChannelQuickReplyDO.Attachment a : parseAttachments(r.getAttachmentsJson())) {
+                if (target.equals(a.getUrl())) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     public void delete(Long userId, Long id) {

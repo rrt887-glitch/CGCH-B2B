@@ -13,9 +13,18 @@ public interface ChannelQuickReplyMapper extends BaseMapperX<ChannelQuickReplyDO
 
     /** 我能用的：全员的 + 我自己的，常用的在前 */
     default List<ChannelQuickReplyDO> selectVisible(Long userId, String keyword) {
+        return selectVisible(userId, null, false, keyword);
+    }
+
+    default List<ChannelQuickReplyDO> selectVisible(Long userId, Long categoryId, boolean uncategorized, String keyword) {
         LambdaQueryWrapperX<ChannelQuickReplyDO> q = new LambdaQueryWrapperX<>();
         q.and(w -> w.eq(ChannelQuickReplyDO::getScope, ChannelQuickReplyDO.SCOPE_ENTERPRISE)
                 .or().eq(ChannelQuickReplyDO::getOwnerUserId, userId));
+        if (uncategorized) {
+            q.and(w -> w.isNull(ChannelQuickReplyDO::getCategoryId).or().eq(ChannelQuickReplyDO::getCategoryId, 0L));
+        } else if (categoryId != null && categoryId > 0) {
+            q.eq(ChannelQuickReplyDO::getCategoryId, categoryId);
+        }
         if (keyword != null && !keyword.isBlank()) {
             String kw = keyword.trim();
             q.and(w -> w.like(ChannelQuickReplyDO::getTitle, kw).or().like(ChannelQuickReplyDO::getContent, kw));

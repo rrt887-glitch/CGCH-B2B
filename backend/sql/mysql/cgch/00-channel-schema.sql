@@ -419,13 +419,30 @@ CREATE TABLE `channel_suppression` (
   PRIMARY KEY (`id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '退订与黑名单：名单中的收件人不会收到任何邮件或 WhatsApp 消息（手动发送也会被拦截）';
 
+DROP TABLE IF EXISTS `channel_quick_reply_category`;
+CREATE TABLE `channel_quick_reply_category` (
+  `id` bigint NOT NULL AUTO_INCREMENT COMMENT '编号',
+  `name` varchar(100) NOT NULL COMMENT '分类名称',
+  `description` varchar(255) NULL DEFAULT '' COMMENT '分类描述',
+  `sort` int NOT NULL DEFAULT 0 COMMENT '排序，越小越靠前',
+  `creator` varchar(64) NULL DEFAULT '' COMMENT '创建者',
+  `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `updater` varchar(64) NULL DEFAULT '' COMMENT '更新者',
+  `update_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  `deleted` bit(1) NOT NULL DEFAULT b'0' COMMENT '是否删除',
+  `tenant_id` bigint NOT NULL DEFAULT 0 COMMENT '租户编号',
+  PRIMARY KEY (`id`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '话术库分类';
+
 DROP TABLE IF EXISTS `channel_quick_reply`;
 CREATE TABLE `channel_quick_reply` (
   `id` bigint NOT NULL AUTO_INCREMENT COMMENT '编号',
+  `category_id` bigint NULL DEFAULT NULL COMMENT '所属话术分类编号，为空表示未分类',
   `scope` varchar(255) NULL COMMENT '范围：enterprise 全员可用、personal 仅自己',
   `owner_user_id` bigint NULL COMMENT '个人快捷回复的所属用户',
   `title` varchar(255) NULL COMMENT '标题（输入 / 后按标题搜索）',
   `content` mediumtext NULL COMMENT '内容，可含变量 {name} 客户称呼、{company} 我方公司名',
+  `attachments` mediumtext NULL COMMENT '配套附件列表 JSON：[{name,url,size,mimeType}]',
   `sort` int NULL COMMENT '排序，越小越靠前',
   `use_count` int NULL COMMENT '使用次数，常用的排在前面',
   `creator` varchar(64) NULL DEFAULT '' COMMENT '创建者',
@@ -435,7 +452,7 @@ CREATE TABLE `channel_quick_reply` (
   `deleted` bit(1) NOT NULL DEFAULT b'0' COMMENT '是否删除',
   `tenant_id` bigint NOT NULL DEFAULT 0 COMMENT '租户编号',
   PRIMARY KEY (`id`)
-) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '快捷回复：会话里一键插入的常用话术，分全员（管理员维护）和个人（本人可见）';
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '话术库模板（原快捷回复）：支持分类、正文变量与配套附件，分全员与个人可见';
 
 DROP TABLE IF EXISTS `channel_mail_batch`;
 CREATE TABLE `channel_mail_batch` (

@@ -61,7 +61,11 @@ import {
 } from 'ant-design-vue';
 
 import { getSimpleUserList } from '#/api/system/user';
-import { getQuickReplies, markQuickReplyUsed } from '#/api/channel/quick-reply';
+import {
+  getQuickReplies,
+  getQuickReplyCategories,
+  markQuickReplyUsed,
+} from '#/api/channel/quick-reply';
 import type { QuickReplyApi } from '#/api/channel/quick-reply';
 import { onChannelRealtime } from '#/utils/channel-realtime';
 import { requestClient } from '#/api/request';
@@ -109,6 +113,7 @@ import {
   getWaTemplates,
   sendWaMedia,
   sendWaMessage,
+  sendWaStoredMedia,
   remarkWaConversation,
   setWaGroupAi,
   setWaPrivateAi,
@@ -122,6 +127,15 @@ import {
 } from '#/api/channel/whatsapp';
 
 import MessageImage from './message-image.vue';
+import type { PendingComposeAttachment } from './script-library-helper';
+import {
+  fileBadgeMeta,
+  formatFileSize,
+  MAX_SCRIPT_ATTACHMENTS,
+  renderScriptContent,
+  toPendingAttachments,
+  validateAttachmentsForChannel,
+} from './script-library-helper';
 
 defineOptions({ name: 'CgchChannelIm' });
 
@@ -1183,30 +1197,142 @@ function onMenu(key: string) {
   else if (key === 'team-public') toggleTeamPublic(!current.value.teamPublic);
 }
 
-// ===== 快捷回复：选中后插入输入框，{name} 换成客户称呼 =====
+// ===== 话术库（原快捷回复升级版）：支持按分类浏览、搜索、{name} 替换与配套附件带入待发送区 =====
+const inspectorTab = ref<'profile' | 'scripts'>('profile');
 const quickOpen = ref(false);
+const quickLoading = ref(false);
 const quickKeyword = ref('');
+const scriptCatFilter = ref<'all' | 'uncategorized' | number>('all');
+const scriptCategories = ref<QuickReplyApi.Category[]>([]);
+const scriptTotalCount = ref(0);
+const scriptUncatCount = ref(0);
 const quickList = ref<QuickReplyApi.Item[]>([]);
-async function loadQuick() {
-  quickList.value = await getQuickReplies(
-    quickKeyword.value.trim() || undefined,
-  );
-}
-watch(quickOpen, (v) => v && loadQuick());
-function quickBody(q: QuickReplyApi.Item) {
-  const name = current.value
-    ? current.value.remarkName || current.value.profileName || ''
-    : '';
-  return q.content.replaceAll('{name}', name).trim();
-}
-function useQuick(q: QuickReplyApi.Item) {
-  const body = quickBody(q);
-  text.value = text.value ? `${text.value.trimEnd()}\n${body}` : body;
-  quickOpen.value = false;
-  if (q.id) markQuickReplyUsed(q.id);
+const pendingAttachments = ref<PendingComposeAttachment[]>([]);
+const attachmentErrors = ref<Record<string, string>>({});
+
+async function loadScriptCategories() {
+  try {
+    const res = await getQuickReplyCategories();
+    scriptCategories.value = res?.categories ?? [];
+    scriptTotalCount.value = res?.totalCount ?? 0;
+    scriptUncatCount.value = res?.uncategorizedCount ?? 0;
+  } catch {
+    scriptCategories.value = [];
+  }
 }
 
-/** 输入框里打「/关键词」直接搜快捷回复（参考 Chatwoot），回车或点击插入 */
+async function loadQuick() {
+  quickLoading.value = true;
+  try {
+    const query: QuickReplyApi.ListQuery = {
+      keyword: quickKeyword.value.trim() || undefined,
+    };
+    if (scriptCatFilter.value === 'uncategorized') {
+      query.uncategorized = true;
+    } else if (typeof scriptCatFilter.value === 'number') {
+      query.categoryId = scriptCatFilter.value;
+    }
+    quickList.value = await getQuickReplies(query);
+  } finally {
+    quickLoading.value = false;
+  }
+}
+
+watch(quickOpen, (v) => {
+  if (v) {
+    void loadScriptCategories();
+    void loadQuick();
+  }
+});
+watch(inspectorTab, (tab) => {
+  if (tab === 'scripts') {
+    void loadScriptCategories();
+    void loadQuick();
+  }
+});
+watch(scriptCatFilter, () => {
+  void loadQuick();
+});
+
+const scriptCatOptions = computed(() => [
+  {
+    label: scriptTotalCount.value
+      ? `全部分类 (${scriptTotalCount.value})`
+      : '全部分类',
+    value: 'all',
+  },
+  ...scriptCategories.value
+    .filter((c) => c.id != null)
+    .map((c) => ({
+      label: `${c.name} (${c.count ?? 0})`,
+      value: c.id!,
+    })),
+  ...(scriptUncatCount.value > 0
+    ? [{ label: `未分类 (${scriptUncatCount.value})`, value: 'uncategorized' }]
+    : []),
+]);
+
+function scriptCatName(categoryId?: null | number) {
+  if (!categoryId) return '';
+  return scriptCategories.value.find((c) => c.id === categoryId)?.name || '';
+}
+
+function resolveCustomerSalutation(): string {
+  if (!current.value) return '';
+  return cleanText(
+    customer.value?.name ||
+      current.value.customerName ||
+      current.value.remarkName ||
+      current.value.profileName ||
+      '',
+  );
+}
+
+function quickBody(q: QuickReplyApi.Item) {
+  return renderScriptContent(q.content, resolveCustomerSalutation());
+}
+
+function mergePendingAttachments(incoming: PendingComposeAttachment[]) {
+  if (!incoming.length) return;
+  for (const item of incoming) {
+    const dup = pendingAttachments.value.some(
+      (x) => (item.url && x.url === item.url) || x.uid === item.uid,
+    );
+    if (!dup) {
+      pendingAttachments.value.push(item);
+    }
+  }
+  attachmentErrors.value = {};
+}
+
+function removePendingAttachment(uid: string) {
+  pendingAttachments.value = pendingAttachments.value.filter(
+    (x) => x.uid !== uid,
+  );
+  if (attachmentErrors.value[uid]) {
+    const next = { ...attachmentErrors.value };
+    delete next[uid];
+    attachmentErrors.value = next;
+  }
+}
+
+function useQuick(q: QuickReplyApi.Item, replaceInput = false) {
+  const body = quickBody(q);
+  if (body) {
+    text.value =
+      replaceInput || !text.value.trim()
+        ? body
+        : `${text.value.trimEnd()}\n${body}`;
+  }
+  if (q.attachments?.length) {
+    mergePendingAttachments(toPendingAttachments(q.attachments));
+  }
+  quickOpen.value = false;
+  onInputChange();
+  if (q.id) void markQuickReplyUsed(q.id);
+}
+
+/** 输入框里打「/关键词」直接搜话术库，回车或点击同时带入正文与附件 */
 const slashList = ref<QuickReplyApi.Item[]>([]);
 const slashIndex = ref(0);
 const slashOpen = computed(
@@ -1233,9 +1359,8 @@ watch(
 );
 function useSlash(q?: QuickReplyApi.Item) {
   if (!q) return;
-  text.value = quickBody(q);
   slashList.value = [];
-  if (q.id) markQuickReplyUsed(q.id);
+  useQuick(q, true);
 }
 
 /** 同一客户的其他会话（其他号码、其他平台），在右侧栏快速切换 */
@@ -1285,6 +1410,8 @@ watch(
   () => {
     imSummaryCard.value = '';
     originalAiDraftText.value = '';
+    pendingAttachments.value = [];
+    attachmentErrors.value = {};
   },
 );
 
@@ -1550,20 +1677,87 @@ function useTranslation() {
   inputTranslation.value = '';
 }
 
-// ===== 发送文本 =====
+// ===== 发送文本与待发送附件（发送前做渠道兼容性完整预检，防只发正文漏发资料） =====
 const sending = ref(false);
+
+async function sendSingleAttachmentItem(
+  conversationId: number,
+  att: PendingComposeAttachment,
+  caption?: string,
+) {
+  if (att.file) {
+    await sendWaMedia(conversationId, att.file, caption);
+    return;
+  }
+  if (!att.url) return;
+  try {
+    await sendWaStoredMedia({
+      conversationId,
+      fileUrl: att.url,
+      fileName: att.name,
+      mimeType: att.mimeType,
+      caption,
+    });
+  } catch (err: any) {
+    const status = err?.response?.status ?? err?.status;
+    if (status === 404 || status === 405) {
+      // 兼容旧版后端尚未部署 send-stored-media 时的本地流式回退
+      const resp = await fetch(att.url);
+      if (!resp.ok) throw err;
+      const blob = await resp.blob();
+      const fallbackFile = new File([blob], att.name, {
+        type: att.mimeType || blob.type || 'application/octet-stream',
+      });
+      await sendWaMedia(conversationId, fallbackFile, caption);
+      return;
+    }
+    throw err;
+  }
+}
+
 async function sendText() {
-  if (!current.value || !text.value.trim()) return;
+  if (!current.value || sending.value) return;
   const sentBody = text.value.trim();
+  const atts = [...pendingAttachments.value];
+  if (!sentBody && atts.length === 0) return;
+
+  if (atts.length > 0) {
+    const acc = accounts.value.find((a) => a.id === current.value?.accountId);
+    const check = validateAttachmentsForChannel({
+      attachments: atts,
+      platform: current.value.platform || acc?.platform || 'whatsapp',
+      authType: acc?.authType,
+      windowOpen: current.value.windowOpen,
+    });
+    attachmentErrors.value = check.invalidByUid;
+    if (!check.valid) {
+      Modal.warning({
+        title: '部分附件无法在当前会话渠道发送',
+        content: check.summaryError,
+        okText: '返回调整附件',
+      });
+      return;
+    }
+  }
+
+  const convId = current.value.id;
   const baseDraft = originalAiDraftText.value;
   sending.value = true;
   try {
-    await sendWaMessage({
-      conversationId: current.value.id,
-      text: sentBody,
-    });
+    if (atts.length === 0) {
+      await sendWaMessage({
+        conversationId: convId,
+        text: sentBody,
+      });
+    } else {
+      for (let i = 0; i < atts.length; i++) {
+        const caption = i === 0 && sentBody ? sentBody : undefined;
+        await sendSingleAttachmentItem(convId, atts[i]!, caption);
+      }
+    }
     if (usedDraftId.value) await closeDraft(usedDraftId.value, true);
     if (
+      sentBody &&
       baseDraft &&
       sentBody !== baseDraft &&
       Math.abs(sentBody.length - baseDraft.length) >= 4 &&
@@ -1578,6 +1772,8 @@ async function sendText() {
     usedDraftId.value = undefined;
     originalAiDraftText.value = '';
     text.value = '';
+    pendingAttachments.value = [];
+    attachmentErrors.value = {};
     inputTranslation.value = '';
     await refreshCurrent();
     loadConversations(true);
@@ -1670,27 +1866,37 @@ function pickAndSend() {
   if (!current.value) return;
   const input = document.createElement('input');
   input.type = 'file';
+  input.multiple = true;
   input.accept =
-    'image/jpeg,image/png,video/mp4,audio/*,application/pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.zip';
-  input.onchange = async () => {
-    const file = input.files?.[0];
-    if (!file || !current.value) return;
-    const limit =
-      file.type === 'image/jpeg' || file.type === 'image/png' ? 5 : 16;
-    if (file.size > limit * 1024 * 1024) {
-      message.warning(
-        `文件过大：${limit === 5 ? '图片' : '该类文件'}不能超过 ${limit}MB`,
-      );
+    'image/*,video/mp4,audio/*,application/pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.csv,.txt,.zip,.rar';
+  input.onchange = () => {
+    const files = [...(input.files ?? [])];
+    if (!files.length || !current.value) return;
+    const roomLeft = MAX_SCRIPT_ATTACHMENTS - pendingAttachments.value.length;
+    if (roomLeft <= 0) {
+      message.warning(`待发送区最多同时添加 ${MAX_SCRIPT_ATTACHMENTS} 个附件`);
       return;
     }
-    fileSending.value = true;
-    try {
-      await sendWaMedia(current.value.id, file, text.value.trim() || undefined);
-      text.value = '';
-      await refreshCurrent();
-      loadConversations(true);
-    } finally {
-      fileSending.value = false;
+    const added: PendingComposeAttachment[] = files
+      .slice(0, roomLeft)
+      .map((f, idx) => ({
+        uid: `local-${Date.now()}-${idx}-${f.name}`,
+        name: f.name,
+        size: f.size,
+        mimeType: f.type,
+        file: f,
+      }));
+    pendingAttachments.value.push(...added);
+    const acc = accounts.value.find((a) => a.id === current.value?.accountId);
+    const check = validateAttachmentsForChannel({
+      attachments: pendingAttachments.value,
+      platform: current.value.platform || acc?.platform || 'whatsapp',
+      authType: acc?.authType,
+      windowOpen: current.value.windowOpen,
+    });
+    attachmentErrors.value = check.invalidByUid;
+    if (!check.valid && check.summaryError) {
+      message.warning(check.summaryError);
     }
   };
   input.click();
@@ -2672,31 +2878,61 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                       </a>
                       <div
                         v-else
-                        class="mb-1 flex items-center gap-2 text-xs"
+                        class="mb-1.5 flex items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-xs"
                         :class="
                           it.m.direction === 2
-                            ? 'text-white/85'
-                            : 'text-[#6E6E73]'
+                            ? 'bg-white/18 text-white'
+                            : 'bg-[#F5F5F7] text-[#1D1D1F]'
                         "
                       >
-                        <span
-                          >[{{ MEDIA_LABEL[it.m.type]
-                          }}{{
-                            it.m.fileName ? `：${it.m.fileName}` : ''
-                          }}]</span
-                        >
+                        <div class="flex min-w-0 flex-1 items-center gap-2">
+                          <span
+                            class="shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-bold"
+                            :style="{
+                              background: fileBadgeMeta(
+                                it.m.fileName,
+                                it.m.mimeType,
+                              ).bg,
+                              color: fileBadgeMeta(
+                                it.m.fileName,
+                                it.m.mimeType,
+                              ).color,
+                            }"
+                          >
+                            {{
+                              fileBadgeMeta(it.m.fileName, it.m.mimeType).label
+                            }}
+                          </span>
+                          <div class="min-w-0 flex-1">
+                            <div class="truncate font-medium">
+                              {{ it.m.fileName || MEDIA_LABEL[it.m.type] }}
+                            </div>
+                            <div
+                              v-if="it.m.fileSize"
+                              class="text-[11px] opacity-75 tabular-nums"
+                            >
+                              {{ formatFileSize(it.m.fileSize) }}
+                            </div>
+                          </div>
+                        </div>
                         <a
                           v-if="it.m.fileUrl"
                           :href="it.m.fileUrl"
                           target="_blank"
                           rel="noopener"
+                          class="shrink-0 font-semibold"
+                          :class="
+                            it.m.direction === 2
+                              ? '!text-white underline'
+                              : '!text-[#0071E3] hover:underline'
+                          "
                           >下载</a
                         >
                         <Button
                           v-else-if="it.m.mediaId || it.m.direction === 1"
                           size="small"
                           type="link"
-                          class="!h-auto !p-0 !text-xs"
+                          class="!h-auto shrink-0 !p-0 !text-xs"
                           :loading="mediaLoading === it.m.id"
                           @click="loadMedia(it.m)"
                         >
@@ -2921,12 +3157,12 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                 v-if="slashOpen"
                 class="mb-2 overflow-hidden rounded-xl border border-solid border-black/[0.08] bg-white shadow-md"
                 role="listbox"
-                aria-label="快捷回复"
+                aria-label="话术库"
               >
                 <div
                   class="border-0 border-b border-solid border-[#F2F2F7] px-3 py-1.5 text-xs text-[#86868B]"
                 >
-                  快捷回复 · ↑↓ 选择，回车插入，Esc 关闭
+                  话术库 · ↑↓ 选择，回车带入正文与配套文件，Esc 关闭
                 </div>
                 <div
                   v-for="(q, i) in slashList"
@@ -2940,8 +3176,21 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                   @mouseenter="slashIndex = i"
                   @mousedown.prevent="useSlash(q)"
                 >
-                  <div class="text-[13px] font-medium text-[#1D1D1F]">
-                    {{ q.title }}
+                  <div class="flex items-center gap-1.5 text-[13px] font-medium text-[#1D1D1F]">
+                    <span class="truncate">{{ q.title }}</span>
+                    <span
+                      v-if="scriptCatName(q.categoryId)"
+                      class="shrink-0 rounded bg-[#F2F2F7] px-1.5 py-0.5 text-[10.5px] font-normal text-[#6E6E73]"
+                    >
+                      {{ scriptCatName(q.categoryId) }}
+                    </span>
+                    <span
+                      v-if="q.attachments?.length"
+                      class="inline-flex shrink-0 items-center gap-0.5 rounded bg-[#E8F2FF] px-1.5 py-0.5 text-[10.5px] font-medium text-[#0071E3]"
+                    >
+                      <IconifyIcon icon="lucide:paperclip" class="size-2.5" />
+                      {{ q.attachments.length }} 个附件
+                    </span>
                   </div>
                   <div class="truncate text-xs text-[#86868B]">
                     {{ q.content }}
@@ -2952,10 +3201,72 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                 v-model:value="text"
                 :auto-size="{ minRows: 1, maxRows: 5 }"
                 :maxlength="4096"
-                placeholder="输入消息，/ 调出快捷回复"
+                placeholder="输入消息，输入 /关键词 快速调用话术库"
                 @keydown="onKeydown"
                 @change="onInputChange"
               />
+
+              <!-- 待发送附件区：支持从话术库一键带入或本地上传，发送前可自由移除 -->
+              <div
+                v-if="pendingAttachments.length > 0"
+                class="mt-2 flex flex-wrap gap-2"
+              >
+                <div
+                  v-for="att in pendingAttachments"
+                  :key="att.uid"
+                  class="flex max-w-full items-center gap-2 rounded-xl border border-solid px-2.5 py-1.5 text-[12px] transition"
+                  :class="
+                    attachmentErrors[att.uid]
+                      ? 'border-[#FF3B30] bg-[#FFF2F2] text-[#D70015]'
+                      : 'border-black/[0.07] bg-[#F5F5F7] text-[#1D1D1F]'
+                  "
+                  :title="attachmentErrors[att.uid] || att.name"
+                >
+                  <span
+                    class="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold"
+                    :style="{
+                      background: fileBadgeMeta(att.name, att.mimeType).bg,
+                      color: fileBadgeMeta(att.name, att.mimeType).color,
+                    }"
+                  >
+                    {{ fileBadgeMeta(att.name, att.mimeType).label }}
+                  </span>
+                  <a
+                    v-if="att.url"
+                    :href="att.url"
+                    target="_blank"
+                    rel="noopener"
+                    class="max-w-[180px] truncate font-medium !text-inherit hover:underline"
+                  >
+                    {{ att.name }}
+                  </a>
+                  <span v-else class="max-w-[180px] truncate font-medium">
+                    {{ att.name }}
+                  </span>
+                  <span
+                    v-if="att.size"
+                    class="shrink-0 text-[11px] opacity-70 tabular-nums"
+                  >
+                    ({{ formatFileSize(att.size) }})
+                  </span>
+                  <span
+                    v-if="attachmentErrors[att.uid]"
+                    class="shrink-0 text-[11px] font-medium text-[#D70015]"
+                  >
+                    · 不兼容
+                  </span>
+                  <button
+                    type="button"
+                    class="grid size-5 shrink-0 cursor-pointer place-items-center rounded-full border-0 bg-transparent p-0 text-[#86868B] hover:bg-black/[0.08] hover:text-[#FF3B30]"
+                    :aria-label="`移除待发附件 ${att.name}`"
+                    title="移除此附件"
+                    @click="removePendingAttachment(att.uid)"
+                  >
+                    <IconifyIcon icon="lucide:x" class="size-3.5" />
+                  </button>
+                </div>
+              </div>
+
               <div
                 v-if="tPrefs.input && (inputTranslation || inputTranslating)"
                 class="mt-2 rounded-lg bg-[#F5F5F7] px-3 py-2 text-sm"
@@ -2976,12 +3287,12 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
               </div>
               <div class="im-send-tools mt-2 flex items-center justify-between">
                 <div class="flex items-center gap-1">
-                  <Tooltip title="发送文件">
+                  <Tooltip title="添加本地文件到待发送区">
                     <button
                       type="button"
                       class="im-tool-btn"
-                      :disabled="fileSending"
-                      aria-label="发送文件"
+                      :disabled="fileSending || sending"
+                      aria-label="添加附件"
                       @click="pickAndSend"
                     >
                       <IconifyIcon icon="lucide:paperclip" class="size-4" />
@@ -2993,49 +3304,124 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                     placement="topLeft"
                   >
                     <template #content>
-                      <div class="w-80">
-                        <InputSearch
-                          v-model:value="quickKeyword"
-                          allow-clear
-                          size="small"
-                          placeholder="搜索快捷回复"
-                          @search="loadQuick"
-                        />
-                        <div class="mt-2 max-h-72 overflow-auto">
-                          <Empty
-                            v-if="quickList.length === 0"
-                            :image="Empty.PRESENTED_IMAGE_SIMPLE"
-                            description="还没有快捷回复，可在「设置 → 快捷回复」添加"
-                          />
-                          <div
-                            v-for="q in quickList"
-                            :key="q.id"
-                            class="cursor-pointer rounded px-2 py-1.5 hover:bg-gray-50"
-                            @click="useQuick(q)"
-                          >
-                            <div class="text-sm font-medium">
-                              {{ q.title
-                              }}<Tag
-                                v-if="q.scope === 'personal'"
-                                class="ml-1"
-                                color="default"
-                                >个人</Tag
-                              >
-                            </div>
-                            <div class="truncate text-xs text-gray-500">
-                              {{ q.content }}
-                            </div>
+                      <div class="w-[340px]">
+                        <div class="mb-2 flex items-center justify-between">
+                          <span class="text-[13px] font-bold text-[#1D1D1F]">
+                            话术库
+                          </span>
+                          <div class="flex items-center gap-2 text-[12px]">
+                            <button
+                              type="button"
+                              class="hidden cursor-pointer border-0 bg-transparent p-0 text-[#0071E3] hover:underline xl:inline"
+                              @click="
+                                quickOpen = false;
+                                inspectorTab = 'scripts';
+                              "
+                            >
+                              固定在右侧栏
+                            </button>
+                            <button
+                              type="button"
+                              class="cursor-pointer border-0 bg-transparent p-0 text-[#86868B] hover:text-[#1D1D1F]"
+                              @click="
+                                quickOpen = false;
+                                router.push({
+                                  path: '/v3/settings',
+                                  query: { tab: 'quickReplies' },
+                                });
+                              "
+                            >
+                              管理 ›
+                            </button>
                           </div>
                         </div>
+                        <div class="flex gap-1.5">
+                          <Select
+                            v-model:value="scriptCatFilter"
+                            size="small"
+                            class="w-32 shrink-0"
+                            :options="scriptCatOptions"
+                          />
+                          <InputSearch
+                            v-model:value="quickKeyword"
+                            allow-clear
+                            size="small"
+                            class="flex-1"
+                            placeholder="搜索标题或内容"
+                            @search="loadQuick"
+                          />
+                        </div>
+                        <Spin :spinning="quickLoading">
+                          <div class="mt-2.5 flex max-h-80 flex-col gap-2 overflow-auto pr-0.5">
+                            <Empty
+                              v-if="!quickLoading && quickList.length === 0"
+                              :image="Empty.PRESENTED_IMAGE_SIMPLE"
+                              description="暂无匹配话术，可在「设置 → 话术库」添加"
+                            />
+                            <div
+                              v-for="q in quickList"
+                              :key="q.id"
+                              class="rounded-xl border border-solid border-black/[0.06] bg-[#F9F9FB] p-2.5 transition hover:border-[#007AFF]/40 hover:bg-white"
+                            >
+                              <div class="flex items-center justify-between gap-2">
+                                <div class="min-w-0 flex-1 truncate text-[13px] font-semibold text-[#1D1D1F]">
+                                  {{ q.title }}
+                                  <Tag
+                                    v-if="q.scope === 'personal'"
+                                    class="ml-1"
+                                    color="default"
+                                  >
+                                    个人
+                                  </Tag>
+                                </div>
+                                <button
+                                  type="button"
+                                  class="shrink-0 cursor-pointer rounded-full border-0 bg-[#007AFF] px-2.5 py-0.5 text-[11.5px] font-semibold text-white hover:bg-[#0062CC]"
+                                  @click="useQuick(q)"
+                                >
+                                  使用
+                                </button>
+                              </div>
+                              <div class="mt-1 line-clamp-2 whitespace-pre-wrap text-[12px] leading-[18px] text-[#6E6E73]">
+                                {{ q.content }}
+                              </div>
+                              <div
+                                v-if="q.attachments?.length"
+                                class="mt-1.5 flex flex-wrap gap-1"
+                              >
+                                <span
+                                  v-for="(att, ai) in q.attachments"
+                                  :key="`${att.url}-${ai}`"
+                                  class="inline-flex max-w-full items-center gap-1 rounded-md bg-white px-1.5 py-0.5 text-[11px] text-[#3A3A3C] shadow-[0_0_0_0.5px_rgba(0,0,0,0.08)]"
+                                >
+                                  <span
+                                    class="rounded px-1 text-[9.5px] font-bold"
+                                    :style="{
+                                      background: fileBadgeMeta(att.name, att.mimeType).bg,
+                                      color: fileBadgeMeta(att.name, att.mimeType).color,
+                                    }"
+                                  >
+                                    {{ fileBadgeMeta(att.name, att.mimeType).label }}
+                                  </span>
+                                  <span class="max-w-[160px] truncate">{{ att.name }}</span>
+                                  <span v-if="att.size" class="text-[#86868B]">
+                                    ({{ formatFileSize(att.size) }})
+                                  </span>
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        </Spin>
                       </div>
                     </template>
-                    <Tooltip title="快捷回复">
+                    <Tooltip title="打开话术库（按分类选用话术与配套文件）">
                       <button
                         type="button"
-                        class="im-tool-btn"
-                        aria-label="快捷回复"
+                        class="inline-flex h-[30px] cursor-pointer items-center gap-1 rounded-full border-0 bg-[#F2F2F7] px-2.5 text-[12px] font-medium text-[#3A3A3C] transition hover:bg-[#E5E5EA] hover:text-[#1D1D1F]"
+                        aria-label="话术库"
                       >
-                        <IconifyIcon icon="lucide:zap" class="size-4" />
+                        <IconifyIcon icon="lucide:book-marked" class="size-3.5 text-[#007AFF]" />
+                        <span>话术库</span>
                       </button>
                     </Tooltip>
                   </Popover>
@@ -3109,7 +3495,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                 <button
                   type="button"
                   class="im-send-circle"
-                  :disabled="!text.trim() || sending"
+                  :disabled="(!text.trim() && pendingAttachments.length === 0) || sending"
                   aria-label="发送消息"
                   @click="sendText"
                 >
@@ -3142,11 +3528,168 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
         </template>
       </div>
 
-      <!-- 客户信息栏（设计稿「会话工作台」右侧）：选中会话时显示，窄屏隐藏 -->
+      <!-- 客户信息与话术库侧栏（支持在「客户资料」与「话术库」之间一键切换） -->
       <aside
         v-if="current"
         class="im-inspector hidden w-80 shrink-0 flex-col gap-4 overflow-auto bg-white p-5 xl:flex"
       >
+        <div
+          class="grid shrink-0 grid-cols-2 gap-1 rounded-xl bg-[#F2F2F7] p-1"
+          role="tablist"
+          aria-label="右侧栏视图"
+        >
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="inspectorTab === 'profile'"
+            class="cursor-pointer rounded-lg border-0 py-1 text-[12.5px] font-semibold transition"
+            :class="
+              inspectorTab === 'profile'
+                ? 'bg-white text-[#1D1D1F] shadow-sm'
+                : 'bg-transparent text-[#6E6E73] hover:text-[#1D1D1F]'
+            "
+            @click="inspectorTab = 'profile'"
+          >
+            客户资料
+          </button>
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="inspectorTab === 'scripts'"
+            class="cursor-pointer rounded-lg border-0 py-1 text-[12.5px] font-semibold transition"
+            :class="
+              inspectorTab === 'scripts'
+                ? 'bg-white text-[#0071E3] shadow-sm'
+                : 'bg-transparent text-[#6E6E73] hover:text-[#1D1D1F]'
+            "
+            @click="inspectorTab = 'scripts'"
+          >
+            话术库
+          </button>
+        </div>
+
+        <!-- 右侧栏 Tab 2：话术库面板（按分类筛选 + 搜索 + 预览正文与附件 + 一键带入输入框） -->
+        <template v-if="inspectorTab === 'scripts'">
+          <div class="flex flex-col gap-2">
+            <div class="text-[11.5px] font-semibold text-[#6E6E73]">选择分类</div>
+            <Select
+              v-model:value="scriptCatFilter"
+              size="small"
+              class="w-full"
+              :options="scriptCatOptions"
+            />
+            <InputSearch
+              v-model:value="quickKeyword"
+              allow-clear
+              size="small"
+              placeholder="搜索话术标题或正文"
+              @search="loadQuick"
+            />
+          </div>
+
+          <Spin :spinning="quickLoading" wrapper-class-name="flex-1 min-h-0">
+            <div class="flex flex-col gap-2.5">
+              <Empty
+                v-if="!quickLoading && quickList.length === 0"
+                :image="Empty.PRESENTED_IMAGE_SIMPLE"
+                description="暂无匹配话术"
+              >
+                <Button
+                  size="small"
+                  type="link"
+                  @click="
+                    router.push({
+                      path: '/v3/settings',
+                      query: { tab: 'quickReplies' },
+                    })
+                  "
+                >
+                  去设置管理话术库 ›
+                </Button>
+              </Empty>
+
+              <div
+                v-for="q in quickList"
+                :key="q.id"
+                class="flex flex-col gap-2 rounded-2xl border border-solid border-black/[0.06] bg-[#F8F8FA] p-3 transition hover:border-[#007AFF]/35 hover:bg-white"
+              >
+                <div class="flex items-start justify-between gap-2">
+                  <div class="min-w-0 flex-1 text-[13.5px] font-bold text-[#1D1D1F]">
+                    {{ q.title }}
+                  </div>
+                  <Tag
+                    v-if="q.scope === 'personal'"
+                    class="m-0 shrink-0"
+                    color="default"
+                  >
+                    个人
+                  </Tag>
+                </div>
+
+                <div class="line-clamp-4 whitespace-pre-wrap text-[12.5px] leading-[19px] text-[#515154]">
+                  {{ q.content }}
+                </div>
+
+                <div v-if="q.attachments?.length" class="flex flex-col gap-1">
+                  <div
+                    v-for="(att, ai) in q.attachments"
+                    :key="`${att.url}-${ai}`"
+                    class="flex items-center gap-1.5 rounded-lg bg-white px-2 py-1 text-[11.5px] text-[#1D1D1F] shadow-[0_0_0_0.5px_rgba(0,0,0,0.06)]"
+                  >
+                    <span
+                      class="shrink-0 rounded px-1 py-0.5 text-[9.5px] font-bold"
+                      :style="{
+                        background: fileBadgeMeta(att.name, att.mimeType).bg,
+                        color: fileBadgeMeta(att.name, att.mimeType).color,
+                      }"
+                    >
+                      {{ fileBadgeMeta(att.name, att.mimeType).label }}
+                    </span>
+                    <span class="min-w-0 flex-1 truncate">{{ att.name }}</span>
+                    <span
+                      v-if="att.size"
+                      class="shrink-0 text-[10.5px] tabular-nums text-[#86868B]"
+                    >
+                      {{ formatFileSize(att.size) }}
+                    </span>
+                  </div>
+                </div>
+
+                <div class="flex items-center justify-between pt-0.5">
+                  <span class="text-[11px] text-[#86868B]">
+                    {{ scriptCatName(q.categoryId) || '未分类' }}
+                  </span>
+                  <button
+                    type="button"
+                    class="inline-flex cursor-pointer items-center gap-1 rounded-lg border-0 bg-[#007AFF] px-3 py-1 text-[12px] font-semibold text-white transition hover:bg-[#0062CC]"
+                    :disabled="readOnly || !current.windowOpen"
+                    @click="useQuick(q)"
+                  >
+                    <IconifyIcon icon="lucide:file-input" class="size-3.5" />
+                    <span>使用模板</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </Spin>
+
+          <div class="mt-auto pt-1 text-center">
+            <button
+              type="button"
+              class="cursor-pointer border-0 bg-transparent p-0 text-[12px] text-[#0071E3] hover:underline"
+              @click="
+                router.push({
+                  path: '/v3/settings',
+                  query: { tab: 'quickReplies' },
+                })
+              "
+            >
+              前往「设置 → 话术库」新建或维护 ›
+            </button>
+          </div>
+        </template>
+
+        <template v-else>
         <!-- 联系人头像名片（居中彩色单字大头像 + 名称 + 公司/账号副标题 + 标签药丸） -->
         <div class="flex flex-col items-center gap-2 pb-1 text-center">
           <img
@@ -3593,6 +4136,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
               </button>
             </div>
           </div>
+        </template>
         </template>
       </aside>
     </div>

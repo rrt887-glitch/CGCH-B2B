@@ -330,6 +330,18 @@ export const sendWaMedia = (
     ...(caption ? { caption } : {}),
   });
 
+export const sendWaStoredMedia = (data: {
+  caption?: string;
+  conversationId: number;
+  fileName: string;
+  fileUrl: string;
+  mimeType?: string;
+}) =>
+  requestClient.post<ChannelWaApi.Message>(
+    '/channel/wa/message/send-stored-media',
+    data,
+  );
+
 /** 模板正文里的变量个数：{{1}}、{{2}}… */
 export function templateParamCount(t?: ChannelWaApi.Template) {
   const body = t?.components?.find((c) => c.type === 'BODY')?.text ?? '';

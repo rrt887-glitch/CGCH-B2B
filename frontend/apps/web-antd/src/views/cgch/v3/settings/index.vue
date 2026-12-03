@@ -55,8 +55,8 @@ const groups: HubGroup[] = [
       },
       {
         key: 'quickReplies',
-        label: '快捷回复',
-        icon: 'lucide:zap',
+        label: '话术库',
+        icon: 'lucide:book-marked',
         load: () => import('./quick-replies.vue'),
       },
       {

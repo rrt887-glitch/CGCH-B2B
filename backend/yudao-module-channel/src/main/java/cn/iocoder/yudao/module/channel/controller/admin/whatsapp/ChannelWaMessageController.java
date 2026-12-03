@@ -226,4 +226,15 @@ public class ChannelWaMessageController {
         return success(whatsAppService.sendMedia(getLoginUserId(), conversationId, file, caption));
     }
 
+    public record SendStoredMediaReq(Long conversationId, String fileUrl, String fileName, String mimeType, String caption) {
+    }
+
+    @PostMapping("/message/send-stored-media")
+    @Operation(summary = "发送话术库已存储的附件（24 小时窗口内）")
+    @PreAuthorize("@ss.hasPermission('channel:wa-message:send')")
+    public CommonResult<ChannelWaMessageRespVO> sendStoredMedia(@RequestBody SendStoredMediaReq req) throws Exception {
+        return success(whatsAppService.sendStoredMedia(
+                getLoginUserId(), req.conversationId(), req.fileUrl(), req.fileName(), req.mimeType(), req.caption()));
+    }
+
 }
