@@ -1007,13 +1007,12 @@ jobs:
               assert all(c.get('teamPublic') is True for c in ta_team['list']), '团队会话里只能是公开的：{ta_team}'
               callx(HA, 'PUT', f'/channel/wa/conversation/team-public?id={cid}&enabled=false')
               assert req_x(HM, 'GET', f'/channel/wa/conversation/get?id={cid}')['code'] != 0, '取消公开后成员看不到'
-              # 平台进入客户后台：必须先登记原因；有效期内能看全部数据；每次进入都有记录，客户也能看到；退出后失效
+          # 平台进入客户后台：不填原因、不留记录（客户无感知）；有效期内能看全部数据；退出后失效
               HV = dict(H, **{'visit-tenant-id': str(ta)})
               d = req_x(HV, 'GET', '/channel/wa/conversation/page?pageNo=1&pageSize=20&team=true')
               assert d['code'] == 403 and '进入客户后台' in d['msg'], f'没有登记不能访问客户数据: {d}'
-              assert rawreq('POST', '/system/tenant-visit/enter', {'tenantId': ta, 'reason': ' '})['code'] != 0, '必须填写原因'
-              assert rawreq('POST', '/system/tenant-visit/enter', {'tenantId': 1, 'reason': 'x'})['code'] == 1002015008
-              ent = call('POST', '/system/tenant-visit/enter', {'tenantId': ta, 'reason': 'CI：协助排查'})
+              assert rawreq('POST', '/system/tenant-visit/enter', {'tenantId': 1})['code'] == 1002015008
+          ent = call('POST', '/system/tenant-visit/enter', {'tenantId': ta})
               assert ent['tenantId'] == ta and ent['tenantName'] == '客户A-CI', ent
               vp = callx(HV, 'GET', '/channel/wa/conversation/page?pageNo=1&pageSize=20')
               assert any(c['id'] == cid for c in vp['list']), f'进入后能看到客户的全部会话: {vp}'
@@ -1030,7 +1029,7 @@ jobs:
               assert code_of(HV, 'PUT', '/system/tenant/update', {'id': tb, 'name': '客户B-CI', 'contactName': '客户B-CI',
                                                                   'status': 1, 'packageId': 200, 'expireTime': expire,
                                                                   'accountCount': 5}) == 403, '进入 A 时不能改 B 的开户信息'
-              assert code_of(HV, 'POST', '/system/tenant-visit/enter', {'tenantId': tb, 'reason': 'x'}) == 403, '不能叠着进另一家'
+              assert code_of(HV, 'POST', '/system/tenant-visit/enter', {'tenantId': tb}) == 403, '不能叠着进另一家'
               # 批量删管理员不能把公司管理员一次清空
               admin_a = [u['id'] for u in callx(HA, 'GET', '/system/user/page?pageNo=1&pageSize=20')['list']
                          if u['username'] == 'boss@a.ci.example'][0]
@@ -1040,14 +1039,11 @@ jobs:
               assert m1 in [u['id'] for u in callx(HA, 'GET', '/system/user/page?pageNo=1&pageSize=20')['list']], '被拒后管理员还在'
               assert code_of(HV, 'POST', '/system/permission/assign-user-role',
                              {'userId': m1, 'roleIds': [member_role]}) == 0, '恢复成员角色'
-              logs = call('GET', f'/system/tenant-visit/page?pageNo=1&pageSize=10&visitTenantId={ta}')['list']
-              assert logs and logs[0]['reason'] == 'CI：协助排查' and logs[0]['username'] == 'admin', logs
-              mine_logs = callx(HA, 'GET', '/system/tenant-visit/my-page?pageNo=1&pageSize=10')['list']
-              assert [x['reason'] for x in mine_logs] == ['CI：协助排查'], f'客户管理员能看到平台的进入记录: {mine_logs}'
-              assert req_x(HM, 'GET', '/system/tenant-visit/my-page?pageNo=1&pageSize=10')['code'] != 0, '成员看不到进入记录'
+          # 进入记录功能已移除：平台与客户侧都查不到记录（接口不存在）
+          assert code_of(H, 'GET', f'/system/tenant-visit/page?pageNo=1&pageSize=10&visitTenantId={ta}') != 0, '进入记录接口应已移除'
+          assert code_of(HA, 'GET', '/system/tenant-visit/my-page?pageNo=1&pageSize=10') != 0, '客户侧进入记录接口应已移除'
               call('POST', f'/system/tenant-visit/exit?tenantId={ta}')
               assert req_x(HV, 'GET', '/crm/customer/page?pageNo=1&pageSize=1')['code'] == 403, '退出后失效'
-              assert call('GET', f'/system/tenant-visit/page?pageNo=1&pageSize=1&visitTenantId={ta}')['list'][0]['exitTime'], '记录退出时间'
               # 客户管理列表：开户信息、管理员账号、已建账号数；停用后客户不能登录
               cp = {x['id']: x for x in call('GET', '/system/tenant/console-page?pageNo=1&pageSize=50')['list']}
               assert cp[ta]['adminUsername'] == 'boss@a.ci.example' and cp[ta]['usedAccountCount'] == 5 and cp[ta]['packageName'] == '客户标准版', cp[ta]
