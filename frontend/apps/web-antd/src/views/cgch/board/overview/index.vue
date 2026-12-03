@@ -19,6 +19,10 @@ import { getSimpleUserList } from '#/api/system/user';
 import { countryName } from '#/views/cgch/crm/shared/countries';
 import { crmAvatarBg, crmInitial, fmtMoney } from '#/views/cgch/v3/crm/components/shared';
 import { formatDelta } from './delta';
+import {
+  memberName,
+  missingMemberIds,
+} from './member-name';
 
 defineOptions({ name: 'CgchBoardOverview' });
 
@@ -40,7 +44,14 @@ const userId = ref<number>();
 const loading = ref(false);
 const data = ref<ChannelDashboardApi.Overview>();
 const users = ref<{ id: number; nickname: string }[]>([]);
-const userName = (id: number) => users.value.find((u) => u.id === id)?.nickname ?? `#${id}`;
+/** 成员列表是否已加载完成（未完成时先显示「成员 #id」，不要误标成已删除） */
+const usersLoaded = ref(false);
+const userName = (id: number) =>
+  memberName(users.value, id, usersLoaded.value);
+/** 报表里查不到昵称的成员（已删除 / 停用）：表格下方给脚注说明 */
+const missingMembers = computed(() =>
+  missingMemberIds(data.value?.users ?? [], users.value),
+);
 
 const cur = computed(() => data.value?.current);
 const userOptions = computed(() => {
@@ -263,6 +274,7 @@ watch([days, userId], load);
 watch(isDark, renderCharts);
 onMounted(async () => {
   users.value = (await getSimpleUserList()) as any;
+  usersLoaded.value = true;
   await load();
 });
 </script>
@@ -475,6 +487,14 @@ onMounted(async () => {
             </div>
           </template>
         </Table>
+        <div
+          v-if="missingMembers.length"
+          class="mt-2 px-1 text-[11.5px] text-[#86868B]"
+        >
+          另有 {{ missingMembers.length }}
+          位成员的数据无法显示昵称（已删除、停用或不在当前可见范围），名称显示为「未知成员」；
+          导出 CSV 同样如此。
+        </div>
       </section>
     </Spin>
   </div>
