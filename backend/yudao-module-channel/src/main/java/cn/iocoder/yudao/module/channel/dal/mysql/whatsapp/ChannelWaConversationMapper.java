@@ -9,6 +9,7 @@ import cn.iocoder.yudao.module.channel.dal.dataobject.whatsapp.ChannelWaConversa
 import org.apache.ibatis.annotations.Mapper;
 
 import java.util.Collection;
+import cn.iocoder.yudao.module.channel.util.SqlLikeUtils;
 
 @Mapper
 public interface ChannelWaConversationMapper extends BaseMapperX<ChannelWaConversationDO> {
@@ -130,7 +131,7 @@ public interface ChannelWaConversationMapper extends BaseMapperX<ChannelWaConver
         }
         if (Boolean.TRUE.equals(req.getHighPriority())) q.ge(ChannelWaConversationDO::getPriority, 3);
         if (StrUtil.isNotBlank(req.getKeyword())) {
-            String kw = req.getKeyword().trim();
+            String kw = SqlLikeUtils.escape(req.getKeyword().trim());
             q.and(w -> w.like(ChannelWaConversationDO::getWaId, kw).or()
                     .like(ChannelWaConversationDO::getProfileName, kw).or()
                     .like(ChannelWaConversationDO::getRemarkName, kw));

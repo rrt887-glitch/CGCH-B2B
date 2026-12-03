@@ -9,6 +9,7 @@ import cn.iocoder.yudao.module.channel.dal.dataobject.mail.ChannelMailMessageDO;
 import org.apache.ibatis.annotations.Mapper;
 
 import java.util.Collection;
+import cn.iocoder.yudao.module.channel.util.SqlLikeUtils;
 
 @Mapper
 public interface ChannelMailMessageMapper extends BaseMapperX<ChannelMailMessageDO> {
@@ -28,7 +29,7 @@ public interface ChannelMailMessageMapper extends BaseMapperX<ChannelMailMessage
             default -> q.eq(ChannelMailMessageDO::getFolder, ChannelMailMessageDO.FOLDER_INBOX);
         }
         if (StrUtil.isNotBlank(req.getKeyword())) {
-            String kw = req.getKeyword().trim();
+            String kw = SqlLikeUtils.escape(req.getKeyword().trim());
             q.and(w -> w.like(ChannelMailMessageDO::getSubject, kw).or()
                     .like(ChannelMailMessageDO::getFromAddress, kw).or()
                     .like(ChannelMailMessageDO::getFromName, kw).or()
