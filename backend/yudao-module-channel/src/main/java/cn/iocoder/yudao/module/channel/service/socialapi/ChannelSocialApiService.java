@@ -105,13 +105,24 @@ public class ChannelSocialApiService {
     private String ensureBrand(Long tenantId) {
         ChannelSocialApiBrandDO saved = brandMapper.selectById(tenantId);
         if (saved != null && StrUtil.isNotBlank(saved.getBrandId())) {
-            return saved.getBrandId();
+            // 校验品牌在 SocialAPI 侧是否还存在（后台手动删除、账号切换都会让它失效）
+            try {
+                SocialApiClient.getBrand(props, saved.getBrandId());
+                return saved.getBrandId();
+            } catch (Exception e) {
+                log.warn("[ensureBrand][本地记录的品牌 {} 在 SocialAPI 已不存在，重新创建：{}]",
+                        saved.getBrandId(), e.getMessage());
+            }
         }
         String brandId = SocialApiClient.createBrand(props, "tenant-" + tenantId);
         if (StrUtil.isBlank(brandId)) {
             throw new IllegalStateException("SocialAPI 创建品牌失败");
         }
-        brandMapper.insert(ChannelSocialApiBrandDO.builder().tenantId(tenantId).brandId(brandId).build());
+        if (saved != null) {
+            brandMapper.updateById(new ChannelSocialApiBrandDO().setTenantId(tenantId).setBrandId(brandId));
+        } else {
+            brandMapper.insert(ChannelSocialApiBrandDO.builder().tenantId(tenantId).brandId(brandId).build());
+        }
         return brandId;
     }
 

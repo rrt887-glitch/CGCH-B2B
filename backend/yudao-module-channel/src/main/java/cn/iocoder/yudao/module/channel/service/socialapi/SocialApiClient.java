@@ -74,6 +74,11 @@ public class SocialApiClient {
         return r.path("id").asText("");
     }
 
+    /** 查一个品牌（用于校验本地记录的 brand 是否还在） */
+    public static JsonNode getBrand(ChannelSocialApiProperties cfg, String brandId) {
+        return call(cfg, "GET", "/v1/brands/" + brandId, null);
+    }
+
     /** 发起连接，返回授权地址 */
     public static JsonNode connect(ChannelSocialApiProperties cfg, String platform, String brandId,
             String redirectUri, String state) {
