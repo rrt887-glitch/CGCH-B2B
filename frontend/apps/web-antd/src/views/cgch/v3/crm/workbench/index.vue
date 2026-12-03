@@ -638,10 +638,14 @@ async function applyStageChange(
 async function onInlineStar(row: any) {
   const next = !row.starred;
   row.starred = next;
+  // 列表是 computed 生成的普通对象，直接改它不会触发渲染；同步改源数据才会立即刷新
+  const src = allCustomers.value.find((c: any) => c.id === row.id);
+  if (src) (src as any).starred = next;
   try {
     await toggleCustomerStarred(row.id, next);
   } catch {
     row.starred = !next;
+    if (src) (src as any).starred = !next;
   }
 }
 

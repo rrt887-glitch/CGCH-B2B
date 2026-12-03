@@ -137,6 +137,11 @@ public class ChannelResearchService {
         String name = StrUtil.blankToDefault(StrUtil.trimToNull(companyName),
                 customer != null ? StrUtil.blankToDefault(customer.getCompanyName(), customer.getName())
                         : clue != null ? StrUtil.blankToDefault(clue.getCompanyName(), clue.getName()) : null);
+        // 去重：同一对象短时间内已有进行中/已完成记录时，直接返回旧的，避免重复刷记录
+        ChannelResearchDO dup = findRecentDuplicate(site, customerId, clueId);
+        if (dup != null) {
+            return dup.getId();
+        }
         ChannelResearchDO r = ChannelResearchDO.builder().companyName(StrUtil.maxLength(name, 200)).website(site).facebookUrl(fb).linkedinUrl(li)
                 .customerId(customerId).clueId(clueId).status(ChannelResearchDO.STATUS_RUNNING).userId(userId).build();
         channelResearchMapper.insert(r);
@@ -144,11 +149,41 @@ public class ChannelResearchService {
         executor.submit(() -> {
             try {
                 TenantUtils.execute(tenantId, () -> run(r.getId()));
+                // run 内部有兜底，但线程异常/任务被丢弃时状态可能仍停在 running
+                ChannelResearchDO now = channelResearchMapper.selectById(r.getId());
+                if (now != null && ChannelResearchDO.STATUS_RUNNING.equals(now.getStatus())) {
+                    fail(r.getId(), "背调异常中断，请重新发起");
+                }
             } catch (Exception e) {
                 log.warn("[create][背调({}) 执行失败] {}", r.getId(), e.getMessage());
+                fail(r.getId(), "背调失败：" + StrUtil.maxLength(StrUtil.nullToEmpty(e.getMessage()), 200));
             }
         });
         return r.getId();
+    }
+
+    /** 找 24 小时内同一官网/客户/线索的记录（running 或 done） */
+    private ChannelResearchDO findRecentDuplicate(String site, Long customerId, Long clueId) {
+        try {
+            java.time.LocalDateTime since = java.time.LocalDateTime.now().minusHours(24);
+            java.util.List<ChannelResearchDO> list = channelResearchMapper.selectList(
+                    new LambdaQueryWrapperX<ChannelResearchDO>()
+                            .eqIfPresent(ChannelResearchDO::getCustomerId, customerId)
+                            .eqIfPresent(ChannelResearchDO::getClueId, clueId)
+                            .in(ChannelResearchDO::getStatus, java.util.List.of(ChannelResearchDO.STATUS_RUNNING,
+                                    ChannelResearchDO.STATUS_DONE))
+                            .gt(ChannelResearchDO::getCreateTime, since)
+                            .orderByDesc(ChannelResearchDO::getId)
+                            .last("LIMIT 20"));
+            for (ChannelResearchDO x : list) {
+                if (java.util.Objects.equals(site, x.getWebsite())) {
+                    return x;
+                }
+            }
+        } catch (Exception e) {
+            log.warn("[findRecentDuplicate] {}", e.getMessage());
+        }
+        return null;
     }
 
     private void fail(Long id, String reason) {
@@ -457,7 +492,24 @@ public class ChannelResearchService {
     }
 
     public PageResult<ChannelResearchDO> page(PageParam req, Long customerId, Long clueId) {
+        markStuckAsFailed();
         return channelResearchMapper.selectPage(req, customerId, clueId, null);
+    }
+
+    /** 执行线程丢失/异常时 running 会一直停住；超过 10 分钟的统一标记失败 */
+    private void markStuckAsFailed() {
+        try {
+            java.time.LocalDateTime deadline = java.time.LocalDateTime.now().minusMinutes(10);
+            java.util.List<ChannelResearchDO> stuck = channelResearchMapper.selectList(
+                    new LambdaQueryWrapperX<ChannelResearchDO>()
+                            .eq(ChannelResearchDO::getStatus, ChannelResearchDO.STATUS_RUNNING)
+                            .lt(ChannelResearchDO::getCreateTime, deadline));
+            for (ChannelResearchDO x : stuck) {
+                fail(x.getId(), "背调超时（超过 10 分钟未完成），请重新发起");
+            }
+        } catch (Exception e) {
+            log.warn("[markStuckAsFailed] {}", e.getMessage());
+        }
     }
 
     /** 每个客户最近一次背调（客户列表「背调结果」列） */
@@ -465,6 +517,7 @@ public class ChannelResearchService {
         if (customerIds == null || customerIds.isEmpty()) {
             return List.of();
         }
+        markStuckAsFailed();
         List<ChannelResearchDO> all = channelResearchMapper.selectList(new LambdaQueryWrapperX<ChannelResearchDO>()
                 .in(ChannelResearchDO::getCustomerId, customerIds).orderByDesc(ChannelResearchDO::getId));
         Map<Long, ChannelResearchDO> latest = new LinkedHashMap<>();

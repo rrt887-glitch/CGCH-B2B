@@ -53,6 +53,12 @@ public final class LeadInference {
             "163.com", "126.com", "sina.com", "foxmail.com", "mail.ru", "yandex.ru", "yandex.com", "gmx.de",
             "gmx.net", "web.de", "protonmail.com", "proton.me", "zoho.com");
 
+    /** 社交平台 / 通知邮箱域名：不是企业官网，不能用来推断客户官网、也不该触发背调 */
+    private static final Set<String> SOCIAL_MAIL = Set.of("instagram.com", "mail.instagram.com", "facebook.com",
+            "facebookmail.com", "mail.facebook.com", "linkedin.com", "e.linkedin.com", "tiktok.com",
+            "mail.tiktok.com", "threads.net", "twitter.com", "x.com", "youtube.com", "pinterest.com",
+            "snapchat.com", "discord.com", "whatsapp.com", "telegram.org", "google.com", "notifications.google.com");
+
     /** 按区号推断国家：取最长匹配的前缀 */
     public static String countryFromPhone(String digits) {
         if (StrUtil.isBlank(digits)) {
@@ -79,6 +85,13 @@ public final class LeadInference {
         }
         if (FREE_MAIL.contains(domain)) {
             return true;
+        }
+        // 子域名（如 cn.instagram.com）：父域是社交平台也按免费邮箱处理
+        String[] parts = domain.split("\\.");
+        for (int i = 1; i < parts.length - 1; i++) {
+            if (SOCIAL_MAIL.contains(String.join(".", java.util.Arrays.copyOfRange(parts, i, parts.length)))) {
+                return true;
+            }
         }
         // yahoo.co.uk、hotmail.fr、outlook.de 这类国家版本
         String head = domain.contains(".") ? domain.substring(0, domain.indexOf('.')) : domain;
