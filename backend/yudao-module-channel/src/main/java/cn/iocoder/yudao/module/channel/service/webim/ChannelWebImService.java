@@ -71,7 +71,7 @@ public class ChannelWebImService {
         }
         ChannelWaAccountDO a = ChannelWaAccountDO.builder().userId(userId).platform(ChannelWaAccountDO.PLATFORM_WEB)
                 .authType(ChannelWaAccountDO.AUTH_MANUAL).name(StrUtil.maxLength(name.trim(), 60)).displayPhone(d)
-                .phoneNumberId("web_" + IdUtil.fastSimpleUUID()).verifyToken("-").enabled(true).build();
+                .phoneNumberId("web_" + IdUtil.fastSimpleUUID()).verifyToken(IdUtil.fastSimpleUUID()).enabled(true).build();
         accountMapper.insert(a);
         return a.getId();
     }

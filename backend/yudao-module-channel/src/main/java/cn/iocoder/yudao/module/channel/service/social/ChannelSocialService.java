@@ -147,7 +147,8 @@ public class ChannelSocialService {
                     .eq(ChannelWaAccountDO::getPlatform, platform).eq(ChannelWaAccountDO::getPhoneNumberId, fAccountId));
             ChannelWaAccountDO a = ChannelWaAccountDO.builder().platform(platform).authType(ChannelWaAccountDO.AUTH_OAUTH)
                     .phoneNumberId(fAccountId).displayPhone(fName).name(fName).accessToken(fRefresh)
-                    .verifyToken("-").enabled(true).build();
+                    // 回调配置里要展示真令牌，Meta 后台验证时用它；历史账号的「-」由 ensureVerifyToken 懒补齐
+                    .verifyToken(cn.hutool.core.util.IdUtil.fastSimpleUUID()).enabled(true).build();
             if (old == null) {
                 a.setUserId(userId);
                 channelWaAccountMapper.insert(a);

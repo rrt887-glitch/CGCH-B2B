@@ -59,6 +59,12 @@ const accounts = ref<ChannelWaApi.Account[]>([]);
 const origin = window.location.origin;
 const webhookUrl = (a: ChannelWaApi.Account) => `${origin}${a.webhookPath}`;
 
+/** 展示用的验证令牌：空值 / 历史占位符「-」都视为未生成 */
+const verifyTokenOf = (a?: ChannelWaApi.Account) => {
+  const t = (a?.verifyToken ?? '').trim();
+  return t && t !== '-' ? t : '';
+};
+
 const columns = [
   { title: '账号', key: 'phone' },
   { title: '启用', key: 'enabled', width: 80 },
@@ -346,7 +352,21 @@ defineExpose({ openForm, connect, connectOfficial, accounts, load, toggle, remov
           </li>
           <li>
             验证令牌填写：
-            <TypographyParagraph copyable class="!mb-0 rounded bg-gray-100 px-2 py-1 font-mono">{{ guide.verifyToken }}</TypographyParagraph>
+            <TypographyParagraph
+              v-if="verifyTokenOf(guide)"
+              copyable
+              class="!mb-0 rounded bg-gray-100 px-2 py-1 font-mono"
+            >
+              {{ verifyTokenOf(guide) }}
+            </TypographyParagraph>
+            <!-- 历史账号的令牌可能是空 / 占位符「-」：后端会在列表接口里自动补生成，
+                 这里给出可解释的兜底，避免用户看到空白代码块不知道怎么填 -->
+            <div
+              v-else
+              class="rounded bg-amber-50 px-2 py-1 text-xs text-amber-700"
+            >
+              验证令牌尚未生成：请先关闭弹窗并刷新页面（后端会自动补生成）；仍为空请联系管理员
+            </div>
           </li>
           <li v-if="platformOf(guide) === 'whatsapp'">点击「验证并保存」，然后在 Webhook 字段里订阅 <b>messages</b>。</li>
           <li v-else>点击「验证并保存」，订阅 <b>messages</b>、<b>messaging_postbacks</b>、<b>message_echoes</b>、<b>message_reads</b>，并把主页添加到订阅列表。</li>

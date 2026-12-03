@@ -267,6 +267,8 @@ public class ChannelWhatsAppService {
                     ? "/admin-api/channel/meta/webhook" : "/admin-api/channel/whatsapp/webhook/" + a.getId());
             vo.setHasAccessToken(StrUtil.isNotBlank(a.getAccessToken()));
             vo.setHasAppSecret(StrUtil.isNotBlank(a.getAppSecret()));
+            // 回调配置弹窗要用这个值去 Meta 后台验证，不能是空或「-」
+            vo.setVerifyToken(ensureVerifyToken(a));
             return vo;
         }).toList();
     }
@@ -325,9 +327,34 @@ public class ChannelWhatsAppService {
     // ==================== Webhook ====================
 
     /** Meta 配置回调地址时的验证：令牌匹配则返回 challenge，否则返回 null */
+    /**
+     * 取号码的 Webhook 验证令牌；历史上 SocialAPI / 官网 IM 账号建库时写的是占位符「-」，
+     * 导致「回调配置」弹窗里令牌为空、Meta 后台无法点「验证并保存」。
+     * 这里对空值/「-」懒生成一次真令牌并落库，之后再读就是真值。
+     */
+    public String ensureVerifyToken(ChannelWaAccountDO a) {
+        if (a == null) {
+            return null;
+        }
+        String cur = a.getVerifyToken();
+        if (StrUtil.isNotBlank(cur) && !"-".equals(cur.trim())) {
+            return cur;
+        }
+        String token = IdUtil.fastSimpleUUID();
+        ChannelWaAccountDO upd = new ChannelWaAccountDO();
+        upd.setId(a.getId());
+        upd.setVerifyToken(token);
+        accountMapper.updateById(upd);
+        a.setVerifyToken(token);
+        log.info("[verifyToken] 为号码 {} 生成 Webhook 验证令牌", a.getId());
+        return token;
+    }
+
     public String verifyWebhook(Long accountId, String mode, String token, String challenge) {
         ChannelWaAccountDO a = TenantUtils.executeIgnore(() -> accountMapper.selectById(accountId));
-        if (a == null || !"subscribe".equals(mode) || StrUtil.isBlank(token) || !token.equals(a.getVerifyToken())) {
+        if (a == null || !"subscribe".equals(mode) || StrUtil.isBlank(token)
+                || StrUtil.isBlank(a.getVerifyToken()) || "-".equals(a.getVerifyToken().trim())
+                || !token.equals(a.getVerifyToken())) {
             return null;
         }
         return challenge;
