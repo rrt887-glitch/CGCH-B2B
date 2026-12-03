@@ -107,11 +107,22 @@ public class ChannelSocialApiService {
         if (saved != null && StrUtil.isNotBlank(saved.getBrandId())) {
             // 校验品牌在 SocialAPI 侧是否还存在（后台手动删除、账号切换都会让它失效）
             try {
-                SocialApiClient.getBrand(props, saved.getBrandId());
-                return saved.getBrandId();
+                JsonNode list = SocialApiClient.listBrands(props);
+                boolean exists = false;
+                for (JsonNode b : list.path("data")) {
+                    if (saved.getBrandId().equals(b.path("id").asText())) {
+                        exists = true;
+                        break;
+                    }
+                }
+                if (exists) {
+                    return saved.getBrandId();
+                }
+                log.warn("[ensureBrand][本地记录的品牌 {} 在 SocialAPI 已不存在，重新创建]", saved.getBrandId());
             } catch (Exception e) {
-                log.warn("[ensureBrand][本地记录的品牌 {} 在 SocialAPI 已不存在，重新创建：{}]",
-                        saved.getBrandId(), e.getMessage());
+                // 查询失败时不要乱建品牌，先用本地记录（避免网络抖动导致品牌翻倍）
+                log.warn("[ensureBrand][查询品牌失败，沿用本地记录 {}：{}]", saved.getBrandId(), e.getMessage());
+                return saved.getBrandId();
             }
         }
         String brandId = SocialApiClient.createBrand(props, "tenant-" + tenantId);

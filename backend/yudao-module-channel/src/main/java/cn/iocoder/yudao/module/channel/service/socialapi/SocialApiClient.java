@@ -74,9 +74,9 @@ public class SocialApiClient {
         return r.path("id").asText("");
     }
 
-    /** 查一个品牌（用于校验本地记录的 brand 是否还在） */
-    public static JsonNode getBrand(ChannelSocialApiProperties cfg, String brandId) {
-        return call(cfg, "GET", "/v1/brands/" + brandId, null);
+    /** 列出全部品牌（SocialAPI 没有单查接口，只能列表后比对） */
+    public static JsonNode listBrands(ChannelSocialApiProperties cfg) {
+        return call(cfg, "GET", "/v1/brands", null);
     }
 
     /** 发起连接，返回授权地址 */
