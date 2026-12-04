@@ -5027,6 +5027,25 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
   border-radius: 18px 18px 5px 18px;
   box-shadow: 0 3px 12px rgb(92 86 230 / 22%);
 }
+
+/* 蓝色 / 渐变气泡里选中文字：全局选中色是「蓝色 20%」，铺在蓝底上几乎看不出来，
+   改成浅蓝底 + 深蓝字，选中范围一眼可见（复制聊天内容时尤其需要） */
+.im-bubble--out::selection,
+.im-bubble--out ::selection,
+.im-bubble--ai::selection,
+.im-bubble--ai ::selection {
+  color: #003a70;
+  background: #d6ecff;
+}
+
+/* 深色主题下白字气泡的选中色再亮一点，保证对比 */
+.dark .im-bubble--out::selection,
+.dark .im-bubble--out ::selection,
+.dark .im-bubble--ai::selection,
+.dark .im-bubble--ai ::selection {
+  color: #002b52;
+  background: #b9dcff;
+}
 .apple-im .im-composer {
   flex-shrink: 0;
   max-height: 52%;
