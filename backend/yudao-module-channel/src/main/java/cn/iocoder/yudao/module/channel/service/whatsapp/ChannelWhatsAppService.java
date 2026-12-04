@@ -250,13 +250,23 @@ public class ChannelWhatsAppService {
         return listAccounts(userId, false);
     }
 
+    /** 已下线渠道（Unipile / LinkedIn / Telegram）的历史账号：不再展示，避免会话页出现重复/无效渠道 */
+    private static boolean isLegacyAccount(ChannelWaAccountDO a) {
+        if (a == null) {
+            return false;
+        }
+        return ChannelWaAccountDO.AUTH_UNIPILE.equals(StrUtil.blankToDefault(a.getAuthType(), ""))
+                || ChannelWaAccountDO.PLATFORM_LINKEDIN.equals(StrUtil.blankToDefault(a.getPlatform(), ""))
+                || ChannelWaAccountDO.PLATFORM_TELEGRAM.equals(StrUtil.blankToDefault(a.getPlatform(), ""));
+    }
+
     public List<ChannelWaAccountRespVO> listAccounts(Long userId, boolean mineOnly) {
         List<ChannelWaAccountDO> rows = mineOnly
                 ? accountMapper.selectList(new LambdaQueryWrapperX<ChannelWaAccountDO>()
                         .eq(ChannelWaAccountDO::getUserId, userId))
                 : visibleAccounts(userId);
         Map<Long, String> names = new HashMap<>();
-        return rows.stream().map(a -> {
+        return rows.stream().filter(a -> !isLegacyAccount(a)).map(a -> {
             ChannelWaAccountRespVO vo = BeanUtils.toBean(a, ChannelWaAccountRespVO.class);
             vo.setUserId(a.getUserId());
             if (a.getUserId() != null) {
@@ -1338,8 +1348,10 @@ public class ChannelWhatsAppService {
         Collection<Long> accountIds = one
                 ? List.of(req.getAccountId())
                 : allScope
-                    ? accountMapper.selectList().stream().map(ChannelWaAccountDO::getId).toList()
-                    : accountMapper.selectListByUserId(userId).stream().map(ChannelWaAccountDO::getId).toList();
+                    ? accountMapper.selectList().stream().filter(x -> !isLegacyAccount(x))
+                            .map(ChannelWaAccountDO::getId).toList()
+                    : accountMapper.selectListByUserId(userId).stream().filter(x -> !isLegacyAccount(x))
+                            .map(ChannelWaAccountDO::getId).toList();
         if (accountIds.isEmpty()) {
             accountIds = List.of(-1L); // 自己没有号码，但可能有别人转交过来的会话
         }
@@ -1746,7 +1758,8 @@ public class ChannelWhatsAppService {
 
     /** 收件箱数量：我的会话各状态、团队进行中、每个号码的未读（只算未归档的） */
     public ChannelWaInboxCountsRespVO getInboxCounts(Long userId) {
-        List<Long> mine = accountMapper.selectListByUserId(userId).stream().map(ChannelWaAccountDO::getId).toList();
+        List<Long> mine = accountMapper.selectListByUserId(userId).stream().filter(x -> !isLegacyAccount(x))
+                .map(ChannelWaAccountDO::getId).toList();
         Collection<Long> accountIds = mine.isEmpty() ? List.of(-1L) : mine;
         ChannelWaInboxCountsRespVO r = new ChannelWaInboxCountsRespVO();
         for (String st : List.of(ChannelWaConversationDO.STATUS_OPEN, ChannelWaConversationDO.STATUS_PENDING, ChannelWaConversationDO.STATUS_RESOLVED)) {

@@ -196,7 +196,15 @@ const channelPills = computed(() => {
       color: PLATFORM_COLOR[p] || '#007AFF',
     });
   }
-  return list;
+  // 防御性去重：同一个账号只出一个胶囊（历史数据可能残留重复账号）
+  const seenPill = new Set<string>();
+  return list.filter((x) => {
+    if (seenPill.has(x.value)) {
+      return false;
+    }
+    seenPill.add(x.value);
+    return true;
+  });
 });
 
 const mailAccountPills = computed(() => [
