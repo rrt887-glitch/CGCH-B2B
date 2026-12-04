@@ -2278,7 +2278,18 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
       </Empty>
     </div>
 
-    <div v-else class="im-panes flex h-full gap-3">
+    <div v-else class="im-panes relative flex h-full gap-3">
+      <!-- 实时连接状态：断线时整页可见，重连后自动消失（不依赖是否选中了某个会话） -->
+      <div
+        v-if="!live"
+        class="im-live-banner"
+        role="status"
+        aria-live="polite"
+      >
+        <span class="im-live-banner__dot"></span>
+        <span>实时连接已断开，正在重连…（期间每 10 秒自动刷新）</span>
+      </div>
+
       <!-- 会话列表 -->
       <div
         class="im-list flex shrink-0 flex-col overflow-hidden rounded-xl border border-solid border-[#E5E5EA] bg-white"
@@ -2828,18 +2839,10 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                     : '实时推送未连接，正在自动重连；期间每 10 秒刷新兜底'
                 "
               >
-                <span class="flex items-center gap-1.5">
-                  <span
-                    class="inline-block size-2 rounded-full"
-                    :class="live ? 'bg-[#34C759]' : 'bg-[#D1D1D6]'"
-                  ></span>
-                  <span
-                    v-if="!live"
-                    class="text-[11.5px] font-medium text-[#FF9F0A]"
-                  >
-                    实时连接中断，正在重连…
-                  </span>
-                </span>
+                <span
+                  class="inline-block size-2 rounded-full"
+                  :class="live ? 'bg-[#34C759]' : 'bg-[#D1D1D6]'"
+                ></span>
               </Tooltip>
 
               <label
@@ -4682,6 +4685,38 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
 .apple-im {
   height: 100%;
   color: #1d1d1f;
+}
+
+/* 实时连接断开的整页提示条：橙色、轻量、重连后消失 */
+.im-live-banner {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  z-index: 40;
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  max-width: calc(100% - 24px);
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #8a5200;
+  white-space: nowrap;
+  pointer-events: none;
+  background: #fff4e0;
+  border: 0.5px solid rgb(255 149 0 / 45%);
+  border-radius: 999px;
+  box-shadow: 0 4px 14px rgb(0 0 0 / 8%);
+  transform: translateX(-50%);
+  animation: ap-fade-up 200ms var(--ap-ease-out) both;
+}
+
+.im-live-banner__dot {
+  width: 6px;
+  height: 6px;
+  background: #ff9500;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px rgb(255 149 0 / 20%);
 }
 .apple-im .im-panes {
   gap: 0;
