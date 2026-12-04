@@ -108,6 +108,7 @@ import {
   parseDealBoard,
   PIPELINE_STAGES,
 } from './deal-meta';
+import { cleanTriagePreview } from './triage-note';
 
 interface TimelineChannelItem {
   ai?: boolean;
@@ -180,6 +181,34 @@ const timelineLoading = ref(false);
 const channelItems = ref<TimelineChannelItem[]>([]);
 const followUpItems = ref<any[]>([]);
 const streamFilter = ref<'all' | 'followup' | 'message' | 'stage'>('all');
+const expandedStreamKeys = reactive<Record<string, boolean>>({});
+function cleanStreamText(raw?: null | string): string {
+  return cleanTriagePreview(raw) || '—';
+}
+function isLongStreamText(raw?: null | string): boolean {
+  const s = cleanStreamText(raw);
+  return s.length > 180 || s.split(/\r?\n/).length > 4;
+}
+function toggleStreamExpand(key: string) {
+  expandedStreamKeys[key] = !expandedStreamKeys[key];
+}
+function researchTypeLabel(report: any): string {
+  if (report?.buyerKind?.kind === 'end_user') return '🏭 终端品牌 / 制造客户';
+  if (report?.buyerKind?.kind === 'trader') return '🚢 进口批发 / 分销商';
+  const raw = String(report?.businessType || '').trim();
+  if (!raw) return '🌐 海外采购商';
+  const map: Record<string, string> = {
+    other: '🌐 综合类海外企业',
+    manufacturer: '🏭 生产制造商',
+    wholesaler: '🚢 进口批发商',
+    distributor: '🚢 区域分销商',
+    retailer: '🛍️ 零售商',
+    brand: '🏷️ 品牌商',
+    importer: '🚢 进口贸易商',
+    ecommerce: '🛒 跨境电商卖家',
+  };
+  return map[raw.toLowerCase()] || raw;
+}
 const followNote = ref('');
 /** 每个客户各留一份未保存的跟进草稿，切回来还在，但绝不串到别的客户 */
 const followDrafts = new Map<number, string>();
@@ -1837,11 +1866,25 @@ defineExpose({
                     </div>
 
                     <div v-if="item.subject" class="mt-1 text-[12.5px] font-semibold text-[#1D1D1F]">
-                      主题：{{ item.subject }}
+                      主题：{{ cleanStreamText(item.subject) }}
                     </div>
-                    <div class="mt-1 whitespace-pre-wrap break-words text-[13px] leading-relaxed text-[#2C2C2E]">
-                      {{ item.content || '—' }}
+                    <div
+                      class="mt-1 whitespace-pre-wrap break-words text-[13px] leading-relaxed text-[#2C2C2E]"
+                      :class="{
+                        'line-clamp-4':
+                          isLongStreamText(item.content) && !expandedStreamKeys[item.id],
+                      }"
+                    >
+                      {{ cleanStreamText(item.content) }}
                     </div>
+                    <button
+                      v-if="isLongStreamText(item.content)"
+                      type="button"
+                      class="mt-1 cursor-pointer border-none bg-transparent p-0 text-[11.5px] font-semibold text-[#0071E3] hover:underline"
+                      @click="toggleStreamExpand(item.id)"
+                    >
+                      {{ expandedStreamKeys[item.id] ? '收起内容 ▴' : '展开全文 ▾' }}
+                    </button>
                     <div
                       v-if="item.nextTime && dayjs(item.nextTime).isValid()"
                       class="mt-1.5 text-[11px] text-[#0071E3]"
@@ -1900,13 +1943,7 @@ defineExpose({
                 <div class="rounded-xl bg-[#F8F8FA] p-3.5">
                   <div class="mb-1.5 flex flex-wrap items-center gap-2">
                     <span class="rounded-md bg-[#E8F2FF] px-2 py-0.5 text-[11.5px] font-semibold text-[#0071E3]">
-                      {{
-                        latestResearch.report.buyerKind?.kind === 'end_user'
-                          ? '🏭 终端品牌 / 制造客户'
-                          : latestResearch.report.buyerKind?.kind === 'trader'
-                            ? '🚢 进口批发 / 分销商'
-                            : latestResearch.report.businessType || '海外采购商'
-                      }}
+                      {{ researchTypeLabel(latestResearch.report) }}
                     </span>
                     <span
                       v-if="latestResearch.report.scale"

@@ -208,7 +208,7 @@ defineExpose({ reload: loadPool });
           v-model:value="keyword"
           allow-clear
           placeholder="搜索公海客户名 / 公司…"
-          class="w-60"
+          class="!w-60 max-w-full shrink-0"
           @press-enter="() => { pager.no = 1; loadPool(); }"
         >
           <template #prefix>
@@ -222,7 +222,7 @@ defineExpose({ reload: loadPool });
           option-filter-prop="label"
           placeholder="全部国家/地区"
           :options="COUNTRY_OPTIONS"
-          class="w-44"
+          class="!w-44 shrink-0"
           @change="() => { pager.no = 1; loadPool(); }"
         />
         <button

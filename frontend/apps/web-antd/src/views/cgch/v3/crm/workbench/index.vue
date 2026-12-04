@@ -94,6 +94,7 @@ import OrdersPanel from './orders-panel.vue';
 import PoolPanel from './pool-panel.vue';
 import QuickOrderModal from './quick-order-modal.vue';
 import TriageDrawer from './triage-drawer.vue';
+import { cleanTriagePreview } from './triage-note';
 
 defineOptions({ name: 'CgchCrmWorkbench' });
 
@@ -1069,25 +1070,25 @@ function tagColorById(id: number) {
   return tags.value.find((t) => t.id === id)?.color || '#0071E3';
 }
 
-/** 商务黑板列展示的文本：优先产品/条款，其次来信原文，方便截断与悬浮全文 */
+/** 商务黑板列展示的文本：优先产品/条款，其次来信原文，自动清洗残留 HTML 实体 */
 function boardCellText(record: any) {
-  return (
+  const raw =
     record._board?.productQty ||
     record._board?.quoteTerms ||
     record.contactLastContent ||
-    '—'
-  );
+    '';
+  return cleanTriagePreview(raw) || '—';
 }
 
 const tableColumns = [
-  { title: '客户 / 公司', key: 'buyer', width: 240 },
+  { title: '客户 / 公司', key: 'buyer', width: 235 },
   { title: '国家与当地时间', key: 'country', width: 155 },
-  { title: '当前阶段', key: 'stage', width: 130 },
+  { title: '当前阶段', key: 'stage', width: 125 },
   { title: '意向产品 / 预估金额', key: 'board', width: 215 },
-  { title: 'AI 背调', key: 'research', width: 120 },
-  { title: '下次跟进提醒', key: 'next', width: 145 },
+  { title: 'AI 背调', key: 'research', width: 110 },
+  { title: '下次跟进提醒', key: 'next', width: 160 },
   { title: '负责人', key: 'owner', width: 85 },
-  { title: '快捷操作', key: 'quick', width: 215, align: 'right' as const },
+  { title: '快捷操作', key: 'quick', width: 210, align: 'right' as const, fixed: 'right' as const },
 ];
 
 watch(
@@ -1490,8 +1491,8 @@ onBeforeUnmount(() => {
           <Input
             v-model:value="keyword"
             allow-clear
-            placeholder="搜索客户、公司、产品、国家、电话…"
-            class="w-52"
+            placeholder="搜索客户、公司、产品、电话…"
+            class="!w-52 shrink-0"
           >
             <template #prefix>
               <IconifyIcon icon="lucide:search" class="size-3.5 text-[#86868B]" />
@@ -2040,6 +2041,7 @@ onBeforeUnmount(() => {
             :columns="tableColumns"
             :data-source="filteredCustomers"
             :row-key="(r: any) => r.id"
+            :scroll="{ x: 1180 }"
             :row-selection="{
               selectedRowKeys: selectedIds,
               onChange: (keys: any[]) => {
@@ -2798,17 +2800,18 @@ onBeforeUnmount(() => {
   background: #0077ed;
 }
 
-/* 阶段筛选条 */
+/* 阶段筛选条：单行紧凑横排（窄屏支持平滑横滑，避免 2 行挤压下方客户列表） */
 .wb-funnel {
   display: grid;
-  grid-template-columns: repeat(8, minmax(115px, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(8, minmax(112px, 1fr));
+  gap: 7px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-bottom: 2px;
 }
 
-@media (max-width: 1360px) {
-  .wb-funnel {
-    grid-template-columns: repeat(4, minmax(140px, 1fr));
-  }
+.wb-funnel::-webkit-scrollbar {
+  display: none;
 }
 
 .wb-stage-pill {
@@ -2816,15 +2819,15 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 3px;
-  min-height: 48px;
-  padding: 9px 12px;
+  gap: 2px;
+  min-height: 44px;
+  padding: 7px 11px;
   overflow: hidden;
   text-align: left;
   cursor: pointer;
-  background: rgb(255 255 255 / 92%);
+  background: rgb(255 255 255 / 94%);
   border: 1px solid rgb(60 60 67 / 8%);
-  border-radius: 13px;
+  border-radius: 12px;
   box-shadow: 0 1px 2px rgb(0 0 0 / 3%);
   transition: all 0.16s ease;
 }
@@ -2884,12 +2887,18 @@ onBeforeUnmount(() => {
   font-variant-numeric: tabular-nums;
 }
 
-/* 筛选条 */
+/* 筛选条：统一收进一张轻透白底工具条，视觉更有秩序 */
 .wb-filter-bar {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   align-items: center;
+  padding: 7px 10px;
+  background: rgb(255 255 255 / 88%);
+  backdrop-filter: blur(14px);
+  border: 0.5px solid rgb(60 60 67 / 9%);
+  border-radius: 13px;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 3%);
 }
 
 .wb-scope-seg {
@@ -3016,9 +3025,9 @@ onBeforeUnmount(() => {
   min-height: 500px;
   max-height: calc(100vh - 236px);
   padding: 10px;
-  background: rgb(235 235 240 / 62%);
-  border: 1px solid rgb(60 60 67 / 7%);
-  border-radius: 16px;
+  background: rgb(238 240 245 / 72%);
+  border: 0.5px solid rgb(60 60 67 / 8%);
+  border-radius: 15px;
   transition: all 0.16s ease;
 }
 
@@ -3184,12 +3193,14 @@ onBeforeUnmount(() => {
 /* 直观的跟进提醒胶囊按钮 */
 .wb-remind-btn {
   display: inline-flex;
+  flex-shrink: 0;
   gap: 4px;
   align-items: center;
-  height: 23px;
+  height: 24px;
   padding: 0 8px;
   font-size: 11px;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
   border: none;
   border-radius: 6px;

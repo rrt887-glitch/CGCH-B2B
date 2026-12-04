@@ -149,7 +149,7 @@ defineExpose({ reload: loadOrders, exportExcel: handleExport });
         v-model:value="keyword"
         allow-clear
         placeholder="搜索 PI 编号、订单摘要…"
-        class="w-72"
+        class="!w-72 max-w-full shrink-0"
         @press-enter="() => { pager.no = 1; loadOrders(); }"
       >
         <template #prefix>
