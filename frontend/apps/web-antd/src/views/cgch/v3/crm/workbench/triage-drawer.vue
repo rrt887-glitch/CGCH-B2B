@@ -38,6 +38,9 @@ import { getResearch, getResearchPage } from '#/api/channel/research';
 import { deleteClue, getClue, getCluePage, transformClue } from '#/api/crm/clue';
 import { transferCustomer, updateCustomerStage } from '#/api/crm/customer';
 import { getSimpleUserList } from '#/api/system/user';
+import { getWaAccountList } from '#/api/channel/whatsapp';
+
+import { digitsOf, isOwnNumber } from './triage-own-number';
 import {
   countryName,
   crmAvatarBg,
@@ -105,8 +108,21 @@ const userOptions = computed(() => [
   })),
 ]);
 
+/**
+ * 本公司已接入的 WhatsApp 号码（含国家码），用于过滤「同事之间互发消息」被误建的待甄别线索。
+ * 后端已经拦截新的内部对话，这里兜底历史遗留数据（LEAD-01）。
+ */
+const ownNumberDigits = ref<Set<string>>(new Set());
+
 const untransformed = computed(() =>
-  rawList.value.filter((item) => !item.transformStatus),
+  rawList.value.filter(
+    (item) =>
+      !item.transformStatus &&
+      !isOwnNumber(
+        [item.whatsapp, item.mobile, item.telephone],
+        ownNumberDigits.value,
+      ),
+  ),
 );
 
 const intentCounts = computed(() => {
@@ -550,7 +566,21 @@ function onKeydown(e: KeyboardEvent) {
   emit('update:open', false);
 }
 
+async function ensureOwnNumbers() {
+  if (ownNumberDigits.value.size > 0) return;
+  const accounts = await getWaAccountList({}).catch(() => [] as any[]);
+  const set = new Set<string>();
+  for (const a of accounts || []) {
+    for (const v of [a.displayPhone, a.phoneNumberId, (a as any).phone]) {
+      const d = digitsOf(v);
+      if (d.length >= 8) set.add(d);
+    }
+  }
+  ownNumberDigits.value = set;
+}
+
 onMounted(() => {
+  void ensureOwnNumbers();
   if (props.open) void ensureUsers();
   window.addEventListener('keydown', onKeydown, true);
 });

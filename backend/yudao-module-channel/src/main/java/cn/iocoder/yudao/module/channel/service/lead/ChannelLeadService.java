@@ -43,6 +43,8 @@ import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
+import static cn.iocoder.yudao.module.channel.enums.ErrorCodeConstants.AI_LLM_FAIL;
 /**
  * 全渠道进线智能初筛与自动建档服务：
  * 1. 先查重已有正式客户（按邮箱 / WhatsApp 号码），老客户来信直接挂载客户档案并刷新最近联系时间；
@@ -278,6 +280,33 @@ public class ChannelLeadService {
         return d.length() >= 7 ? "+" + d : null;
     }
 
+    /**
+     * 清理内部号码对话误建的待甄别线索：只删「还没转客户」的线索，已转化的不动。
+     */
+    private void cleanupInternalClue(ChannelWaConversationDO c) {
+        List<CrmClueDO> candidates = new ArrayList<>();
+        if (c.getClueId() != null) {
+            CrmClueDO bound = crmClueMapper.selectById(c.getClueId());
+            if (bound != null) {
+                candidates.add(bound);
+            }
+        }
+        CrmClueDO byPhone = findClueByWhatsapp(c.getWaId());
+        if (byPhone != null && candidates.stream().noneMatch(x -> x.getId().equals(byPhone.getId()))) {
+            candidates.add(byPhone);
+        }
+        for (CrmClueDO clue : candidates) {
+            if (Boolean.TRUE.equals(clue.getTransformStatus()) || clue.getCustomerId() != null) {
+                continue;
+            }
+            crmClueMapper.deleteById(clue.getId());
+            log.info("[handleWhatsApp][内部号码] 清理误建线索 clueId={} convId={}", clue.getId(), c.getId());
+        }
+        if (c.getClueId() != null) {
+            channelWaConversationMapper.updateById(new ChannelWaConversationDO().setId(c.getId()).setClueId(null));
+        }
+    }
+
     private Long doHandleWhatsApp(Long conversationId, boolean force) {
         ChannelWaConversationDO c = whatsAppService.getConversationInternal(conversationId);
         if (c == null || ChannelWaConversationDO.isGroup(c.getWaId())) {
@@ -288,6 +317,17 @@ public class ChannelLeadService {
             return null;
         }
         boolean wa = c.isWhatsApp() && !c.isHiddenNumber();
+
+        // 内部对话：对方号码是本公司已接入的 WhatsApp 账号（同事之间互发消息）。
+        // 这种会话不能当买家来信进「待甄别」，顺手清掉之前误建的线索（LEAD-01）。
+        if (wa && whatsAppService.isOwnAccountNumber(c.getWaId())) {
+            cleanupInternalClue(c);
+            if (force) {
+                throw exception(AI_LLM_FAIL, "这是本公司已接入的 WhatsApp 号码（同事之间的对话），不能作为客户建档");
+            }
+            log.info("[handleWhatsApp][内部号码] 跳过会话 convId={} waId={}", conversationId, c.getWaId());
+            return null;
+        }
 
         List<ChannelWaMessageDO> recent = whatsAppService.getRecentMessagesInternal(conversationId, 15);
         String first = recent.stream().filter(x -> x.getDirection() == ChannelWaMessageDO.DIRECTION_IN)

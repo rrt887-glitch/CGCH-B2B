@@ -2017,6 +2017,46 @@ public class ChannelWhatsAppService {
         conversationMapper.updateById(new ChannelWaConversationDO().setId(id).setIntent(intent));
     }
 
+    /**
+     * 对方号码是不是本公司已接入的某个 WhatsApp 账号。
+     * 同事之间互发消息时，入口一样会进来信事件；这种内部对话不能当买家进「待甄别」/ 建客户。
+     */
+    public boolean isOwnAccountNumber(String waId) {
+        String target = normalizeDigits(waId);
+        if (target.length() < 8) {
+            return false;
+        }
+        for (ChannelWaAccountDO a : accountMapper.selectList()) {
+            String p = normalizeDigits(a.getDisplayPhone());
+            if (p.length() < 8) {
+                continue;
+            }
+            if (p.equals(target)) {
+                return true;
+            }
+            // 有的号码带国家码、有的不带：后 10 位相同也视为同一个号码
+            if (p.length() >= 10 && target.length() >= 10
+                    && p.substring(p.length() - 10).equals(target.substring(target.length() - 10))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String normalizeDigits(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder(raw.length());
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c >= '0' && c <= '9') {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
     public ChannelWaConversationDO getConversationInternal(Long id) {
         return conversationMapper.selectById(id);
     }
