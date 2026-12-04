@@ -107,6 +107,8 @@ import {
   getStageMeta,
   parseDealBoard,
   PIPELINE_STAGES,
+  serializeDealBoard,
+  toUsdAmount,
 } from './deal-meta';
 import { cleanTriagePreview } from './triage-note';
 
@@ -130,6 +132,7 @@ const props = defineProps<{
   hasNext?: boolean;
   hasPrev?: boolean;
   open: boolean;
+  positionLabel?: string;
   tags?: CgchCrmApi.TreeNode[];
 }>();
 
@@ -170,11 +173,13 @@ const boardForm = reactive({
   sampleInfo: '',
 });
 
-// 顶部快捷设置下次跟进日期浮窗
+// 顶部快捷设置下次跟进日期浮窗 + 管理开关防连点 + 资料校验行内提示
 const headerRemindOpen = ref(false);
-/** 「更多」菜单：自己管开关，Esc 时先关菜单而不是整张抽屉 */
 const moreOpen = ref(false);
 const headerRemindDate = ref('');
+const headerRemindSaving = ref(false);
+const switchBusy = reactive({ ai: false, lock: false, archive: false });
+const profileErrors = reactive({ name: '', email: '', whatsapp: '' });
 
 // 融合时间轴 & 写跟进
 const timelineLoading = ref(false);
@@ -379,9 +384,25 @@ const streamEmptyText = computed(() => {
   return '暂无聊天与跟进记录';
 });
 
-const totalOrderAmount = computed(() =>
-  customerOrders.value.reduce((sum, o) => sum + Number(o.totalPrice || 0), 0),
-);
+/** 多币种订单统一折合美金汇总（若全部为同一币种则按原币种展示） */
+const totalOrderSummary = computed(() => {
+  if (!customerOrders.value.length) return '';
+  const currencies = new Set(
+    customerOrders.value.map(
+      (o) => o.remark?.match(/\[币种:([A-Z]{3})\]/)?.[1] || board.value.currency || 'USD',
+    ),
+  );
+  if (currencies.size === 1) {
+    const cur = [...currencies][0] || 'USD';
+    const rawSum = customerOrders.value.reduce((s, o) => s + Number(o.totalPrice || 0), 0);
+    return `累计金额：${formatDealMoney(rawSum, cur)}`;
+  }
+  const usdSum = customerOrders.value.reduce((s, o) => {
+    const cur = o.remark?.match(/\[币种:([A-Z]{3})\]/)?.[1] || board.value.currency || 'USD';
+    return s + toUsdAmount(o.totalPrice, cur);
+  }, 0);
+  return `累计折合：${formatDealMoney(usdSum, 'USD')}（多币种）`;
+});
 
 async function copyText(val?: string, label = '内容') {
   if (!val) return;
@@ -592,7 +613,53 @@ async function handleDeleteOrder(orderId: number) {
   emit('changed');
 }
 
-/** 切换阶段 */
+/** 左栏快捷修改下次跟进提醒日期 */
+async function handleSaveHeaderRemind(dateStr: string | null) {
+  if (!detail.value || headerRemindSaving.value) return;
+  headerRemindSaving.value = true;
+  try {
+    const curBoard = parseDealBoard(detail.value.remark);
+    if (!dateStr) {
+      const clearedStamp = detail.value.contactNextTime
+        ? dayjs(detail.value.contactNextTime).format('YYYY-MM-DD')
+        : '';
+      const nextRemark = serializeDealBoard({
+        ...curBoard,
+        clearedNextTime: clearedStamp || undefined,
+      });
+      const payload = buildSafeCustomerPayload(detail.value, {
+        contactNextTime: null,
+        remark: nextRemark,
+      });
+      payload.contactNextTime = null;
+      await updateCustomer(payload as any);
+      detail.value.contactNextTime = null;
+      detail.value.remark = nextRemark;
+      headerRemindOpen.value = false;
+      message.success('已清除跟进提醒');
+      emit('changed');
+      return;
+    }
+    const nextMoment = dayjs(dateStr).hour(10).minute(0).second(0);
+    const cleanedRemark = curBoard.clearedNextTime
+      ? serializeDealBoard({ ...curBoard, clearedNextTime: undefined })
+      : detail.value.remark;
+    const payload = buildSafeCustomerPayload(detail.value, {
+      contactNextTime: nextMoment.toDate(),
+      remark: cleanedRemark,
+    });
+    await updateCustomer(payload as any);
+    detail.value.contactNextTime = nextMoment.toISOString();
+    detail.value.remark = cleanedRemark;
+    headerRemindOpen.value = false;
+    message.success(`已设提醒：${nextMoment.format('MM-DD')} 跟进`);
+    emit('changed');
+  } finally {
+    headerRemindSaving.value = false;
+  }
+}
+
+/** 切换阶段（推进至 5. 已成交时与看板/列表一致自动弹出登记订单） */
 async function handleStageSelect(stageVal: number) {
   if (!detail.value) return;
   if (board.value.archived) {
@@ -604,6 +671,9 @@ async function handleStageSelect(stageVal: number) {
   message.success(`客户阶段已更新为「${meta.label}」`);
   emit('changed');
   void loadTimeline(detail.value.id);
+  if (stageVal === 5) {
+    emit('open-order-modal', detail.value);
+  }
 }
 
 /** 星标重点关注 */
@@ -616,27 +686,37 @@ async function handleToggleStar() {
   emit('changed');
 }
 
-/** 公海保护锁（收纳在更多菜单中） */
+/** 公海保护锁（带防连点） */
 async function handleToggleLock() {
-  if (!detail.value) return;
-  const next = !detail.value.lockStatus;
-  await lockCustomer(detail.value.id, next);
-  detail.value.lockStatus = next;
-  message.success(
-    next ? '已锁定保护，该客户不会自动掉入公海' : '已解除公海锁定',
-  );
-  emit('changed');
+  if (!detail.value || switchBusy.lock) return;
+  switchBusy.lock = true;
+  try {
+    const next = !detail.value.lockStatus;
+    await lockCustomer(detail.value.id, next);
+    detail.value.lockStatus = next;
+    message.success(
+      next ? '已锁定保护，该客户不会自动掉入公海' : '已解除公海锁定',
+    );
+    emit('changed');
+  } finally {
+    switchBusy.lock = false;
+  }
 }
 
-/** AI 托管接待开关（收纳在更多菜单中） */
+/** AI 托管接待开关（带防连点） */
 async function handleToggleAiHosted() {
-  if (!detail.value) return;
-  const val = !detail.value.aiHosted;
-  const payload = buildSafeCustomerPayload(detail.value, { aiHosted: val });
-  await updateCustomer(payload as any);
-  detail.value.aiHosted = val;
-  message.success(val ? '已开启 AI 自动接待' : '已关闭 AI 自动接待');
-  emit('changed');
+  if (!detail.value || switchBusy.ai) return;
+  switchBusy.ai = true;
+  try {
+    const val = !detail.value.aiHosted;
+    const payload = buildSafeCustomerPayload(detail.value, { aiHosted: val });
+    await updateCustomer(payload as any);
+    detail.value.aiHosted = val;
+    message.success(val ? '已开启 AI 自动接待' : '已关闭 AI 自动接待');
+    emit('changed');
+  } finally {
+    switchBusy.ai = false;
+  }
 }
 
 /** 保存核心交易备忘 */
@@ -760,16 +840,21 @@ function sendPitchViaMail() {
   router.push({ path: '/v3/conversation', query: { channel: 'mail' } });
 }
 
-/** 一键暂缓 / 一键恢复跟进（无需繁琐必选原因） */
+/** 一键暂缓 / 一键恢复跟进（带防连点） */
 async function handleToggleArchive() {
-  if (!detail.value) return;
-  const nextArchived = !board.value.archived;
-  await saveCustomerDealBoard(detail.value, {
-    archived: nextArchived,
-    lostReason: '',
-  });
-  message.success(nextArchived ? '已移入「已暂缓」列表' : '已恢复到正常跟进管道');
-  emit('changed');
+  if (!detail.value || switchBusy.archive) return;
+  switchBusy.archive = true;
+  try {
+    const nextArchived = !board.value.archived;
+    await saveCustomerDealBoard(detail.value, {
+      archived: nextArchived,
+      lostReason: '',
+    });
+    message.success(nextArchived ? '已移入「已暂缓」列表' : '已恢复到正常跟进管道');
+    emit('changed');
+  } finally {
+    switchBusy.archive = false;
+  }
 }
 
 function resolveNextFollowTime(): dayjs.Dayjs {
@@ -847,15 +932,21 @@ async function handleApplyResearch() {
 
 async function handleSaveProfile() {
   if (!detail.value) return;
+  profileErrors.name = '';
+  profileErrors.email = '';
+  profileErrors.whatsapp = '';
   if (!profileForm.name.trim()) {
+    profileErrors.name = '请填写客户姓名或称呼';
     message.warning('客户名称不能为空');
     return;
   }
   if (!isValidEmail(profileForm.email)) {
+    profileErrors.email = '邮箱格式不正确，例如 buyer@company.com';
     message.warning('电子邮箱格式不正确，请检查后再保存');
     return;
   }
   if (!isValidPhone(profileForm.whatsapp)) {
+    profileErrors.whatsapp = '请填写含国家/地区码的号码（支持 +、空格、-）';
     message.warning('WhatsApp / 电话格式不正确，请填写含国家/地区码的号码');
     return;
   }
@@ -896,24 +987,33 @@ async function handleSaveProfile() {
 }
 
 function jumpToIm() {
+  const cid = detail.value?.id ? String(detail.value.id) : undefined;
   if (latestImConvId.value) {
     router.push({
       path: '/v3/conversation',
-      query: { channel: 'whatsapp', ref: String(latestImConvId.value) },
+      query: { channel: 'whatsapp', ref: String(latestImConvId.value), customerId: cid },
     });
   } else {
-    router.push({ path: '/v3/conversation', query: { channel: 'whatsapp' } });
+    router.push({
+      path: '/v3/conversation',
+      query: { channel: 'whatsapp', customerId: cid },
+    });
   }
 }
 
 function jumpToMail() {
+  const cid = detail.value?.id ? String(detail.value.id) : undefined;
+  const composeTo = detail.value?.email ? String(detail.value.email) : undefined;
   if (latestMailId.value) {
     router.push({
       path: '/v3/conversation',
-      query: { channel: 'mail', ref: String(latestMailId.value) },
+      query: { channel: 'mail', ref: String(latestMailId.value), customerId: cid },
     });
   } else {
-    router.push({ path: '/v3/conversation', query: { channel: 'mail' } });
+    router.push({
+      path: '/v3/conversation',
+      query: { channel: 'mail', customerId: cid, composeTo },
+    });
   }
 }
 
@@ -1200,7 +1300,7 @@ defineExpose({
 <template>
   <Drawer
     :open="open"
-    :width="880"
+    width="min(880px, 100vw)"
     placement="right"
     :closable="false"
     :keyboard="false"
@@ -1257,7 +1357,7 @@ defineExpose({
               </div>
             </div>
 
-            <!-- 联系方式一键复制 -->
+            <!-- 联系方式一键复制 + 跟进提醒快捷设置（F1） -->
             <div class="mt-2.5 flex flex-col gap-1.5">
               <button
                 v-if="detail.email"
@@ -1279,6 +1379,87 @@ defineExpose({
                 <span class="truncate">{{ detail.whatsapp || detail.mobile }}</span>
                 <IconifyIcon icon="lucide:copy" class="size-3 shrink-0 opacity-60" />
               </button>
+
+              <Popover
+                v-model:open="headerRemindOpen"
+                trigger="click"
+                placement="bottomLeft"
+              >
+                <template #content>
+                  <div class="w-60 p-1">
+                    <div class="mb-1.5 text-[12px] font-bold text-[#1D1D1F]">
+                      设置下次跟进提醒
+                    </div>
+                    <div class="grid grid-cols-4 gap-1">
+                      <button
+                        v-for="d in [
+                          { l: '明天', v: 1 },
+                          { l: '3天后', v: 3 },
+                          { l: '一周后', v: 7 },
+                          { l: '两周后', v: 14 },
+                        ]"
+                        :key="d.v"
+                        type="button"
+                        class="cd-quick-day"
+                        :disabled="headerRemindSaving"
+                        @click="
+                          handleSaveHeaderRemind(
+                            dayjs().add(d.v, 'day').format('YYYY-MM-DD'),
+                          )
+                        "
+                      >
+                        {{ d.l }}
+                      </button>
+                    </div>
+                    <div class="mt-2 flex gap-1.5">
+                      <DatePicker
+                        v-model:value="headerRemindDate"
+                        size="small"
+                        value-format="YYYY-MM-DD"
+                        format="YYYY-MM-DD"
+                        :allow-clear="false"
+                        class="flex-1"
+                      />
+                      <button
+                        type="button"
+                        class="cd-act cd-act--primary !h-7"
+                        :disabled="headerRemindSaving"
+                        @click="handleSaveHeaderRemind(headerRemindDate)"
+                      >
+                        确定
+                      </button>
+                    </div>
+                    <div v-if="health?.nextLabel && !board.archived" class="mt-1.5 text-right">
+                      <button
+                        type="button"
+                        class="cursor-pointer border-none bg-transparent p-0 text-[11px] text-[#636366] hover:text-[#D70015]"
+                        @click="handleSaveHeaderRemind(null)"
+                      >
+                        清除提醒
+                      </button>
+                    </div>
+                  </div>
+                </template>
+                <button
+                  type="button"
+                  class="cd-remind-pill w-full"
+                  :class="
+                    health?.nextLabel && !board.archived
+                      ? `cd-remind-pill--${health.nextTone}`
+                      : undefined
+                  "
+                  aria-label="设置下次跟进提醒"
+                >
+                  <IconifyIcon icon="lucide:calendar-clock" class="size-3.5 shrink-0" />
+                  <span class="truncate">
+                    {{
+                      health?.nextLabel && !board.archived
+                        ? `提醒：${health.nextLabel}`
+                        : '设下次跟进提醒'
+                    }}
+                  </span>
+                </button>
+              </Popover>
             </div>
 
             <div v-if="board.collisionHint" class="cd-collision-alert !mt-2.5">
@@ -1331,8 +1512,12 @@ defineExpose({
 
             <div
               v-if="!boardEditing"
-              class="flex cursor-pointer flex-col gap-2"
+              role="button"
+              tabindex="0"
+              class="flex cursor-pointer flex-col gap-2 rounded-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#0071E3]"
               @click="boardEditing = true"
+              @keydown.enter.prevent="boardEditing = true"
+              @keydown.space.prevent="boardEditing = true"
             >
               <div class="cd-aside-kv">
                 <span class="cd-aside-k">意向产品与数量</span>
@@ -1423,6 +1608,8 @@ defineExpose({
                 <Switch
                   size="small"
                   :checked="Boolean(detail.aiHosted)"
+                  :loading="switchBusy.ai"
+                  aria-label="切换 AI 自动接待"
                   @change="handleToggleAiHosted"
                 />
               </div>
@@ -1431,6 +1618,8 @@ defineExpose({
                 <Switch
                   size="small"
                   :checked="Boolean(detail.lockStatus)"
+                  :loading="switchBusy.lock"
+                  aria-label="切换免掉公海锁定"
                   @change="handleToggleLock"
                 />
               </div>
@@ -1439,6 +1628,8 @@ defineExpose({
                 <Switch
                   size="small"
                   :checked="Boolean(board.archived)"
+                  :loading="switchBusy.archive"
+                  aria-label="切换暂缓跟进"
                   @change="handleToggleArchive"
                 />
               </div>
@@ -1593,6 +1784,12 @@ defineExpose({
               </div>
 
               <div class="flex shrink-0 items-center gap-1">
+                <span
+                  v-if="positionLabel"
+                  class="mr-1 text-[11.5px] font-medium tabular-nums text-[#636366]"
+                >
+                  {{ positionLabel }}
+                </span>
                 <Tooltip title="上一位客户 (↑)">
                   <button
                     type="button"
@@ -1619,6 +1816,7 @@ defineExpose({
                   type="button"
                   class="cd-icon-btn"
                   title="关闭"
+                  aria-label="关闭客户详情抽屉"
                   @click="emit('update:open', false)"
                 >
                   <IconifyIcon icon="lucide:x" class="size-4" />
@@ -1649,24 +1847,29 @@ defineExpose({
               </button>
             </div>
 
-            <!-- 单行轻提示（替代大蓝卡，零重复按钮、省出 100px 高度） -->
-            <div
+            <!-- 轻量阶段建议条（支持最多 2 行折行 + 悬浮完整提示，不截断关键建议） -->
+            <Tooltip
               v-if="nextStepGuide"
-              class="cd-stage-tip"
-              :class="`cd-stage-tip--${nextStepGuide.tone}`"
+              :title="`${nextStepGuide.title} — ${nextStepGuide.desc}`"
             >
-              <span class="min-w-0 flex-1 truncate">
-                💡 {{ nextStepGuide.title }} — {{ nextStepGuide.desc }}
-              </span>
-              <button
-                v-if="canSuggestResearch"
-                type="button"
-                class="shrink-0 cursor-pointer border-0 bg-transparent p-0 text-[11.5px] font-semibold text-[#0071E3] hover:underline"
-                @click="handleTriggerResearch"
+              <div
+                class="cd-stage-tip"
+                :class="`cd-stage-tip--${nextStepGuide.tone}`"
               >
-                一键 AI 背调 ›
-              </button>
-            </div>
+                <IconifyIcon icon="lucide:lightbulb" class="mt-0.5 size-3.5 shrink-0 opacity-85" />
+                <span class="line-clamp-2 min-w-0 flex-1 leading-snug">
+                  <b>{{ nextStepGuide.title }}</b>：{{ nextStepGuide.desc }}
+                </span>
+                <button
+                  v-if="canSuggestResearch"
+                  type="button"
+                  class="shrink-0 cursor-pointer border-0 bg-transparent p-0 text-[11.5px] font-semibold text-[#0071E3] hover:underline"
+                  @click="handleTriggerResearch"
+                >
+                  一键 AI 背调 ›
+                </button>
+              </div>
+            </Tooltip>
           </header>
 
           <!-- ==================== 右栏滚动主体区（直接进入 Tab 与聊天/背调） ==================== -->
@@ -2009,7 +2212,15 @@ defineExpose({
               <div class="grid grid-cols-2 gap-3">
                 <div>
                   <label class="cd-lbl">客户姓名 / 称呼 *</label>
-                  <Input v-model:value="profileForm.name" placeholder="客户姓名或称呼" />
+                  <Input
+                    v-model:value="profileForm.name"
+                    :status="profileErrors.name ? 'error' : undefined"
+                    placeholder="客户姓名或称呼"
+                    @input="profileErrors.name = ''"
+                  />
+                  <div v-if="profileErrors.name" class="mt-1 text-[11.5px] text-[#D70015]">
+                    {{ profileErrors.name }}
+                  </div>
                 </div>
                 <div>
                   <label class="cd-lbl">公司名称</label>
@@ -2029,11 +2240,27 @@ defineExpose({
                 </div>
                 <div>
                   <label class="cd-lbl">WhatsApp / 电话</label>
-                  <Input v-model:value="profileForm.whatsapp" placeholder="+1 415 555 0199" />
+                  <Input
+                    v-model:value="profileForm.whatsapp"
+                    :status="profileErrors.whatsapp ? 'error' : undefined"
+                    placeholder="+1 415 555 0199"
+                    @input="profileErrors.whatsapp = ''"
+                  />
+                  <div v-if="profileErrors.whatsapp" class="mt-1 text-[11.5px] text-[#D70015]">
+                    {{ profileErrors.whatsapp }}
+                  </div>
                 </div>
                 <div>
                   <label class="cd-lbl">电子邮箱</label>
-                  <Input v-model:value="profileForm.email" placeholder="buyer@company.com" />
+                  <Input
+                    v-model:value="profileForm.email"
+                    :status="profileErrors.email ? 'error' : undefined"
+                    placeholder="buyer@company.com"
+                    @input="profileErrors.email = ''"
+                  />
+                  <div v-if="profileErrors.email" class="mt-1 text-[11.5px] text-[#D70015]">
+                    {{ profileErrors.email }}
+                  </div>
                 </div>
                 <div>
                   <label class="cd-lbl">公司官网</label>
@@ -2198,7 +2425,9 @@ defineExpose({
                   >
                     <button
                       type="button"
-                      class="cursor-pointer border-none bg-transparent p-1 text-[#C7C7CC] hover:text-[#D70015]"
+                      aria-label="移除该联系人"
+                      title="移除该联系人"
+                      class="cursor-pointer border-none bg-transparent p-1 text-[#636366] hover:text-[#D70015]"
                     >
                       <IconifyIcon icon="lucide:x" class="size-3.5" />
                     </button>
@@ -2216,7 +2445,7 @@ defineExpose({
                   成交订单（{{ customerOrders.length }} 笔）
                 </div>
                 <div v-if="customerOrders.length" class="text-[12px] font-semibold text-[#1E7E34]">
-                  累计金额：{{ formatDealMoney(totalOrderAmount, board.currency) }}
+                  {{ totalOrderSummary }}
                 </div>
               </div>
               <button
@@ -2469,7 +2698,7 @@ defineExpose({
   background: #eefaf1;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 820px) {
   .cd-shell--split {
     flex-direction: column;
     overflow-y: auto;
@@ -2480,6 +2709,51 @@ defineExpose({
     border-right: none;
     border-bottom: 0.5px solid rgb(60 60 67 / 12%);
   }
+}
+
+.cd-remind-pill {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  height: 30px;
+  padding: 0 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #3a3a3c;
+  cursor: pointer;
+  background: #f2f2f7;
+  border: 0.5px solid rgb(60 60 67 / 10%);
+  border-radius: 8px;
+  transition: all 0.28s cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+.cd-remind-pill:hover {
+  color: #0071e3;
+  background: #e8f2ff;
+  border-color: rgb(0 113 227 / 28%);
+}
+
+.cd-remind-pill--red {
+  color: #d70015;
+  background: #ffeceb;
+  border-color: rgb(215 0 21 / 20%);
+}
+
+.cd-remind-pill--amber {
+  color: #9a4400;
+  background: #fff4e0;
+  border-color: rgb(255 149 0 / 28%);
+}
+
+.cd-remind-pill--blue {
+  color: #0071e3;
+  background: #e8f2ff;
+  border-color: rgb(0 113 227 / 22%);
+}
+
+.cd-shell button:focus-visible {
+  outline: 2px solid #0071e3;
+  outline-offset: 2px;
 }
 
 .cd-avatar {

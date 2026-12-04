@@ -16,6 +16,7 @@ import {
   Input,
   message,
   Modal,
+  Popconfirm,
   Select,
   Spin,
   Table,
@@ -117,13 +118,33 @@ async function loadPool() {
   }
 }
 
+const claiming = ref(false);
+const claimingId = ref<null | number>(null);
+
+function userNickById(uid?: number | null): string {
+  if (!uid) return '';
+  return users.value.find((u) => u.id === uid)?.nickname || '';
+}
+
+async function ensureUsersLoaded() {
+  if (users.value.length) return;
+  users.value = ((await getSimpleUserList().catch(() => [])) as any[]) || [];
+}
+
 async function handleClaim(ids: number[]) {
-  if (!ids.length) return;
-  await receiveCustomer(ids);
-  message.success(`成功认领 ${ids.length} 位客户，已加入您的跟进管道`);
-  selectedIds.value = [];
-  await loadPool();
-  emit('claimed');
+  if (!ids.length || claiming.value) return;
+  claiming.value = true;
+  claimingId.value = ids.length === 1 ? (ids[0] ?? null) : null;
+  try {
+    await receiveCustomer(ids);
+    message.success(`成功认领 ${ids.length} 位客户，已加入您的跟进管道`);
+    selectedIds.value = [];
+    await loadPool();
+    emit('claimed');
+  } finally {
+    claiming.value = false;
+    claimingId.value = null;
+  }
 }
 
 async function openDistribute(ids: number[]) {
@@ -162,6 +183,7 @@ async function runDedup() {
   }
   dedupLoading.value = true;
   try {
+    await ensureUsersLoaded();
     dedupRows.value = await searchDedup(q, 'all');
     dedupSearched.value = true;
   } finally {
@@ -237,13 +259,21 @@ defineExpose({ reload: loadPool });
           <span class="text-[12px] font-semibold text-[#0071E3]">
             已选 {{ selectedIds.length }} 位
           </span>
-          <button
-            type="button"
-            class="pp-btn pp-btn--primary"
-            @click="handleClaim(selectedIds)"
+          <Popconfirm
+            :title="`确定批量认领选中的 ${selectedIds.length} 位公海客户吗？`"
+            description="认领后将计入您的个人客户额度并进入「1. 新询盘」管道。"
+            ok-text="确认认领"
+            cancel-text="取消"
+            @confirm="handleClaim(selectedIds)"
           >
-            批量认领
-          </button>
+            <button
+              type="button"
+              class="pp-btn pp-btn--primary"
+              :disabled="claiming"
+            >
+              {{ claiming && !claimingId ? '认领中…' : '批量认领' }}
+            </button>
+          </Popconfirm>
           <button
             type="button"
             class="pp-btn"
@@ -259,7 +289,7 @@ defineExpose({ reload: loadPool });
           v-model:value="dedupKeyword"
           allow-clear
           placeholder="输入公司名、企业邮箱域名（如 acme.com）、WhatsApp 或电话查撞单…"
-          class="w-96"
+          class="!w-96 max-w-full shrink-0"
           @press-enter="runDedup"
         />
         <button
@@ -377,9 +407,10 @@ defineExpose({ reload: loadPool });
                 <button
                   type="button"
                   class="pp-btn pp-btn--primary"
+                  :disabled="claiming"
                   @click.stop="handleClaim([record.id])"
                 >
-                  认领跟进
+                  {{ claimingId === record.id ? '认领中…' : '认领跟进' }}
                 </button>
                 <button
                   type="button"
@@ -450,7 +481,15 @@ defineExpose({ reload: loadPool });
                   : 'bg-[#EAF9EE] text-[#248A3D]'
               "
             >
-              {{ record.ownerUserId ? '已有同事跟进' : '公海可认领' }}
+              {{
+                record.ownerUserId
+                  ? `已有同事跟进（${
+                      record.ownerUserName ||
+                      userNickById(record.ownerUserId) ||
+                      `成员 #${record.ownerUserId}`
+                    }）`
+                  : '公海可认领'
+              }}
             </span>
           </template>
           <template v-else-if="column.key === 'matched'">

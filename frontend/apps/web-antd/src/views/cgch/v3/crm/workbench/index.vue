@@ -45,7 +45,9 @@ import {
 import dayjs from 'dayjs';
 
 import { createResearch, getLatestResearch } from '#/api/channel/research';
-import AiHealthBanner from '#/components/apple/AiHealthBanner.vue';
+import AiHealthBanner, {
+  useTenantAiStatus,
+} from '#/components/apple/AiHealthBanner.vue';
 import { getTagList } from '#/api/crm/cgch';
 import { getCluePage } from '#/api/crm/clue';
 import {
@@ -127,15 +129,18 @@ const viewMode = ref<ViewMode>(
       : 'kanban',
 );
 const guideCollapsed = ref(
-  localStorage.getItem('cgch_crm_guide_collapsed_v1') === '1',
+  localStorage.getItem('cgch_crm_guide_collapsed_v2') !== '0',
 );
 function toggleGuideCollapsed(next?: boolean) {
   guideCollapsed.value = next ?? !guideCollapsed.value;
   localStorage.setItem(
-    'cgch_crm_guide_collapsed_v1',
+    'cgch_crm_guide_collapsed_v2',
     guideCollapsed.value ? '1' : '0',
   );
 }
+const { aiHealth } = useTenantAiStatus();
+const searchInputRef = ref<any>(null);
+const pipelineTotal = ref(0);
 const moreFilterOpen = ref(false);
 const extraFilterCount = computed(
   () => Number(Boolean(filterOwnerId.value)) + Number(Boolean(filterTagId.value)),
@@ -532,6 +537,7 @@ async function loadPipeline() {
       sceneType,
     } as any);
     const list = first?.list ?? [];
+    pipelineTotal.value = Number(first?.total) || list.length;
     if ((first?.total ?? 0) > 200 && list.length === 200) {
       const second: any = await getCustomerPage({
         pageNo: 2,
@@ -652,18 +658,26 @@ async function applyRemindDate(row: any, targetDateStr: string | null) {
   }
 }
 
-/** 看板卡片一键转派给团队成员 */
-async function handleCardQuickAssign(card: any, newOwnerId: number) {
+/** 看板卡片一键转派给团队成员（带二次确认，防止误触丢失客户） */
+function handleCardQuickAssign(card: any, newOwnerId: number) {
   cardAssignPopId.value = null;
   if (!newOwnerId || card.ownerUserId === newOwnerId) return;
-  await transferCustomer({
-    id: card.id,
-    newOwnerUserId: newOwnerId,
-  } as any);
   const targetName =
     simpleUsers.value.find((u) => u.id === newOwnerId)?.nickname || '该成员';
-  message.success(`已将「${card.name}」指派给 ${targetName}`);
-  await loadPipeline();
+  Modal.confirm({
+    title: `将「${card.name}」转交给 ${targetName}？`,
+    content: '转交后该客户将归属新负责人跟进。',
+    okText: '确认转交',
+    cancelText: '取消',
+    onOk: async () => {
+      await transferCustomer({
+        id: card.id,
+        newOwnerUserId: newOwnerId,
+      } as any);
+      message.success(`已将「${card.name}」指派给 ${targetName}`);
+      await loadPipeline();
+    },
+  });
 }
 
 function onCardDragStart(e: DragEvent, card: any) {
@@ -699,20 +713,57 @@ async function applyStageChange(
   promptOrderWhenWon = false,
 ) {
   const prevStage = row.stage;
+  const src = allCustomers.value.find((c: any) => c.id === row.id);
   row.stage = nextStage;
+  if (src) src.stage = nextStage;
   try {
     if (parseDealBoard(row.remark).archived) {
       await saveCustomerDealBoard(row, { archived: false, lostReason: '' });
     }
     await updateCustomerStage(row.id, nextStage);
     const meta = getStageMeta(nextStage);
-    message.success(`已将「${row.name}」推进至 ${meta.label}`);
+    const toastKey = `stage-undo-${row.id}-${Date.now()}`;
+    message.success({
+      key: toastKey,
+      duration: 5,
+      content: h('span', { class: 'inline-flex items-center gap-2' }, [
+        h('span', `已将「${row.name}」推进至 ${meta.label}`),
+        prevStage && prevStage !== nextStage
+          ? h(
+              'button',
+              {
+                type: 'button',
+                class:
+                  'cursor-pointer border-0 bg-transparent p-0 text-[12px] font-semibold text-[#0071E3] underline',
+                onClick: async () => {
+                  message.destroy(toastKey);
+                  row.stage = prevStage;
+                  if (src) src.stage = prevStage;
+                  await updateCustomerStage(row.id, prevStage);
+                  message.info(`已撤销，恢复「${row.name}」至上一阶段`);
+                },
+              },
+              '撤销',
+            )
+          : null,
+      ]),
+    });
     if (promptOrderWhenWon && nextStage === 5) {
       openCreateOrderModal(row);
     }
   } catch {
     row.stage = prevStage;
+    if (src) src.stage = prevStage;
   }
+}
+
+/** 一键恢复已暂缓客户到正常跟进管道 */
+async function handleRestoreArchived(row: any) {
+  await saveCustomerDealBoard(row, { archived: false, lostReason: '' });
+  const src = allCustomers.value.find((c: any) => c.id === row.id);
+  if (src) src.remark = row.remark;
+  message.success(`已恢复「${row.name}」到正常跟进管道`);
+  await loadPipeline();
 }
 
 async function onInlineStar(row: any) {
@@ -895,16 +946,21 @@ async function confirmBatchTransfer() {
   }
   transferring.value = true;
   let ok = 0;
+  let failed = 0;
   try {
     for (const id of selectedIds.value) {
       try {
         await transferCustomer({ id, newOwnerUserId: transferTo.value } as any);
         ok++;
       } catch {
-        // 跳过单条异常
+        failed++;
       }
     }
-    message.success(`已成功转交 ${ok} 位客户`);
+    if (failed > 0) {
+      message.warning(`已转交 ${ok} 位客户，${failed} 位转交失败`);
+    } else {
+      message.success(`已成功转交 ${ok} 位客户`);
+    }
     transferOpen.value = false;
     selectedIds.value = [];
     await loadPipeline();
@@ -934,6 +990,7 @@ async function handleBatchResearch() {
   );
   if (!targets.length) return;
   let count = 0;
+  let failed = 0;
   for (const c of targets.slice(0, 10)) {
     try {
       await createResearch({
@@ -943,11 +1000,15 @@ async function handleBatchResearch() {
       });
       count++;
     } catch {
-      // 跳过异常
+      failed++;
     }
   }
   selectedIds.value = [];
-  message.success(`已为 ${count} 位客户后台启动 AI 背调`);
+  if (failed > 0) {
+    message.warning(`已为 ${count} 位客户启动 AI 背调，${failed} 位启动失败`);
+  } else {
+    message.success(`已为 ${count} 位客户后台启动 AI 背调`);
+  }
 }
 
 function confirmBatchPutPool() {
@@ -1137,7 +1198,19 @@ watch(
   },
 );
 
+function onWorkbenchKeydown(e: KeyboardEvent) {
+  if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (mainTab.value !== 'pipeline' || drawerOpen.value || triageOpen.value) return;
+  const tag = (e.target as HTMLElement)?.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || (e.target as HTMLElement)?.isContentEditable) {
+    return;
+  }
+  e.preventDefault();
+  searchInputRef.value?.focus?.();
+}
+
 onMounted(() => {
+  window.addEventListener('keydown', onWorkbenchKeydown);
   if (!isSalesmind.value) {
     void loadPipeline();
     void loadTriageBadge();
@@ -1157,6 +1230,7 @@ watch(isSalesmind, (sm) => {
 });
 
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onWorkbenchKeydown);
   if (clockTimer) clearInterval(clockTimer);
 });
 </script>
@@ -1229,6 +1303,7 @@ onBeforeUnmount(() => {
               type="button"
               class="wb-icon-pill"
               title="导入与导出"
+              aria-label="导入与导出客户"
             >
               <IconifyIcon icon="lucide:ellipsis" class="size-4" />
             </button>
@@ -1369,6 +1444,7 @@ onBeforeUnmount(() => {
           type="button"
           class="wb-guide-close"
           title="收起导览条（随时可在右上角「上手导览」重新打开）"
+          aria-label="收起上手导览条"
           @click="toggleGuideCollapsed(true)"
         >
           <IconifyIcon icon="lucide:x" class="size-3.5" />
@@ -1413,6 +1489,14 @@ onBeforeUnmount(() => {
             <span class="wb-stage-name">{{ idx + 1 }}. {{ st.label }}</span>
             <span class="wb-stage-num">{{ st.count }}</span>
           </div>
+          <div class="wb-stage-meter">
+            <i
+              :style="{
+                width: `${activePool.length ? Math.round((st.count / activePool.length) * 100) : 0}%`,
+                background: st.color,
+              }"
+            />
+          </div>
           <div v-if="st.usdSum > 0" class="wb-stage-usd font-semibold text-[#1D1D1F]">
             {{ formatDealMoney(st.usdSum, 'USD') }}
           </div>
@@ -1427,11 +1511,27 @@ onBeforeUnmount(() => {
         >
           <span class="wb-stage-bar" style="background: #8e8e93" />
           <div class="flex items-center justify-between gap-1.5">
-            <span class="wb-stage-name">⏸ 已暂缓</span>
+            <span class="wb-stage-name inline-flex items-center gap-1">
+              <IconifyIcon icon="lucide:pause-circle" class="size-3.5 text-[#636366]" />
+              <span>已暂缓</span>
+            </span>
             <span class="wb-stage-num">{{ archivedPool.length }}</span>
           </div>
         </button>
       </section>
+
+      <!-- F2：超过 400 条上限时显式告知用户，避免统计与搜索静默失真 -->
+      <div
+        v-if="pipelineTotal > allCustomers.length"
+        class="flex items-center justify-between gap-2 rounded-xl border border-[#FF9500]/30 bg-[#FFF8EB] px-3 py-1.5 text-[12px] text-[#9A4400]"
+      >
+        <span class="inline-flex items-center gap-1.5">
+          <IconifyIcon icon="lucide:alert-triangle" class="size-3.5 shrink-0" />
+          <span>
+            当前范围共 <b>{{ pipelineTotal }}</b> 位客户，工作台已加载最近 <b>{{ allCustomers.length }}</b> 位；如需全量检索请缩小归属范围或导出列表查看。
+          </span>
+        </span>
+      </div>
 
       <!-- 筛选栏：只保留最直白、人人都知道在哪标记的 2 个快捷筛选项 -->
       <section class="wb-filter-bar">
@@ -1453,14 +1553,15 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="flex flex-wrap items-center gap-1.5">
-          <Tooltip title="点击客户旁边的 ☆ 星星即可加入星标重点；数字为当前范围全部客户统计">
+          <Tooltip title="点击客户旁边的星标即可加入星标重点；数字为当前范围全部客户统计">
             <button
               type="button"
               class="wb-chip"
               :class="{ 'wb-chip--amber': quickChip === 'starred' }"
               @click="quickChip = quickChip === 'starred' ? 'all' : 'starred'"
             >
-              <span>⭐ 星标重点</span>
+              <IconifyIcon icon="lucide:star" class="size-3.5 text-[#FF9500]" />
+              <span>星标重点</span>
               <b v-if="chipCounts.starred">{{ chipCounts.starred }}</b>
             </button>
           </Tooltip>
@@ -1472,7 +1573,8 @@ onBeforeUnmount(() => {
               :class="{ 'wb-chip--red': quickChip === 'due' }"
               @click="quickChip = quickChip === 'due' ? 'all' : 'due'"
             >
-              <span>📅 到期需跟进</span>
+              <IconifyIcon icon="lucide:calendar-clock" class="size-3.5 text-[#D70015]" />
+              <span>到期需跟进</span>
               <b v-if="chipCounts.due">{{ chipCounts.due }}</b>
             </button>
           </Tooltip>
@@ -1489,9 +1591,10 @@ onBeforeUnmount(() => {
 
         <div class="ml-auto flex flex-wrap items-center gap-2">
           <Input
+            ref="searchInputRef"
             v-model:value="keyword"
             allow-clear
-            placeholder="搜索客户、公司、产品、电话…"
+            placeholder="搜索客户、公司、产品… ( / )"
             class="!w-52 shrink-0"
           >
             <template #prefix>
@@ -1671,13 +1774,7 @@ onBeforeUnmount(() => {
             清空筛选
           </button>
         </div>
-        <div v-else>
-          <div class="mb-1.5 flex items-center justify-between px-1 text-[11.5px] text-[#86868B]">
-            <span>
-              💡 拖动卡片可直接换阶段，或直接点卡片上的「联系 / AI跟进 / → 推进」快速处理
-            </span>
-          </div>
-          <div class="wb-kanban">
+        <div v-else class="wb-kanban">
           <div
             v-for="col in kanbanColumns"
             :key="col.value"
@@ -1720,6 +1817,8 @@ onBeforeUnmount(() => {
                 v-for="card in col.cards"
                 :key="card.id"
                 draggable="true"
+                role="button"
+                tabindex="0"
                 class="wb-card"
                 :class="{
                   'wb-card--dragging': draggingId === card.id,
@@ -1728,6 +1827,7 @@ onBeforeUnmount(() => {
                 @dragstart="(e) => onCardDragStart(e, card)"
                 @dragend="onCardDragEnd"
                 @click="inspectCustomer(card.id)"
+                @keydown.enter.prevent="inspectCustomer(card.id)"
               >
                 <!-- 第一行：头像 + 客户名 + 星标 -->
                 <div class="flex items-start justify-between gap-2">
@@ -1752,6 +1852,7 @@ onBeforeUnmount(() => {
                     class="wb-star"
                     :class="{ on: card.starred }"
                     title="设为星标重点客户"
+                    :aria-label="card.starred ? '取消星标重点客户' : '设为星标重点客户'"
                     @click.stop="onInlineStar(card)"
                   >
                     <IconifyIcon icon="lucide:star" class="size-4" />
@@ -1858,6 +1959,7 @@ onBeforeUnmount(() => {
                     <span>联系</span>
                   </button>
                   <button
+                    v-if="aiHealth.configured"
                     type="button"
                     class="wb-card-act wb-card-act--ai"
                     title="让 AI 根据当前阶段一键生成针对性英文跟进话术"
@@ -2005,7 +2107,6 @@ onBeforeUnmount(() => {
               </article>
             </div>
           </div>
-        </div>
         </div>
       </Spin>
 
@@ -2240,6 +2341,12 @@ onBeforeUnmount(() => {
                             确定
                           </button>
                         </div>
+                        <Input
+                          v-model:value="remindNote"
+                          size="small"
+                          class="mt-2"
+                          placeholder="选填：顺便记一句跟进备注…"
+                        />
                         <div v-if="record._health.nextLabel && !record._board.archived" class="mt-1.5 text-right">
                           <button
                             type="button"
@@ -2300,7 +2407,7 @@ onBeforeUnmount(() => {
                       <span>联系</span>
                     </button>
                   </Tooltip>
-                  <Tooltip title="一键生成当前阶段 AI 英文追单话术">
+                  <Tooltip v-if="aiHealth.configured" title="一键生成当前阶段 AI 英文追单话术">
                     <button
                       type="button"
                       class="wb-card-act wb-card-act--ai"
@@ -2311,7 +2418,19 @@ onBeforeUnmount(() => {
                     </button>
                   </Tooltip>
                   <Tooltip
-                    v-if="nextStageMetaOf(record)"
+                    v-if="record._board?.archived"
+                    title="恢复到正常跟进管道"
+                  >
+                    <button
+                      type="button"
+                      class="wb-card-act wb-card-act--next"
+                      @click="handleRestoreArchived(record)"
+                    >
+                      <span>恢复跟进</span>
+                    </button>
+                  </Tooltip>
+                  <Tooltip
+                    v-else-if="nextStageMetaOf(record)"
                     :title="`一键推进到「${nextStageMetaOf(record)?.label}」`"
                   >
                     <button
@@ -2364,6 +2483,11 @@ onBeforeUnmount(() => {
       v-model:open="drawerOpen"
       :customer-id="activeCustomerId"
       :tags="tags"
+      :position-label="
+        activeIndexInList >= 0
+          ? `${activeIndexInList + 1} / ${filteredCustomers.length}`
+          : ''
+      "
       :has-prev="activeIndexInList > 0"
       :has-next="
         activeIndexInList >= 0 &&
@@ -3605,6 +3729,54 @@ onBeforeUnmount(() => {
   margin-left: auto;
   color: #0071e3;
   background: #eef6ff;
+}
+
+/* 阶段比例迷你进度条 & 苹果 420ms 弹簧微动效 + 无障碍焦点环 */
+.wb-stage-meter {
+  height: 3px;
+  margin-top: 3px;
+  overflow: hidden;
+  background: rgb(60 60 67 / 8%);
+  border-radius: 999px;
+}
+
+.wb-stage-meter i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.42s cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+.wb-page button:focus-visible,
+.wb-card:focus-visible {
+  outline: 2px solid #0071e3;
+  outline-offset: 2px;
+}
+
+.wb-star.on {
+  animation: wbStarPop 0.32s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes wbStarPop {
+  0% { transform: scale(1); }
+  45% { transform: scale(1.35) rotate(-10deg); }
+  100% { transform: scale(1); }
+}
+
+.wb-card {
+  transition:
+    transform 0.36s cubic-bezier(0.32, 0.72, 0, 1),
+    box-shadow 0.36s cubic-bezier(0.32, 0.72, 0, 1),
+    border-color 0.2s ease;
+}
+
+.wb-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 22px rgb(0 0 0 / 8%);
+}
+
+.wb-col {
+  max-height: none;
 }
 
 .wb-card-act--next:hover {

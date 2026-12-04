@@ -825,20 +825,34 @@ defineExpose({ reload: loadTriage });
           v-else-if="!loading && filteredList.length === 0"
           class="td-empty"
         >
-          <!-- 搜索 / 筛选没结果 ≠ 池子空了，不能都说「太棒了」误导用户 -->
+          <!-- 搜索 / 分类筛选没结果 ≠ 池子空了，不能都说「太棒了」误导用户 -->
           <Empty
             :image="Empty.PRESENTED_IMAGE_SIMPLE"
             :description="
               keyword.trim()
                 ? `没有找到与“${keyword.trim()}”匹配的待甄别来信`
-                : '太棒了，当前没有待甄别来信'
+                : intentFilter !== 'all'
+                  ? '当前意向分类下暂无待甄别来信'
+                  : '太棒了，当前没有待甄别来信'
             "
           >
-            <p v-if="keyword.trim()" class="m-0 text-[12px] text-[#86868B]">
+            <p v-if="keyword.trim()" class="m-0 text-[12px] text-[#636366]">
               换个发件人、邮箱或内容关键词试试，也可以清空搜索看全部
             </p>
-            <p v-else class="m-0 text-[12px] text-[#86868B]">
-              来自邮件、WhatsApp 与社媒的明确采购询盘会自动进入「① 新询盘」管道
+            <div v-else-if="intentFilter !== 'all'" class="flex flex-col items-center gap-2">
+              <p class="m-0 text-[12px] text-[#636366]">
+                其余分类仍有 {{ untransformed.length }} 条待确认来信
+              </p>
+              <button
+                type="button"
+                class="td-batch-btn"
+                @click="intentFilter = 'all'"
+              >
+                查看全部 ({{ untransformed.length }})
+              </button>
+            </div>
+            <p v-else class="m-0 text-[12px] text-[#636366]">
+              来自邮件、WhatsApp 与社媒的明确采购询盘会自动进入「1. 新询盘」管道
             </p>
           </Empty>
         </div>

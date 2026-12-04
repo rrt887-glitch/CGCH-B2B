@@ -86,15 +86,24 @@ async function handleDelete(row: any) {
   await loadOrders();
 }
 
+const exporting = ref(false);
+const isMultiPage = computed(() => total.value > rows.value.length);
+
 async function handleExport() {
-  const data = await exportContract({
-    name: keyword.value.trim() || undefined,
-  });
-  // requestClient.download 返回的是 Blob，不落盘等于什么都没发生
-  downloadFileFromBlobPart({
-    fileName: `成交订单-${dayjs().format('YYYYMMDD')}.xls`,
-    source: data,
-  });
+  if (exporting.value) return;
+  exporting.value = true;
+  try {
+    const data = await exportContract({
+      name: keyword.value.trim() || undefined,
+    });
+    // requestClient.download 返回的是 Blob，不落盘等于什么都没发生
+    downloadFileFromBlobPart({
+      fileName: `成交订单-${dayjs().format('YYYYMMDD')}.xls`,
+      source: data,
+    });
+  } finally {
+    exporting.value = false;
+  }
 }
 
 onMounted(() => {
@@ -123,7 +132,9 @@ defineExpose({ reload: loadOrders, exportExcel: handleExport });
           <IconifyIcon icon="lucide:badge-dollar-sign" class="size-4.5" />
         </span>
         <div>
-          <span class="op-kpi-lbl">当前列表折合美金总额</span>
+          <span class="op-kpi-lbl">
+            {{ isMultiPage ? '当前页折合美金总额' : '累计折合美金总额' }}
+          </span>
           <strong class="op-kpi-val text-[#1E7E34]">
             {{ formatDealMoney(pageUsdTotal, 'USD') || '$0' }}
           </strong>
@@ -135,7 +146,9 @@ defineExpose({ reload: loadOrders, exportExcel: handleExport });
           <IconifyIcon icon="lucide:trending-up" class="size-4.5" />
         </span>
         <div>
-          <span class="op-kpi-lbl">本月新签订单</span>
+          <span class="op-kpi-lbl">
+            {{ isMultiPage ? '本月新签（当前页）' : '本月新签订单' }}
+          </span>
           <strong class="op-kpi-val text-[#5856D6]">
             {{ thisMonthCount }} <small>笔</small>
           </strong>
@@ -163,9 +176,14 @@ defineExpose({ reload: loadOrders, exportExcel: handleExport });
       >
         查询
       </button>
-      <button type="button" class="op-btn ml-auto" @click="handleExport">
+      <button
+        type="button"
+        class="op-btn ml-auto"
+        :disabled="exporting"
+        @click="handleExport"
+      >
         <IconifyIcon icon="lucide:download" class="size-3.5" />
-        <span>导出订单 Excel</span>
+        <span>{{ exporting ? '导出中…' : '导出订单 Excel' }}</span>
       </button>
     </div>
 
@@ -188,7 +206,7 @@ defineExpose({ reload: loadOrders, exportExcel: handleExport });
           <template #emptyText>
             <Empty
               :image="Empty.PRESENTED_IMAGE_SIMPLE"
-              description="暂无成交订单记录，把客户拖入「⑤ 已成交」或点击右上角即可 10 秒登记"
+              description="暂无成交订单记录，把客户推进到「5. 已成交」或点击右上角即可 10 秒登记"
             />
           </template>
           <template #bodyCell="{ column, record }">
