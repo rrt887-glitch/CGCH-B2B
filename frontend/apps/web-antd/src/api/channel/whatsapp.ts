@@ -234,6 +234,24 @@ export const setWaPrivateAi = (id: number, enabled: boolean) =>
   requestClient.put<boolean>('/channel/wa/conversation/private-ai', undefined, {
     params: { id, enabled },
   });
+export interface WaBatchAiStatus {
+  allEnabled: boolean;
+  anyEnabled?: boolean;
+  enabled?: boolean;
+  enabledCount: number;
+  totalCount: number;
+  updatedCount?: number;
+}
+/** 获取当前范围内所有未归档对话的 AI 托管汇总状态 */
+export const getWaBatchAiStatus = (accountId?: number) =>
+  requestClient.get<WaBatchAiStatus>('/channel/wa/conversation/batch-ai-status', {
+    params: accountId ? { accountId } : undefined,
+  });
+/** 一键开启/关闭当前范围内所有未归档对话的 AI 托管 */
+export const setWaBatchAi = (enabled: boolean, accountId?: number) =>
+  requestClient.put<WaBatchAiStatus>('/channel/wa/conversation/batch-ai', undefined, {
+    params: accountId ? { enabled, accountId } : { enabled },
+  });
 /** 公开给团队 / 取消公开（负责人或管理员） */
 export const setWaTeamPublic = (id: number, enabled: boolean) =>
   requestClient.put(

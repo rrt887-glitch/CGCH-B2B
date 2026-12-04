@@ -50,6 +50,7 @@ import {
   Dropdown,
   Menu,
   MenuItem,
+  Popconfirm,
   Popover,
   Segmented,
   Select,
@@ -115,6 +116,8 @@ import {
   sendWaMessage,
   sendWaStoredMedia,
   remarkWaConversation,
+  getWaBatchAiStatus,
+  setWaBatchAi,
   setWaGroupAi,
   setWaPrivateAi,
   setWaTeamPublic,
@@ -569,6 +572,7 @@ onMounted(async () => {
     accountsLoading.value = false;
   }
   await loadConversations(); // 没有自己的号码也可能有同事转交过来的会话
+  void loadBatchAiStatus();
   // 从工作报告或 CRM 追单话术跳转过来时，直接打开指定会话并可预填 AI 追单话术
   const cid = props.openId || Number(route.query.conversationId);
   if (cid) {
@@ -903,10 +907,83 @@ async function toggleConversationAi(on: boolean) {
         ? '已开启：AI 会按「AI 接待设置」处理此会话'
         : '已关闭此会话的 AI 自动回复',
     );
+    void loadBatchAiStatus();
   } finally {
     aiSaving.value = false;
   }
 }
+
+// ===== 会话板块顶部：一键开启/关闭所有对话的 AI 托管 =====
+const batchAiStatus = ref<{
+  allEnabled: boolean;
+  enabledCount: number;
+  totalCount: number;
+}>({ allEnabled: false, enabledCount: 0, totalCount: 0 });
+const batchAiSaving = ref(false);
+const batchAiAllOn = computed(
+  () =>
+    batchAiStatus.value.totalCount > 0 && batchAiStatus.value.allEnabled,
+);
+const batchAiTooltip = computed(() => {
+  const { totalCount, enabledCount } = batchAiStatus.value;
+  if (!totalCount) return '当前暂无可托管的对话';
+  return `当前 ${enabledCount}/${totalCount} 个对话已开启 AI 托管；点击一键${
+    batchAiAllOn.value ? '关闭' : '开启'
+  }全部对话的 AI 托管`;
+});
+const batchAiPopDesc = computed(() => {
+  const { totalCount, enabledCount } = batchAiStatus.value;
+  const scopeLabel = accountId.value ? '当前渠道账号下' : '当前可见范围内';
+  return batchAiAllOn.value
+    ? `将关闭${scopeLabel}全部 ${totalCount} 个对话（含私聊与群聊）的 AI 自动回复，改为人工接待。`
+    : `将开启${scopeLabel}全部 ${totalCount} 个对话（当前已开启 ${enabledCount} 个）的 AI 自动回复。`;
+});
+async function loadBatchAiStatus() {
+  if (props.view === 'team') return;
+  try {
+    const res = await getWaBatchAiStatus(accountId.value);
+    if (res) {
+      batchAiStatus.value = {
+        totalCount: Number(res.totalCount) || 0,
+        enabledCount: Number(res.enabledCount) || 0,
+        allEnabled: Boolean(res.allEnabled),
+      };
+    }
+  } catch {
+    // 忽略状态拉取失败，不影响主会话列表
+  }
+}
+async function toggleBatchAi(on: boolean) {
+  if (batchAiSaving.value || props.view === 'team') return;
+  batchAiSaving.value = true;
+  try {
+    const res = await setWaBatchAi(on, accountId.value);
+    const total = Number(res?.totalCount ?? batchAiStatus.value.totalCount);
+    batchAiStatus.value = {
+      totalCount: total,
+      enabledCount: on ? total : 0,
+      allEnabled: on && total > 0,
+    };
+    for (const row of conversations.value) {
+      row.aiEnabled = on;
+    }
+    if (current.value) {
+      current.value.aiEnabled = on;
+    }
+    message.success(
+      on
+        ? `已一键开启全部 ${total} 个对话的 AI 托管`
+        : `已一键关闭全部 ${total} 个对话的 AI 托管`,
+    );
+  } catch {
+    message.error('批量切换 AI 托管失败，请稍后重试');
+  } finally {
+    batchAiSaving.value = false;
+  }
+}
+watch(accountId, () => {
+  void loadBatchAiStatus();
+});
 
 // ===== 公开给团队：负责人或管理员开关；同事查看公开的会话时只能看、写内部备注 =====
 const readOnly = computed(() => current.value?.canHandle === false);
@@ -2196,6 +2273,39 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
             >
               {{ listTitle }}
             </h2>
+            <Popconfirm
+              v-if="props.view !== 'team'"
+              :title="
+                batchAiAllOn
+                  ? '确定一键关闭所有对话的 AI 托管吗？'
+                  : '确定一键开启所有对话的 AI 托管吗？'
+              "
+              :description="batchAiPopDesc"
+              :ok-text="batchAiAllOn ? '全部关闭' : '全部开启'"
+              cancel-text="取消"
+              :disabled="batchAiSaving || batchAiStatus.totalCount === 0"
+              @confirm="toggleBatchAi(!batchAiAllOn)"
+            >
+              <Tooltip :title="batchAiTooltip">
+                <label
+                  class="im-ai-toggle im-ai-toggle--global whitespace-nowrap"
+                  :class="{
+                    'is-disabled': batchAiStatus.totalCount === 0,
+                    'is-on': batchAiAllOn,
+                  }"
+                  @click.prevent
+                >
+                  <Switch
+                    size="small"
+                    :checked="batchAiAllOn"
+                    :disabled="batchAiStatus.totalCount === 0"
+                    :loading="batchAiSaving"
+                    aria-label="全部对话 AI 托管总开关"
+                  />
+                  <span>AI 托管</span>
+                </label>
+              </Tooltip>
+            </Popconfirm>
             <Dropdown v-if="waAccounts.length > 0" trigger="click">
               <button
                 type="button"
@@ -4770,6 +4880,25 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
   cursor: pointer;
   background: #f5f5f7;
   border-radius: 999px;
+}
+.im-ai-toggle--global {
+  flex-shrink: 0;
+  gap: 5px;
+  padding: 3px 9px 3px 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+.im-ai-toggle--global:hover {
+  background: #ebebef;
+}
+.im-ai-toggle--global.is-on {
+  color: #1f7a34;
+  background: #eaf9ee;
+}
+.im-ai-toggle--global.is-disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
 }
 .im-pill-action {
   display: inline-flex;

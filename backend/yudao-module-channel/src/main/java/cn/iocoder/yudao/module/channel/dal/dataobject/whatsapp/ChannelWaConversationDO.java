@@ -109,7 +109,7 @@ public class ChannelWaConversationDO extends TenantBaseDO {
         if (isGroup(waId)) {
             return Boolean.TRUE.equals(aiEnabled);
         }
-        return !isWhatsApp() || !Boolean.FALSE.equals(privateAiEnabled);
+        return !Boolean.FALSE.equals(privateAiEnabled);
     }
     /**
      * 会话状态：open 进行中（为空也算进行中）、pending 待处理、resolved 已解决；客户再来消息时自动回到进行中

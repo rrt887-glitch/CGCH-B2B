@@ -77,6 +77,23 @@ public class ChannelWaMessageController {
         return success(true);
     }
 
+    @GetMapping("/conversation/batch-ai-status")
+    @Operation(summary = "获取当前范围内所有对话的 AI 托管汇总状态")
+    @PreAuthorize("@ss.hasPermission('channel:wa-message:query')")
+    public CommonResult<java.util.Map<String, Object>> batchAiStatus(
+            @RequestParam(value = "accountId", required = false) Long accountId) {
+        return success(whatsAppService.getBatchAiStatus(getLoginUserId(), accountId));
+    }
+
+    @PutMapping("/conversation/batch-ai")
+    @Operation(summary = "一键开启/关闭所有对话的 AI 托管")
+    @PreAuthorize("@ss.hasPermission('channel:wa-message:send')")
+    public CommonResult<java.util.Map<String, Object>> batchAi(
+            @RequestParam("enabled") Boolean enabled,
+            @RequestParam(value = "accountId", required = false) Long accountId) {
+        return success(whatsAppService.setBatchAiEnabled(getLoginUserId(), accountId, Boolean.TRUE.equals(enabled)));
+    }
+
     @PutMapping("/conversation/team-public")
     @Operation(summary = "公开给团队 / 取消公开：开启后本公司全部成员可在「团队」里查看（负责人或管理员操作）")
     @PreAuthorize("@ss.hasPermission('channel:wa-message:query')")

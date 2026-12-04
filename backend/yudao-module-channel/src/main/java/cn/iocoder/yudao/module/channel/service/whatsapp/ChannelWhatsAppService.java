@@ -1430,6 +1430,70 @@ public class ChannelWhatsAppService {
         channelRealtimeService.conversationChanged(id, null, "private-ai");
     }
 
+    /** 查询当前可见/可管理范围内所有未归档对话的 AI 托管汇总状态 */
+    public Map<String, Object> getBatchAiStatus(Long userId, Long accountId) {
+        List<ChannelWaConversationDO> list = listManageableConversations(userId, accountId);
+        long total = list.size();
+        long enabledCount = list.stream().filter(ChannelWaConversationDO::allowsAiReply).count();
+        Map<String, Object> res = new LinkedHashMap<>();
+        res.put("totalCount", total);
+        res.put("enabledCount", enabledCount);
+        res.put("allEnabled", total > 0 && enabledCount == total);
+        res.put("anyEnabled", enabledCount > 0);
+        return res;
+    }
+
+    /** 一键开启/关闭当前可见/可管理范围内所有未归档对话（含私聊与群聊）的 AI 托管 */
+    public Map<String, Object> setBatchAiEnabled(Long userId, Long accountId, boolean enabled) {
+        List<ChannelWaConversationDO> list = listManageableConversations(userId, accountId);
+        int updated = 0;
+        for (ChannelWaConversationDO c : list) {
+            boolean needUpdate = c.allowsAiReply() != enabled
+                    || !Objects.equals(c.getPrivateAiEnabled(), enabled)
+                    || !Objects.equals(c.getAiEnabled(), enabled);
+            if (!needUpdate) {
+                continue;
+            }
+            conversationMapper.updateById(new ChannelWaConversationDO()
+                    .setId(c.getId())
+                    .setPrivateAiEnabled(enabled)
+                    .setAiEnabled(enabled));
+            updated++;
+        }
+        Map<String, Object> res = new LinkedHashMap<>();
+        res.put("totalCount", list.size());
+        res.put("updatedCount", updated);
+        res.put("enabledCount", enabled ? list.size() : 0);
+        res.put("allEnabled", enabled && !list.isEmpty());
+        res.put("enabled", enabled);
+        return res;
+    }
+
+    private List<ChannelWaConversationDO> listManageableConversations(Long userId, Long accountId) {
+        boolean one = accountId != null;
+        if (one) {
+            validateAccount(userId, accountId);
+        }
+        cn.iocoder.yudao.module.channel.controller.admin.dashboard.vo.ChannelDashboardRespVO.Scope scope =
+                channelDashboardService.resolveScope(userId, null);
+        boolean allScope = scope.isAll();
+        Collection<Long> accountIds = one
+                ? List.of(accountId)
+                : allScope
+                    ? accountMapper.selectList().stream().filter(x -> !isLegacyAccount(x))
+                            .map(ChannelWaAccountDO::getId).toList()
+                    : accountMapper.selectListByUserId(userId).stream().filter(x -> !isLegacyAccount(x))
+                            .map(ChannelWaAccountDO::getId).toList();
+        if (accountIds.isEmpty()) {
+            accountIds = List.of(-1L);
+        }
+        LambdaQueryWrapperX<ChannelWaConversationDO> q = allScope
+                ? new LambdaQueryWrapperX<ChannelWaConversationDO>().in(ChannelWaConversationDO::getAccountId, accountIds)
+                : conversationMapper.mineQuery(accountIds, userId, one);
+        q.and(w -> w.isNull(ChannelWaConversationDO::getArchived).or().eq(ChannelWaConversationDO::getArchived, false));
+        return conversationMapper.selectList(q);
+    }
+
     public void starConversation(Long userId, Long id, boolean starred) {
         validateConversation(userId, id);
         conversationMapper.updateById(new ChannelWaConversationDO().setId(id).setStarred(starred));
