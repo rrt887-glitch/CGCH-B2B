@@ -1,6 +1,7 @@
 package cn.iocoder.yudao.module.infra.api.file;
 
 import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.NotNull;
 
 /**
  * 文件 API 接口
@@ -52,4 +53,11 @@ public interface FileApi {
     String presignGetUrl(@NotEmpty(message = "URL 不能为空") String url,
                          Integer expirationSeconds);
 
+
+    /**
+     * 删除文件（同时删除文件记录与存储内容）
+     *
+     * @param id 文件编号
+     */
+    void deleteFile(@NotNull(message = "文件编号不能为空") Long id);
 }

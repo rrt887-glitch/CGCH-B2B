@@ -4,6 +4,7 @@ import cn.hutool.core.util.StrUtil;
 import cn.iocoder.yudao.module.infra.api.file.FileApi;
 import cn.iocoder.yudao.module.infra.service.file.FileService;
 import jakarta.annotation.Resource;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 import java.net.URI;
@@ -19,6 +20,7 @@ import java.util.regex.Pattern;
 /**
  * 渠道附件、媒体文件的存取：统一走 infra 模块的文件存储（默认数据库存储，可在「基础设施 → 文件配置」切换）。
  */
+@Slf4j
 @Component
 public class ChannelFileHelper {
 
@@ -53,6 +55,30 @@ public class ChannelFileHelper {
         String base = dot > 0 ? safe.substring(0, dot) : safe;
         String ext = dot > 0 ? safe.substring(dot) : "";
         return StrUtil.maxLength(base, 80) + "-" + cn.hutool.core.util.RandomUtil.randomString(16) + StrUtil.maxLength(ext, 10);
+    }
+
+    /**
+     * 按访问地址删除文件（数据库存储时 /get/{文件编号}）。
+     * 对象存储 / 外链地址不是本系统文件，不动，避免误删外部资源。
+     */
+    public void deleteByUrl(String url) {
+        if (StrUtil.isBlank(url)) {
+            return;
+        }
+        Matcher m = LOCAL_URL.matcher(StrUtil.subBefore(url, "?", false));
+        if (!m.find()) {
+            return;
+        }
+        String path = URLDecoder.decode(m.group(2), StandardCharsets.UTF_8);
+        if (!path.matches("\\d{1,18}")) {
+            // 本地/对象存储的路径不是文件编号，无法按 id 删除
+            return;
+        }
+        try {
+            fileService.deleteFile(Long.valueOf(path));
+        } catch (Exception e) {
+            log.warn("[deleteByUrl] 删除文件失败 {}：{}", url, e.getMessage());
+        }
     }
 
     /** 读取之前保存的文件内容 */

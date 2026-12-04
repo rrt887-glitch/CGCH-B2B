@@ -39,10 +39,15 @@ public class ChannelQuickReplyService {
 
     @Resource
     private ChannelQuickReplyMapper channelQuickReplyMapper;
-    @Resource
-    private ChannelQuickReplyCategoryMapper categoryMapper;
+
     @Resource
     private ChannelFileHelper channelFileHelper;
+    @Resource
+    private cn.iocoder.yudao.module.channel.dal.mysql.whatsapp.ChannelWaMessageMapper channelWaMessageMapper;
+    @Resource
+    private cn.iocoder.yudao.module.channel.dal.mysql.mail.ChannelMailAttachmentMapper channelMailAttachmentMapper;
+    @Resource
+    private ChannelQuickReplyCategoryMapper categoryMapper;
     @Resource
     private SecurityFrameworkService securityFrameworkService;
 
@@ -251,7 +256,8 @@ public class ChannelQuickReplyService {
             channelQuickReplyMapper.insert(r);
             return r.getId();
         } else {
-            getEditable(userId, req.getId());
+            ChannelQuickReplyDO old = getEditable(userId, req.getId());
+            String oldAttJson = old.getAttachmentsJson();
             channelQuickReplyMapper.update(null, new LambdaUpdateWrapper<ChannelQuickReplyDO>()
                     .eq(ChannelQuickReplyDO::getId, req.getId())
                     .set(ChannelQuickReplyDO::getCategoryId, categoryId)
@@ -261,6 +267,8 @@ public class ChannelQuickReplyService {
                     .set(ChannelQuickReplyDO::getContent, content)
                     .set(ChannelQuickReplyDO::getAttachmentsJson, attJson)
                     .set(ChannelQuickReplyDO::getSort, sort));
+            // 编辑时移掉的附件也要回收（仍被其它话术引用的保留）
+            cleanupOrphanAttachments(oldAttJson, req.getId());
             return req.getId();
         }
     }
@@ -323,9 +331,57 @@ public class ChannelQuickReplyService {
         return false;
     }
 
+    @Transactional(rollbackFor = Exception.class)
     public void delete(Long userId, Long id) {
-        getEditable(userId, id);
+        ChannelQuickReplyDO old = getEditable(userId, id);
+        String oldAttJson = old.getAttachmentsJson();
         channelQuickReplyMapper.deleteById(id);
+        // 删除话术后回收它上传的附件，避免文件服务里残留无人引用的文件
+        cleanupOrphanAttachments(oldAttJson, null);
+    }
+
+    /** 文件是否仍被已发送的会话消息或邮件附件引用 */
+    private boolean referencedByMessages(String url) {
+        long waCount = channelWaMessageMapper.selectCount(
+                new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<cn.iocoder.yudao.module.channel.dal.dataobject.whatsapp.ChannelWaMessageDO>()
+                        .eq(cn.iocoder.yudao.module.channel.dal.dataobject.whatsapp.ChannelWaMessageDO::getFileUrl, url));
+        if (waCount > 0) {
+            return true;
+        }
+        long mailCount = channelMailAttachmentMapper.selectCount(
+                new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<cn.iocoder.yudao.module.channel.dal.dataobject.mail.ChannelMailAttachmentDO>()
+                        .eq(cn.iocoder.yudao.module.channel.dal.dataobject.mail.ChannelMailAttachmentDO::getFileUrl, url));
+        return mailCount > 0;
+    }
+
+    /**
+     * 回收附件文件：同一 URL 仍被其它话术引用时保留，否则删除。
+     *
+     * @param attJson   待检查的附件 JSON
+     * @param excludeId 排除的话术编号（更新场景传当前 id，删除后传 null）
+     */
+    private void cleanupOrphanAttachments(String attJson, Long excludeId) {
+        for (ChannelQuickReplyDO.Attachment a : parseAttachments(attJson)) {
+            String url = a.getUrl();
+            if (StrUtil.isBlank(url)) {
+                continue;
+            }
+            com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<ChannelQuickReplyDO> used =
+                    new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<ChannelQuickReplyDO>()
+                            .like(ChannelQuickReplyDO::getAttachmentsJson, url);
+            if (excludeId != null) {
+                used.ne(ChannelQuickReplyDO::getId, excludeId);
+            }
+            if (channelQuickReplyMapper.selectCount(used) > 0) {
+                continue;
+            }
+            // 附件可能已经随消息发出去了：会话消息 / 邮件附件里还引用的文件不能删，
+            // 否则历史聊天记录里的图片、文件会变成 404
+            if (referencedByMessages(url)) {
+                continue;
+            }
+            channelFileHelper.deleteByUrl(url);
+        }
     }
 
     /** 业务员用了一次：计数，常用的排在前面 */
