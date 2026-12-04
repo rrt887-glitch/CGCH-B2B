@@ -50,7 +50,6 @@ import {
   Dropdown,
   Menu,
   MenuItem,
-  Popconfirm,
   Popover,
   Segmented,
   Select,
@@ -921,6 +920,7 @@ const batchAiStatus = ref<{
   totalCount: number;
 }>({ allEnabled: false, enabledCount: 0, totalCount: 0 });
 const batchAiSaving = ref(false);
+const batchAiPopOpen = ref(false);
 const batchAiAllOn = computed(
   () =>
     batchAiStatus.value.totalCount > 0 && batchAiStatus.value.allEnabled,
@@ -928,17 +928,11 @@ const batchAiAllOn = computed(
 const batchAiTooltip = computed(() => {
   const { totalCount, enabledCount } = batchAiStatus.value;
   if (!totalCount) return '当前暂无可托管的对话';
-  return `当前 ${enabledCount}/${totalCount} 个对话已开启 AI 托管；点击一键${
-    batchAiAllOn.value ? '关闭' : '开启'
-  }全部对话的 AI 托管`;
+  return `当前 ${enabledCount}/${totalCount} 个对话已开启 AI 托管`;
 });
-const batchAiPopDesc = computed(() => {
-  const { totalCount, enabledCount } = batchAiStatus.value;
-  const scopeLabel = accountId.value ? '当前渠道账号下' : '当前可见范围内';
-  return batchAiAllOn.value
-    ? `将关闭${scopeLabel}全部 ${totalCount} 个对话（含私聊与群聊）的 AI 自动回复，改为人工接待。`
-    : `将开启${scopeLabel}全部 ${totalCount} 个对话（当前已开启 ${enabledCount} 个）的 AI 自动回复。`;
-});
+const batchAiScopeLabel = computed(() =>
+  accountId.value ? '当前渠道账号' : '当前全部对话',
+);
 async function loadBatchAiStatus() {
   if (props.view === 'team') return;
   try {
@@ -959,6 +953,7 @@ async function toggleBatchAi(on: boolean) {
   batchAiSaving.value = true;
   try {
     const res = await setWaBatchAi(on, accountId.value);
+    batchAiPopOpen.value = false;
     const total = Number(res?.totalCount ?? batchAiStatus.value.totalCount);
     batchAiStatus.value = {
       totalCount: total,
@@ -2296,20 +2291,82 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
             >
               {{ listTitle }}
             </h2>
-            <Popconfirm
+            <Popover
               v-if="props.view !== 'team'"
-              :title="
-                batchAiAllOn
-                  ? '确定一键关闭所有对话的 AI 托管吗？'
-                  : '确定一键开启所有对话的 AI 托管吗？'
+              :open="batchAiPopOpen"
+              trigger="click"
+              placement="bottomRight"
+              :arrow="false"
+              @open-change="
+                (v: boolean) => {
+                  if (batchAiStatus.totalCount === 0 || batchAiSaving) {
+                    batchAiPopOpen = false;
+                    return;
+                  }
+                  batchAiPopOpen = v;
+                }
               "
-              :description="batchAiPopDesc"
-              :ok-text="batchAiAllOn ? '全部关闭' : '全部开启'"
-              cancel-text="取消"
-              :disabled="batchAiSaving || batchAiStatus.totalCount === 0"
-              @confirm="toggleBatchAi(!batchAiAllOn)"
             >
-              <Tooltip :title="batchAiTooltip">
+              <template #content>
+                <div class="im-batch-ai-card">
+                  <div class="flex items-start gap-2.5">
+                    <span
+                      class="im-batch-ai-icon"
+                      :class="batchAiAllOn ? 'is-off' : 'is-on'"
+                    >
+                      <IconifyIcon
+                        :icon="batchAiAllOn ? 'lucide:pause-circle' : 'lucide:sparkles'"
+                        class="size-4"
+                      />
+                    </span>
+                    <div class="min-w-0 flex-1">
+                      <div class="text-[13.5px] font-bold text-[#1D1D1F]">
+                        {{ batchAiAllOn ? '关闭全部 AI 托管' : '开启全部 AI 托管' }}
+                      </div>
+                      <div class="mt-0.5 text-[11.5px] text-[#636366] tabular-nums">
+                        {{ batchAiScopeLabel }} · 共 <b>{{ batchAiStatus.totalCount }}</b> 个（已开 {{ batchAiStatus.enabledCount }}）
+                      </div>
+                    </div>
+                  </div>
+                  <p class="m-0 mt-2.5 text-[12px] leading-relaxed text-[#48484A]">
+                    {{
+                      batchAiAllOn
+                        ? '关闭后将转为人工接待，AI 暂停自动回复所有私聊与群聊消息。'
+                        : '开启后将按「AI 接待设置」自动回复范围内所有私聊与群聊消息。'
+                    }}
+                  </p>
+                  <div class="mt-3 grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      class="im-batch-ai-btn im-batch-ai-btn--cancel"
+                      :disabled="batchAiSaving"
+                      @click="batchAiPopOpen = false"
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      class="im-batch-ai-btn"
+                      :class="
+                        batchAiAllOn
+                          ? 'im-batch-ai-btn--dark'
+                          : 'im-batch-ai-btn--primary'
+                      "
+                      :disabled="batchAiSaving"
+                      @click="toggleBatchAi(!batchAiAllOn)"
+                    >
+                      {{
+                        batchAiSaving
+                          ? '处理中…'
+                          : batchAiAllOn
+                            ? '确认关闭'
+                            : '确认开启'
+                      }}
+                    </button>
+                  </div>
+                </div>
+              </template>
+              <Tooltip :title="batchAiPopOpen ? '' : batchAiTooltip">
                 <label
                   class="im-ai-toggle im-ai-toggle--global whitespace-nowrap"
                   :class="{
@@ -2328,7 +2385,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                   <span>AI 托管</span>
                 </label>
               </Tooltip>
-            </Popconfirm>
+            </Popover>
             <Dropdown v-if="waAccounts.length > 0" trigger="click">
               <button
                 type="button"
@@ -4923,6 +4980,64 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
 .im-ai-toggle--global.is-disabled {
   cursor: not-allowed;
   opacity: 0.55;
+}
+.im-batch-ai-card {
+  width: 268px;
+  padding: 2px;
+}
+.im-batch-ai-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+}
+.im-batch-ai-icon.is-on {
+  color: #0071e3;
+  background: #e8f2ff;
+}
+.im-batch-ai-icon.is-off {
+  color: #48484a;
+  background: #f2f2f7;
+}
+.im-batch-ai-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  border: none;
+  border-radius: 9px;
+  transition: all 0.18s ease;
+}
+.im-batch-ai-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+.im-batch-ai-btn--cancel {
+  color: #3a3a3c;
+  background: #f2f2f7;
+}
+.im-batch-ai-btn--cancel:hover:not(:disabled) {
+  background: #e5e5ea;
+}
+.im-batch-ai-btn--primary {
+  color: #fff;
+  background: #0071e3;
+}
+.im-batch-ai-btn--primary:hover:not(:disabled) {
+  background: #0077ed;
+}
+.im-batch-ai-btn--dark {
+  color: #fff;
+  background: #1d1d1f;
+}
+.im-batch-ai-btn--dark:hover:not(:disabled) {
+  background: #3a3a3c;
 }
 .im-pill-action {
   display: inline-flex;
