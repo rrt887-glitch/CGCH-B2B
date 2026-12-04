@@ -15,6 +15,7 @@ import cn.iocoder.yudao.module.channel.service.ai.ChannelAiAssistService;
 import cn.iocoder.yudao.module.channel.service.ai.ChannelAiHealthTracker;
 import cn.iocoder.yudao.module.channel.service.ai.ChannelAiService;
 import cn.iocoder.yudao.module.channel.service.ai.ChannelKnowledgeFileService;
+import cn.iocoder.yudao.module.channel.service.lead.ChannelLeadService;
 import cn.iocoder.yudao.module.channel.dal.dataobject.ai.ChannelAiKnowledgeFileDO;
 import org.springframework.web.multipart.MultipartFile;
 import cn.hutool.core.util.StrUtil;
@@ -47,6 +48,8 @@ public class ChannelAiController {
     private ChannelKnowledgeFileService knowledgeFileService;
     @Resource
     private ChannelAiAssistService aiAssistService;
+    @Resource
+    private ChannelLeadService channelLeadService;
 
     // ===== 智能体：配技能、转人工、固定开场白、学习真人销售 =====
 
@@ -394,6 +397,14 @@ public class ChannelAiController {
     @PreAuthorize("@ss.hasAnyPermissions('channel:cloud:manage', 'channel:wa-message:send', 'channel:mail-message:send', 'channel:ai:config')")
     public CommonResult<Map<String, Object>> assistCloudSummary(@RequestBody ChannelAiAssistService.CloudSummaryReq req) {
         return success(aiAssistService.summarizeCloudFile(getLoginUserId(), req));
+    }
+
+    @PostMapping("/assist/rescreen-clues")
+    @Operation(summary = "一键 AI 复筛待甄别来信：自动清理营销/系统通知/垃圾信，并为真实线索生成结构化初筛报告与跟进建议")
+    @PreAuthorize("@ss.hasAnyPermissions('crm:clue:query', 'crm:clue:delete', 'crm:customer:query', 'channel:ai:config')")
+    public CommonResult<Map<String, Object>> rescreenClues(
+            @RequestParam(value = "useAi", defaultValue = "true") boolean useAi) {
+        return success(channelLeadService.rescreenUntransformedClues(getLoginUserId(), useAi));
     }
 
 }

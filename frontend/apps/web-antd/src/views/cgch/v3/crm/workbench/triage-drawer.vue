@@ -33,6 +33,7 @@ import {
 } from 'ant-design-vue';
 import dayjs from 'dayjs';
 
+import { assistRescreenClues } from '#/api/channel/ai';
 import { getResearch, getResearchPage } from '#/api/channel/research';
 import { deleteClue, getClue, getCluePage, transformClue } from '#/api/crm/clue';
 import { transferCustomer, updateCustomerStage } from '#/api/crm/customer';
@@ -49,7 +50,11 @@ import {
   getBuyerLocalClock,
   parseDealBoard,
 } from './deal-meta';
-import { clueActivityTime, distinctClueNote } from './triage-note';
+import {
+  cleanTriagePreview,
+  clueActivityTime,
+  distinctClueNote,
+} from './triage-note';
 
 const props = defineProps<{
   open: boolean;
@@ -69,8 +74,10 @@ const loadError = ref(false);
 /** 服务端未转化来信总数（列表最多只拉 100 条，角标不能只按列表长度算） */
 const totalCount = ref(0);
 const actingId = ref<null | number>(null);
-/** '' 空闲；'promote' 批量立项中；'ignore' 批量忽略中 */
-const batchActing = ref<'' | 'ignore' | 'promote'>('');
+/** '' 空闲；'promote' 批量立项中；'ignore' 批量忽略中；'rescreen' AI 清洗复筛中 */
+const batchActing = ref<'' | 'ignore' | 'promote' | 'rescreen'>('');
+/** 意向筛选标签 */
+const intentFilter = ref<'all' | 'inquiry' | 'spam' | 'uncertain'>('all');
 /** 批量立项进度：立项要逐条走 AI/建客户，可能比较久，按钮上显示 n/m */
 const batchDone = ref(0);
 const batchTotal = ref(0);
@@ -102,11 +109,41 @@ const untransformed = computed(() =>
   rawList.value.filter((item) => !item.transformStatus),
 );
 
+const intentCounts = computed(() => {
+  let inquiry = 0;
+  let uncertain = 0;
+  let spam = 0;
+  for (const item of untransformed.value) {
+    const tag = screenTag(item);
+    if (tag === 'inquiry') inquiry++;
+    else if (tag === 'spam') spam++;
+    else uncertain++;
+  }
+  return { all: untransformed.value.length, inquiry, uncertain, spam };
+});
+
 const filteredList = computed(() => {
   const q = keyword.value.trim().toLowerCase();
-  if (!q) return untransformed.value;
-  return untransformed.value.filter((item) =>
-    [
+  return untransformed.value.filter((item) => {
+    if (intentFilter.value !== 'all') {
+      const tag = screenTag(item);
+      if (intentFilter.value === 'inquiry' && tag !== 'inquiry') return false;
+      if (intentFilter.value === 'spam' && tag !== 'spam') return false;
+      if (
+        intentFilter.value === 'uncertain' &&
+        tag === 'inquiry'
+      ) {
+        return false;
+      }
+      if (
+        intentFilter.value === 'uncertain' &&
+        tag === 'spam'
+      ) {
+        return false;
+      }
+    }
+    if (!q) return true;
+    return [
       item.name,
       item.companyName,
       item.email,
@@ -118,8 +155,8 @@ const filteredList = computed(() => {
       item.remark,
     ]
       .filter(Boolean)
-      .some((v) => String(v).toLowerCase().includes(q)),
-  );
+      .some((v) => String(v).toLowerCase().includes(q));
+  });
 });
 
 /** 当前筛选结果里 AI 已判定为推销/系统通知的条数，批量立项前要提醒 */
@@ -227,9 +264,19 @@ function hasLongContent(item: any): boolean {
   return combinedLen > 85 || lineCount > 3;
 }
 
-/** AI 初筛标签：spam / uncertain / 未标注 */
+/** AI 初筛标签：inquiry / spam / uncertain / 未标注 */
 function screenTag(item: any) {
   return parseDealBoard(item.remark).screeningTag;
+}
+
+/** AI 初筛结构化报告（结论 + 分类 + 依据 + 跟进建议） */
+function screeningReport(item: any) {
+  return parseDealBoard(item.remark).screeningReport;
+}
+
+/** 清理后的来信原文预览 */
+function cleanPreview(item: any): string {
+  return cleanTriagePreview(item.contactLastContent);
 }
 
 async function ensureUsers() {
@@ -387,6 +434,36 @@ async function handlePromoteAll() {
     batchActing.value = '';
     batchDone.value = 0;
     batchTotal.value = 0;
+  }
+}
+
+/** AI 一键复筛并自动清理营销/通知/垃圾信，为保留线索补全结构化初筛报告与跟进建议 */
+async function handleRescreenClues() {
+  if (batchActing.value || actingId.value) return;
+  batchActing.value = 'rescreen';
+  try {
+    const res = await assistRescreenClues(true);
+    const filtered = res?.filteredCount ?? 0;
+    const updated = res?.updatedCount ?? 0;
+    const scanned = res?.totalScanned ?? 0;
+    const aiNote = res?.aiConfigured
+      ? `（AI 复筛 ${res.aiCalls} 条）`
+      : '（规则引擎复筛，配置租户大模型后效果更佳）';
+    if (filtered > 0 || updated > 0) {
+      message.success(
+        `已完成 ${scanned} 条复筛${aiNote}：自动清理 ${filtered} 条营销/通知垃圾信，更新 ${updated} 条初筛报告与建议`,
+        6,
+      );
+    } else {
+      message.info(`已扫描 ${scanned} 条来信，未发现需要清理的营销/通知记录`);
+    }
+    intentFilter.value = 'all';
+    await loadTriage();
+    clearSearchIfEmpty();
+  } catch {
+    message.error('AI 复筛执行失败，请稍后重试');
+  } finally {
+    batchActing.value = '';
   }
 }
 
@@ -549,8 +626,49 @@ defineExpose({ reload: loadTriage });
           />
         </div>
 
+        <!-- 意向筛选胶囊 -->
         <div
-          v-if="filteredList.length > 0"
+          v-if="untransformed.length > 0"
+          class="mt-2 flex flex-wrap items-center gap-1.5"
+        >
+          <button
+            type="button"
+            class="td-filter-pill"
+            :class="{ 'is-active': intentFilter === 'all' }"
+            @click="intentFilter = 'all'"
+          >
+            全部 ({{ intentCounts.all }})
+          </button>
+          <button
+            v-if="intentCounts.inquiry > 0"
+            type="button"
+            class="td-filter-pill td-filter-pill--green"
+            :class="{ 'is-active': intentFilter === 'inquiry' }"
+            @click="intentFilter = 'inquiry'"
+          >
+            有采购意向 ({{ intentCounts.inquiry }})
+          </button>
+          <button
+            type="button"
+            class="td-filter-pill"
+            :class="{ 'is-active': intentFilter === 'uncertain' }"
+            @click="intentFilter = 'uncertain'"
+          >
+            待人工确认 ({{ intentCounts.uncertain }})
+          </button>
+          <button
+            v-if="intentCounts.spam > 0"
+            type="button"
+            class="td-filter-pill td-filter-pill--warn"
+            :class="{ 'is-active': intentFilter === 'spam' }"
+            @click="intentFilter = 'spam'"
+          >
+            疑似推销 ({{ intentCounts.spam }})
+          </button>
+        </div>
+
+        <div
+          v-if="untransformed.length > 0"
           class="flex flex-wrap items-center justify-between gap-2 pt-2"
         >
           <div class="flex items-center gap-2">
@@ -558,6 +676,7 @@ defineExpose({ reload: loadTriage });
               {{ countText }}
             </span>
             <button
+              v-if="filteredList.length > 0"
               type="button"
               class="td-expand-all-btn"
               @click="toggleExpandAll"
@@ -571,6 +690,29 @@ defineExpose({ reload: loadTriage });
           </div>
 
           <div class="flex flex-wrap items-center justify-end gap-1.5">
+            <Popconfirm
+              title="立即运行 AI 智能清洗与复筛？"
+              description="将自动识别并清理验证码、系统通知、广告营销、伪装乱码等垃圾来信，同时为保留的真实线索生成 AI 初筛报告与跟进建议。"
+              ok-text="开始清洗与复筛"
+              cancel-text="取消"
+              @confirm="handleRescreenClues"
+            >
+              <button
+                type="button"
+                class="td-batch-btn td-batch-btn--ai"
+                :disabled="Boolean(batchActing) || Boolean(actingId)"
+              >
+                <IconifyIcon icon="lucide:sparkles" class="size-3.5" />
+                <span>
+                  {{
+                    batchActing === 'rescreen'
+                      ? 'AI 清洗复筛中…'
+                      : 'AI 清理营销/重筛'
+                  }}
+                </span>
+              </button>
+            </Popconfirm>
+
             <Popconfirm
               v-if="filteredList.length > 1"
               :title="`确定忽略并删除当前 ${filteredList.length} 条来信吗？`"
@@ -727,22 +869,29 @@ defineExpose({ reload: loadTriage });
                 <!-- AI 初筛状态标签 + 提取出的产品数量 + 同企防撞单提示 -->
                 <div class="mt-2 flex flex-wrap items-center gap-1.5">
                   <span
-                    v-if="screenTag(item) === 'spam'"
+                    v-if="screenTag(item) === 'inquiry'"
+                    class="td-ai-tag td-ai-tag--green"
+                  >
+                    <IconifyIcon icon="lucide:badge-check" class="size-3" />
+                    AI 初筛：{{ screeningReport(item)?.category || '有明确采购意向' }}
+                  </span>
+                  <span
+                    v-else-if="screenTag(item) === 'spam'"
                     class="td-ai-tag td-ai-tag--warn"
                   >
                     <IconifyIcon icon="lucide:shield-alert" class="size-3" />
-                    AI 初筛：疑似推销 / 系统通知
+                    AI 初筛：{{ screeningReport(item)?.category || '疑似推销 / 系统通知' }}
                   </span>
                   <span
                     v-else-if="screenTag(item) === 'uncertain'"
                     class="td-ai-tag td-ai-tag--info"
                   >
                     <IconifyIcon icon="lucide:sparkles" class="size-3" />
-                    AI 初筛：待人工确认采购意向
+                    AI 初筛：{{ screeningReport(item)?.category || '待人工确认采购意向' }}
                   </span>
                   <span v-else class="td-ai-tag td-ai-tag--gray">
                     <IconifyIcon icon="lucide:help-circle" class="size-3" />
-                    意向未标注，需人工判断
+                    意向未标注，可点顶部「AI 清理营销/重筛」
                   </span>
 
                   <span
@@ -761,15 +910,36 @@ defineExpose({ reload: loadTriage });
                   </span>
                 </div>
 
+                <!-- AI 初筛报告与跟进建议卡 -->
+                <div
+                  v-if="screeningReport(item)?.reason || screeningReport(item)?.suggestion"
+                  class="td-report-card"
+                  :class="{
+                    'td-report-card--green': screenTag(item) === 'inquiry',
+                    'td-report-card--warn': screenTag(item) === 'spam',
+                  }"
+                >
+                  <div v-if="screeningReport(item)?.reason" class="td-report-row">
+                    <span class="td-report-label">判断依据</span>
+                    <span class="td-report-val">{{ screeningReport(item)?.reason }}</span>
+                  </div>
+                  <div v-if="screeningReport(item)?.suggestion" class="td-report-row">
+                    <span class="td-report-label td-report-label--suggest">跟进建议</span>
+                    <span class="td-report-val td-report-val--suggest">
+                      {{ screeningReport(item)?.suggestion }}
+                    </span>
+                  </div>
+                </div>
+
                 <!-- 内容详情盒（外层带内边距，内层独立控制展开/折叠，彻底杜绝文字露半截） -->
                 <div
-                  v-if="item.contactLastContent || distinctClueNote(item)"
+                  v-if="cleanPreview(item) || distinctClueNote(item)"
                   class="td-content-box"
                   :class="{ 'is-clickable': hasLongContent(item) }"
                   @click="hasLongContent(item) && toggleCardExpand(item)"
                 >
                   <!-- 1. 最新来信原文 -->
-                  <div v-if="item.contactLastContent" class="td-block">
+                  <div v-if="cleanPreview(item)" class="td-block">
                     <div
                       v-if="distinctClueNote(item)"
                       class="mb-0.5 text-[11px] font-semibold text-[#6E6E73]"
@@ -780,7 +950,7 @@ defineExpose({ reload: loadTriage });
                       class="td-text"
                       :class="{ 'is-clamped': !isCardExpanded(item) }"
                     >
-                      {{ item.contactLastContent }}
+                      {{ cleanPreview(item) }}
                     </div>
                   </div>
 
@@ -1088,6 +1258,48 @@ defineExpose({ reload: loadTriage });
   background: #ffded4;
 }
 
+.td-batch-btn--ai {
+  color: #5856d6;
+  background: #ededfc;
+}
+
+.td-batch-btn--ai:hover {
+  background: #e0dffa;
+}
+
+.td-filter-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 9px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #6e6e73;
+  cursor: pointer;
+  background: #f2f2f7;
+  border: none;
+  border-radius: 999px;
+  transition: all 0.15s ease;
+}
+
+.td-filter-pill:hover {
+  color: #1d1d1f;
+  background: #e5e5ea;
+}
+
+.td-filter-pill.is-active {
+  color: #fff;
+  background: #1d1d1f;
+}
+
+.td-filter-pill--green.is-active {
+  background: #248a3d;
+}
+
+.td-filter-pill--warn.is-active {
+  background: #c93400;
+}
+
 .td-spin {
   flex: 1;
   min-height: 0;
@@ -1169,9 +1381,69 @@ defineExpose({ reload: loadTriage });
   background: #ededfc;
 }
 
+.td-ai-tag--green {
+  color: #1f7a34;
+  background: #e6f7eb;
+}
+
 .td-ai-tag--blue {
   color: #0071e3;
   background: #e8f2ff;
+}
+
+.td-report-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  margin-top: 7px;
+  font-size: 12px;
+  line-height: 1.5;
+  background: #f5f5ff;
+  border: 0.5px solid rgb(88 86 214 / 16%);
+  border-radius: 9px;
+}
+
+.td-report-card--green {
+  background: #f1fbf4;
+  border-color: rgb(36 138 61 / 18%);
+}
+
+.td-report-card--warn {
+  background: #fff8ee;
+  border-color: rgb(201 52 0 / 18%);
+}
+
+.td-report-row {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+}
+
+.td-report-label {
+  flex-shrink: 0;
+  padding: 0 5px;
+  margin-top: 1px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #5856d6;
+  background: rgb(88 86 214 / 10%);
+  border-radius: 4px;
+}
+
+.td-report-label--suggest {
+  color: #0071e3;
+  background: rgb(0 113 227 / 10%);
+}
+
+.td-report-val {
+  color: #3a3a3c;
+  word-break: break-word;
+}
+
+.td-report-val--suggest {
+  font-weight: 500;
+  color: #1d1d1f;
 }
 
 .td-ai-tag--warn {

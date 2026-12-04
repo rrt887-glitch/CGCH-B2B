@@ -135,6 +135,7 @@ public class ChannelLeadService {
     /**
      * 单次 AI 提取与初筛结果：
      * intent: inquiry（明确采购询盘） / uncertain（模糊问候待甄别） / spam（推销广告或无关通知）
+     * category / reason / suggestion: 结构化初筛报告与具体跟进建议
      */
     record Extracted(
             String intent,
@@ -145,10 +146,13 @@ public class ChannelLeadService {
             String phone,
             String product,
             String quantity,
-            Integer level
+            Integer level,
+            String category,
+            String reason,
+            String suggestion
     ) {
         static Extracted fallback(String intent) {
-            return new Extracted(intent, null, null, null, null, null, null, null, null);
+            return new Extracted(intent, null, null, null, null, null, null, null, null, null, null, null);
         }
     }
 
@@ -163,14 +167,14 @@ public class ChannelLeadService {
         }
         String email = m.getFromAddress().toLowerCase(Locale.ROOT).trim();
         ChannelMailAccountDO account = mailService.getAccountInternal(m.getAccountId());
-        // 第一层：0 成本规则硬过滤（退信、系统通知、企业自身邮箱直接跳过，不调大模型）
-        if (account == null || email.equalsIgnoreCase(account.getEmail())
-                || email.matches("(?i).*(no-?reply|do-?not-?reply|mailer-daemon|postmaster|bounce|notification|autoreply).*")) {
+        if (account == null || email.equalsIgnoreCase(account.getEmail())) {
             return;
         }
 
+        String cleanSnippet = HtmlText.snippet(m.getTextBody(), m.getHtmlBody(), 500);
         String summaryLine = StrUtil.maxLength(
-                StrUtil.nullToEmpty(m.getSubject()) + " | " + StrUtil.nullToEmpty(m.getSnippet()), 500);
+                StrUtil.nullToEmpty(HtmlText.decodeEntities(m.getSubject()))
+                        + (StrUtil.isNotBlank(cleanSnippet) ? " | " + cleanSnippet : ""), 500);
 
         // 优先查重正式客户表：如果是老客户/已导入客户来信，直接关联客户并更新最近联系动态
         CrmCustomerDO existingCustomer = findCustomerByEmail(email);
@@ -178,6 +182,17 @@ public class ChannelLeadService {
             touchCustomerLastContact(existingCustomer, m.getSentTime(), summaryLine);
             channelMailMessageMapper.updateById(new ChannelMailMessageDO()
                     .setId(m.getId()).setCustomerId(existingCustomer.getId()));
+            return;
+        }
+
+        // 第一层：0 成本规则硬过滤（退信、系统通知、验证码、营销广告、实体编码混淆/乱码垃圾信直接拦截，不进待甄别池）
+        String body = HtmlText.snippet(m.getTextBody(), m.getHtmlBody(), 2000);
+        String rawForNoise = StrUtil.nullToEmpty(m.getTextBody()) + "\n" + StrUtil.nullToEmpty(m.getSnippet());
+        LeadNoiseFilter.NoiseVerdict noise = LeadNoiseFilter.evaluateMail(
+                email, m.getFromName(), m.getSubject(), body, rawForNoise);
+        if (noise.noise()) {
+            log.info("[handleMail][规则过滤({})] msgId={} from={} subject={} reason={}",
+                    noise.category(), m.getId(), email, StrUtil.maxLength(m.getSubject(), 80), noise.reason());
             return;
         }
 
@@ -190,19 +205,27 @@ public class ChannelLeadService {
             if (!autoCreate && !keywordInquiry) {
                 return;
             }
-            String body = HtmlText.snippet(m.getTextBody(), m.getHtmlBody(), 2000);
             String fallbackIntent = keywordInquiry ? INTENT_INQUIRY : INTENT_UNCERTAIN;
             Extracted ex = autoCreate && cfg != null
                     ? extract(cfg, "mail", m.getId(), account.getUserId(),
                         "发件人：" + StrUtil.nullToEmpty(m.getFromName()) + " <" + email + ">\n主题："
-                                + StrUtil.nullToEmpty(m.getSubject()) + "\n正文：\n" + body,
+                                + StrUtil.nullToEmpty(HtmlText.decodeEntities(m.getSubject())) + "\n正文：\n" + body,
                         fallbackIntent)
                     : Extracted.fallback(fallbackIntent);
+
+            // 第二层：AI 初筛判定为营销/推销/系统通知/无关内容，直接过滤，不污染「待甄别来信」池
+            if (INTENT_SPAM.equals(ex.intent())) {
+                log.info("[handleMail][AI初筛过滤] msgId={} from={} category={} reason={}",
+                        m.getId(), email, ex.category(), ex.reason());
+                return;
+            }
+
+            ex = ensureScreeningReport(ex, "邮件", email, m.getSubject(), body);
 
             String domain = LeadInference.domainOf(email);
             CrmCustomerDO domainColleague = findSameDomainCustomer(domain, email);
             clue = CrmClueDO.builder()
-                    .name(firstNonBlank(ex.contactName(), m.getFromName(), StrUtil.subBefore(email, "@", false)))
+                    .name(firstNonBlank(ex.contactName(), HtmlText.decodeEntities(m.getFromName()), StrUtil.subBefore(email, "@", false)))
                     .email(email)
                     .companyName(firstNonBlank(ex.company(),
                             domainColleague != null ? domainColleague.getCompanyName() : null,
@@ -216,7 +239,7 @@ public class ChannelLeadService {
                     .contactLastTime(m.getSentTime())
                     .contactLastContent(summaryLine)
                     .level(ex.level())
-                    .remark(remark("邮件", m.getSubject(), ex, domainColleague, domain))
+                    .remark(remark("邮件", HtmlText.decodeEntities(m.getSubject()), ex, domainColleague, domain))
                     .build();
             customerId = createClueAndMaybePromote(clue, INTENT_INQUIRY.equals(ex.intent()));
         }
@@ -391,12 +414,26 @@ public class ChannelLeadService {
         if (!force && !autoCreate && !(structured || (!explicitlyDisabled && keywordInquiry))) {
             return null;
         }
+        if (!force && !structured) {
+            LeadNoiseFilter.NoiseVerdict chatNoise = LeadNoiseFilter.evaluateChat(latest);
+            if (chatNoise.noise()) {
+                log.info("[handleWhatsApp][规则过滤({})] convId={} reason={}",
+                        chatNoise.category(), conversationId, chatNoise.reason());
+                return null;
+            }
+        }
 
         String fallbackIntent = (force || keywordInquiry) ? INTENT_INQUIRY : INTENT_UNCERTAIN;
         Extracted rawEx = (cfg != null && (force || autoCreate || !explicitlyDisabled))
                 ? extract(cfg, "whatsapp", conversationId, account.getUserId(), text.toString(), fallbackIntent)
                 : Extracted.fallback(fallbackIntent);
         Extracted ex = mergeWithLabels(rawEx, labeled);
+        if (!force && !structured && INTENT_SPAM.equals(ex.intent())) {
+            log.info("[handleWhatsApp][AI初筛过滤] convId={} category={} reason={}",
+                    conversationId, ex.category(), ex.reason());
+            return null;
+        }
+        ex = ensureScreeningReport(ex, c.platformLabel(), ex.email(), latest, text.toString());
 
         String finalEmail = ex.email();
         String finalPhone = wa ? "+" + c.getWaId() : normalizePhoneWithPlus(ex.phone());
@@ -449,7 +486,10 @@ public class ChannelLeadService {
                 firstNonBlank(ex.phone(), l.phone()),
                 firstNonBlank(ex.product(), l.product()),
                 firstNonBlank(ex.quantity(), l.quantity()),
-                ex.level()
+                ex.level(),
+                ex.category(),
+                ex.reason(),
+                ex.suggestion()
         );
     }
 
@@ -750,9 +790,14 @@ public class ChannelLeadService {
                 grade.append(g.getLevel()).append("=").append(g.getName()).append("（").append(StrUtil.nullToEmpty(g.getDesc())).append("）；");
             }
         }
-        String system = "你负责对外贸进线消息做意图初筛与客户信息提取。只输出一个 JSON 对象，不要输出其他文字。字段："
-                + "intent（只能填 \"inquiry\"、\"uncertain\" 或 \"spam\"：询问产品/价格/MOQ/目录/打样/定制/交期/采购合作或提交采购表单填 inquiry；"
-                + "仅简单打招呼意图不明填 uncertain；向我方推销货代/SEO/建站/广告营销或系统通知填 spam）、"
+        String system = "你负责对外贸 B2B 进线消息做严格的意图初筛、客户信息提取，并给出简明初筛报告与跟进建议。只输出一个 JSON 对象，不要输出其他文字。字段："
+                + "intent（只能填 \"inquiry\"、\"uncertain\" 或 \"spam\"："
+                + "明确询问产品/价格/MOQ/目录/打样/定制/交期/代理经销/采购合作或提交采购表单填 inquiry；"
+                + "真人发来的简短问候或潜在商务沟通但尚未明确具体采购需求填 uncertain；"
+                + "广告促销、营销群发、福利优惠、系统通知、验证码/登录提醒、账单/物流通知、向我方推销货代/SEO/建站/代运营、伪装邀请函、乱码测试信一律填 spam）、"
+                + "category（中文简短分类，如：明确采购询盘 / 潜在合作意向 / 简单问候 / 营销广告 / 系统通知 / 推销服务 / 伪装垃圾信）、"
+                + "reason（中文 1-2 句初筛判断依据，说明为什么归为此类以及提取到了什么关键线索，最多 80 字）、"
+                + "suggestion（中文 1 句给外贸业务员的具体下一步跟进建议，例如建议回复确认型号数量并附目录，spam 可填“建议直接忽略过滤”，最多 70 字）、"
                 + "company（客户公司名）、country_code（客户所在国家的 ISO 3166-1 二字码）、contact_name（联系人姓名）、"
                 + "email（客户在正文中留下的邮箱）、phone（客户在正文中留下的电话或 WhatsApp 号码，含区号）、"
                 + "product（感兴趣的产品）、quantity（数量及单位）" + grade + "。无法确定的字段填 null，不要猜测。Return JSON only.";
@@ -790,12 +835,234 @@ public class ChannelLeadService {
                     text(j, "phone"),
                     text(j, "product"),
                     text(j, "quantity"),
-                    level
+                    level,
+                    text(j, "category"),
+                    text(j, "reason"),
+                    text(j, "suggestion")
             );
         } catch (Exception e) {
             log.warn("[extract][{} {}] AI 初筛与提取失败，使用规则兜底：{}", channel, refId, e.getMessage());
             return Extracted.fallback(fallbackIntent);
         }
+    }
+
+    /** 若 AI 未返回完整初筛报告或未配置大模型，则基于渠道/邮箱域名/关键词自动补全可执行的初筛报告与跟进建议 */
+    private static Extracted ensureScreeningReport(Extracted ex, String channel, String email, String subject, String body) {
+        if (StrUtil.isNotBlank(ex.reason()) && StrUtil.isNotBlank(ex.suggestion()) && StrUtil.isNotBlank(ex.category())) {
+            return ex;
+        }
+        String domain = LeadInference.domainOf(email);
+        boolean corpMail = domain != null && !LeadInference.isFreeMail(domain);
+        String prodHint = StrUtil.isNotBlank(ex.product())
+                ? "，提及产品「" + ex.product() + "」" + (StrUtil.isNotBlank(ex.quantity()) ? "（数量 " + ex.quantity() + "）" : "")
+                : "";
+        String cat = ex.category();
+        String reason = ex.reason();
+        String suggestion = ex.suggestion();
+
+        if (INTENT_INQUIRY.equals(ex.intent())) {
+            if (StrUtil.isBlank(cat)) cat = "明确采购询盘";
+            if (StrUtil.isBlank(reason)) {
+                reason = (corpMail ? "来自企业邮箱（" + domain + "），" : "通过" + channel + "来信，")
+                        + "内容包含明确采购/询价意向信号" + prodHint + "。";
+            }
+            if (StrUtil.isBlank(suggestion)) {
+                suggestion = StrUtil.isNotBlank(ex.product())
+                        ? "建议尽快立项跟进，发送「" + ex.product() + "」报价区间、MOQ 与产品目录，并确认目标市场。"
+                        : "建议尽快立项并首轮回复，发送产品目录与主力型号报价，确认采购数量与交期。";
+            }
+        } else if (INTENT_SPAM.equals(ex.intent())) {
+            if (StrUtil.isBlank(cat)) cat = "营销/通知";
+            if (StrUtil.isBlank(reason)) reason = "内容偏向推广营销或系统通知，未见真实外贸采购诉求。";
+            if (StrUtil.isBlank(suggestion)) suggestion = "建议直接忽略清理，无需投入人工跟进。";
+        } else {
+            if (StrUtil.isBlank(cat)) cat = corpMail ? "潜在企业咨询" : "待确认意向";
+            if (StrUtil.isBlank(reason)) {
+                if (corpMail) {
+                    reason = "发件人为企业域邮箱（" + domain + "），未命中垃圾/通知规则，但正文尚未明确产品型号或采购量" + prodHint + "。";
+                } else {
+                    reason = "通过" + channel + "发来非系统通知消息，但暂未提取到明确的询价/数量信息，需人工核实意图。";
+                }
+            }
+            if (StrUtil.isBlank(suggestion)) {
+                suggestion = corpMail
+                        ? "建议先点开原文核实来意，或简短礼貌回复询问所需产品型号、采购数量与目的国。"
+                        : "建议查看原文确认是否为真实买家；若有意向可立项并回复引导对方说明目标产品与采购量。";
+            }
+        }
+        return new Extracted(ex.intent(), ex.company(), ex.countryCode(), ex.contactName(),
+                ex.email(), ex.phone(), ex.product(), ex.quantity(), ex.level(), cat, reason, suggestion);
+    }
+
+    private static String formatScreeningReportLine(Extracted ex) {
+        String verdict = INTENT_INQUIRY.equals(ex.intent()) ? "明确采购询盘"
+                : INTENT_SPAM.equals(ex.intent()) ? "疑似推销"
+                : "待确认意向";
+        StringBuilder sb = new StringBuilder("[AI初筛报告] 结论:").append(verdict);
+        if (StrUtil.isNotBlank(ex.category())) {
+            sb.append(" | 分类:").append(cleanBoardVal(ex.category(), 24));
+        }
+        if (StrUtil.isNotBlank(ex.reason())) {
+            sb.append(" | 依据:").append(cleanBoardVal(ex.reason(), 110));
+        }
+        if (StrUtil.isNotBlank(ex.suggestion())) {
+            sb.append(" | 建议:").append(cleanBoardVal(ex.suggestion(), 100));
+        }
+        return sb.toString();
+    }
+
+    /**
+     * 一键复筛并清洗「待甄别来信」池中存量未转化线索：
+     * 1. 先用 0 成本规则过滤营销广告、验证码、社交通知、伪装垃圾信与乱码并自动清理；
+     * 2. 对通过规则的存量线索调用租户 AI（最多 25 条/次，未配 AI 则用规则兜底）重新判别意图：
+     *    - AI 判为 spam 的同步自动清理；
+     *    - 保留的真实/潜在意向线索统一补全结构化「[AI初筛报告]」（结论 + 依据 + 跟进建议）与缺失公司/国家信息。
+     */
+    public Map<String, Object> rescreenUntransformedClues(Long operatorUserId, boolean useAi) {
+        List<CrmClueDO> clues = crmClueMapper.selectList(new LambdaQueryWrapperX<CrmClueDO>()
+                .eq(CrmClueDO::getTransformStatus, false)
+                .orderByDesc(CrmClueDO::getId)
+                .last("LIMIT 200"));
+        ChannelAiConfigDO cfg = channelAiConfigMapper.selectCurrent();
+        boolean canUseAi = useAi && cfg != null
+                && !Boolean.FALSE.equals(cfg.getLeadAiExtract())
+                && !StrUtil.hasBlank(cfg.getLlmBaseUrl(), cfg.getLlmApiKey(), cfg.getLlmModel())
+                && channelAiUsageService.hasBalance();
+
+        int filteredCount = 0;
+        int updatedCount = 0;
+        int inquiryCount = 0;
+        int uncertainCount = 0;
+        int aiCalls = 0;
+        final int maxAiCallsPerBatch = 25;
+        List<Map<String, String>> filteredSamples = new ArrayList<>();
+
+        for (CrmClueDO clue : clues) {
+            String rawContent = StrUtil.nullToEmpty(clue.getContactLastContent());
+            String cleanContent = HtmlText.cleanPlainText(rawContent);
+            String subject = rawContent.contains(" | ") ? StrUtil.subBefore(rawContent, " | ", false) : "";
+            String body = rawContent.contains(" | ") ? StrUtil.subAfter(rawContent, " | ", false) : cleanContent;
+            boolean isMail = clue.getSource() == null || Objects.equals(clue.getSource(), SOURCE_MAIL);
+
+            // 1. 0 成本规则过滤
+            LeadNoiseFilter.NoiseVerdict noise = isMail
+                    ? LeadNoiseFilter.evaluateMail(clue.getEmail(), clue.getName(), subject, body, rawContent)
+                    : LeadNoiseFilter.evaluateChat(cleanContent);
+            if (noise.noise()) {
+                crmClueMapper.deleteById(clue.getId());
+                filteredCount++;
+                if (filteredSamples.size() < 10) {
+                    Map<String, String> sample = new LinkedHashMap<>();
+                    sample.put("name", StrUtil.blankToDefault(clue.getName(), clue.getEmail()));
+                    sample.put("category", noise.category());
+                    sample.put("reason", noise.reason());
+                    filteredSamples.add(sample);
+                }
+                continue;
+            }
+
+            // 2. AI 复筛或规则兜底补全报告
+            boolean kwInquiry = looksLikeInquiryText(cleanContent + "\n" + StrUtil.nullToEmpty(clue.getRemark()));
+            String fallbackIntent = kwInquiry ? INTENT_INQUIRY : INTENT_UNCERTAIN;
+            Extracted ex;
+            if (canUseAi && aiCalls < maxAiCallsPerBatch && channelAiUsageService.hasBalance()) {
+                aiCalls++;
+                String promptInput = "来源渠道：" + sourceLabel(clue.getSource())
+                        + "\n发件人：" + StrUtil.nullToEmpty(clue.getName())
+                        + (StrUtil.isNotBlank(clue.getEmail()) ? " <" + clue.getEmail() + ">" : "")
+                        + (StrUtil.isNotBlank(clue.getCompanyName()) ? "\n公司：" + clue.getCompanyName() : "")
+                        + "\n来信内容：\n" + StrUtil.blankToDefault(cleanContent, StrUtil.nullToEmpty(clue.getRemark()));
+                ex = extract(cfg, "rescreen", clue.getId(), operatorUserId, promptInput, fallbackIntent);
+            } else {
+                ex = Extracted.fallback(fallbackIntent);
+            }
+
+            if (INTENT_SPAM.equals(ex.intent())) {
+                crmClueMapper.deleteById(clue.getId());
+                filteredCount++;
+                if (filteredSamples.size() < 10) {
+                    Map<String, String> sample = new LinkedHashMap<>();
+                    sample.put("name", StrUtil.blankToDefault(clue.getName(), clue.getEmail()));
+                    sample.put("category", StrUtil.blankToDefault(ex.category(), "AI判定营销/通知"));
+                    sample.put("reason", StrUtil.blankToDefault(ex.reason(), "AI 初筛判定无真实采购意向"));
+                    filteredSamples.add(sample);
+                }
+                continue;
+            }
+
+            ex = ensureScreeningReport(ex, sourceLabel(clue.getSource()), clue.getEmail(), subject, cleanContent);
+            if (INTENT_INQUIRY.equals(ex.intent())) {
+                inquiryCount++;
+            } else {
+                uncertainCount++;
+            }
+
+            String updatedRemark = upsertScreeningReportInRemark(clue.getRemark(), ex);
+            CrmClueDO patch = new CrmClueDO()
+                    .setId(clue.getId())
+                    .setRemark(updatedRemark);
+            if (!Objects.equals(rawContent, cleanContent) && StrUtil.isNotBlank(cleanContent)) {
+                patch.setContactLastContent(StrUtil.maxLength(cleanContent, 500));
+            }
+            if (StrUtil.isBlank(clue.getCompanyName()) && StrUtil.isNotBlank(ex.company())) {
+                patch.setCompanyName(ex.company());
+            }
+            if (StrUtil.isBlank(clue.getCountryCode()) && StrUtil.isNotBlank(ex.countryCode())) {
+                patch.setCountryCode(ex.countryCode());
+            }
+            crmClueMapper.updateById(patch);
+            updatedCount++;
+        }
+
+        Map<String, Object> res = new LinkedHashMap<>();
+        res.put("totalScanned", clues.size());
+        res.put("filteredCount", filteredCount);
+        res.put("updatedCount", updatedCount);
+        res.put("inquiryCount", inquiryCount);
+        res.put("uncertainCount", uncertainCount);
+        res.put("aiCalls", aiCalls);
+        res.put("aiConfigured", canUseAi);
+        res.put("remainingCount", Math.max(0, clues.size() - filteredCount));
+        res.put("filteredSamples", filteredSamples);
+        return res;
+    }
+
+    /** 将最新 [AI初筛报告] 写入 remark，替换旧的 [AI初筛:...] / [AI初筛报告] 行并保留商务黑板与防撞单标记 */
+    private static String upsertScreeningReportInRemark(String rawRemark, Extracted ex) {
+        List<String> kept = new ArrayList<>();
+        String boardLine = null;
+        if (StrUtil.isNotBlank(rawRemark)) {
+            for (String rawLine : rawRemark.split("\\r?\\n")) {
+                String trimmed = rawLine.trim();
+                if (trimmed.isEmpty()) {
+                    continue;
+                }
+                if (trimmed.startsWith("[商务黑板]")) {
+                    boardLine = trimmed;
+                    continue;
+                }
+                if (trimmed.startsWith("[AI初筛报告]")) {
+                    continue;
+                }
+                String cleaned = rawLine.replaceAll("\\[AI初筛:[^\\]]*]\\s*", "").trim();
+                if (!cleaned.isEmpty()) {
+                    kept.add(cleaned);
+                }
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        if (boardLine != null) {
+            sb.append(boardLine).append('\n');
+        } else if (ex.product() != null || ex.quantity() != null) {
+            String pq = StrUtil.nullToEmpty(ex.product())
+                    + (ex.quantity() != null ? (ex.product() != null ? " · " : "") + ex.quantity() : "");
+            sb.append("[商务黑板] 产品:").append(cleanBoardVal(pq, 80)).append('\n');
+        }
+        sb.append(formatScreeningReportLine(ex));
+        if (!kept.isEmpty()) {
+            sb.append('\n').append(String.join("\n", kept));
+        }
+        return StrUtil.maxLength(sb.toString(), 1000);
     }
 
     private static String text(JsonNode j, String field) {
@@ -815,11 +1082,7 @@ public class ChannelLeadService {
                     + (ex.quantity() != null ? (ex.product() != null ? " · " : "") + ex.quantity() : "");
             sb.append("[商务黑板] 产品:").append(pq.replace("|", "/").replace("\n", " ")).append('\n');
         }
-        if (INTENT_SPAM.equals(ex.intent())) {
-            sb.append("[AI初筛:疑似推销] ");
-        } else if (INTENT_UNCERTAIN.equals(ex.intent())) {
-            sb.append("[AI初筛:待确认意向] ");
-        }
+        sb.append(formatScreeningReportLine(ex)).append('\n');
         if (domainColleague != null && domain != null) {
             sb.append("[同企防撞单] 域名 ").append(domain).append(" 已存在客户「")
                     .append(domainColleague.getName()).append("」，请协同跟进避免重复报价。\n");

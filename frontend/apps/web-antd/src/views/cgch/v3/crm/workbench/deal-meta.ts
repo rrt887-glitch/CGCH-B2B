@@ -138,6 +138,14 @@ export function toUsdAmount(
   return Math.round(Number(amount) * rate);
 }
 
+/** AI 初筛报告（结论 + 分类 + 判断依据 + 跟进建议） */
+export interface ScreeningReport {
+  category?: string;
+  reason?: string;
+  suggestion?: string;
+  verdict: 'inquiry' | 'spam' | 'uncertain';
+}
+
 /** 核心交易备忘 + 归档/防撞单结构 */
 export interface DealBoard {
   amount?: number;
@@ -150,10 +158,12 @@ export interface DealBoard {
   productQty: string;
   quoteTerms: string;
   sampleInfo: string;
-  screeningTag?: 'spam' | 'uncertain';
+  screeningReport?: ScreeningReport;
+  screeningTag?: 'inquiry' | 'spam' | 'uncertain';
 }
 
 const BOARD_PREFIX = '[商务黑板]';
+const SCREENING_REPORT_PREFIX = '[AI初筛报告]';
 
 /**
  * 从客户/线索 remark 中无损解析出「4 格商务黑板」与普通备注。
@@ -209,6 +219,36 @@ export function parseDealBoard(rawRemark?: null | string): DealBoard {
           board.clearedNextTime = v;
         }
       }
+      continue;
+    }
+
+    if (line.startsWith(SCREENING_REPORT_PREFIX)) {
+      const body = line.slice(SCREENING_REPORT_PREFIX.length).trim();
+      const report: ScreeningReport = { verdict: 'uncertain' };
+      for (const seg of body.split('|')) {
+        const idx = seg.indexOf(':');
+        if (idx <= 0) continue;
+        const k = seg.slice(0, idx).trim();
+        const v = seg.slice(idx + 1).trim();
+        if (!v) continue;
+        if (k === '结论') {
+          if (v.includes('询盘') || v.includes('明确')) {
+            report.verdict = 'inquiry';
+          } else if (v.includes('推销') || v.includes('营销') || v.includes('垃圾')) {
+            report.verdict = 'spam';
+          } else {
+            report.verdict = 'uncertain';
+          }
+        } else if (k === '分类') {
+          report.category = v;
+        } else if (k === '依据') {
+          report.reason = v;
+        } else if (k === '建议') {
+          report.suggestion = v;
+        }
+      }
+      board.screeningReport = report;
+      board.screeningTag = report.verdict;
       continue;
     }
 

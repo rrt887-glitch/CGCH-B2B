@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { clueActivityTime, distinctClueNote } from './triage-note';
+import { parseDealBoard } from './deal-meta';
+import {
+  cleanTriagePreview,
+  clueActivityTime,
+  distinctClueNote,
+} from './triage-note';
 
 describe('triage clue presentation', () => {
   const longMessage =
@@ -44,6 +49,39 @@ describe('triage clue presentation', () => {
         contactLastContent: '',
       }),
     ).toBe('');
+  });
+
+  it('parses structured AI screening report and hides it from raw note', () => {
+    const remark = [
+      '[商务黑板] 产品:LED美容仪 · 500 pcs',
+      '[AI初筛报告] 结论:明确采购询盘 | 分类:明确采购询盘 | 依据:来自企业邮箱，明确询问500台OEM报价与交期 | 建议:建议尽快回复FOB报价单与产品目录',
+      '由邮件自动建档：RFQ for 500 pcs LED beauty device',
+    ].join('\n');
+    const board = parseDealBoard(remark);
+    expect(board.screeningTag).toBe('inquiry');
+    expect(board.screeningReport).toEqual({
+      verdict: 'inquiry',
+      category: '明确采购询盘',
+      reason: '来自企业邮箱，明确询问500台OEM报价与交期',
+      suggestion: '建议尽快回复FOB报价单与产品目录',
+    });
+    expect(
+      distinctClueNote({
+        remark,
+        contactLastContent: 'RFQ for 500 pcs LED beauty device',
+      }),
+    ).toBe('');
+  });
+
+  it('cleans numeric HTML entities and leaked CSS blocks from legacy previews', () => {
+    expect(
+      cleanTriagePreview('&#x5C0A;&#x656C;的用户 &amp; 伙伴'),
+    ).toBe('尊敬的用户 & 伙伴');
+    expect(
+      cleanTriagePreview(
+        '[AD]福利源源不断 | sup, sub{font-size:100% !important;} table, td{border-collapse:collapse; mso-table-lspace:0;} 立即领取',
+      ),
+    ).toBe('[AD]福利源源不断 | 立即领取');
   });
 
   it('uses the latest of contact time and create time for sorting', () => {

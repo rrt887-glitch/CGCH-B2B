@@ -268,3 +268,20 @@ export const assistCloudSummary = (data: {
     '/channel/ai/assist/cloud-summary',
     data,
   );
+
+export interface RescreenCluesResp {
+  aiCalls: number;
+  aiConfigured: boolean;
+  filteredCount: number;
+  filteredSamples: { category: string; name: string; reason: string }[];
+  inquiryCount: number;
+  remainingCount: number;
+  totalScanned: number;
+  uncertainCount: number;
+  updatedCount: number;
+}
+
+export const assistRescreenClues = (useAi = true) =>
+  requestClient.post<RescreenCluesResp>(
+    `/channel/ai/assist/rescreen-clues?useAi=${useAi}`,
+  );
