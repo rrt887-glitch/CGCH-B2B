@@ -168,6 +168,10 @@ const accountsLoading = ref(true);
 const accountId = ref<number | undefined>(props.accountId);
 // Watch sources are evaluated synchronously during setup.
 const text = ref('');
+/** 当前会话消息加载失败的原因；为空表示正常 */
+const chatLoadError = ref('');
+/** 每个会话独立的草稿（切走保存、切回恢复），避免把写给 A 客户的话发到 B 客户 */
+const drafts = reactive<Record<number, { note: string; text: string; translation: string }>>({});
 const keyword = ref('');
 /** 最近一次实际提交给后端的关键词，用于空结果提示（避免边打字边改提示） */
 const searchedKeyword = ref('');
@@ -406,6 +410,10 @@ async function scrollBottom() {
 async function openConversation(c: ChannelWaApi.Conversation) {
   current.value = c;
   chatLoading.value = true;
+  chatLoadError.value = '';
+  // 先清空：加载失败时不能在新客户名下显示上一个会话的消息
+  messages.value = [];
+  events.value = [];
   try {
     [messages.value, events.value] = await Promise.all([
       getWaMessages(c.id),
@@ -416,9 +424,16 @@ async function openConversation(c: ChannelWaApi.Conversation) {
     current.value = await getWaConversation(c.id);
     aiDraft.value = (await getPendingDraft('whatsapp', c.id)) ?? undefined;
     await scrollBottom();
+  } catch {
+    chatLoadError.value = '消息加载失败，请检查网络后重试';
   } finally {
     chatLoading.value = false;
   }
+}
+
+async function retryOpenConversation() {
+  if (!current.value) return;
+  await openConversation(current.value);
 }
 
 async function refreshCurrent() {
@@ -1480,7 +1495,19 @@ const schedulingMsgId = ref<number>();
 
 watch(
   () => current.value?.id,
-  () => {
+  (id, prevId) => {
+    // 切走：把当前输入存成该会话的草稿；切回：恢复该会话自己的草稿
+    if (prevId) {
+      drafts[prevId] = {
+        note: noteText.value,
+        text: text.value,
+        translation: inputTranslation.value,
+      };
+    }
+    const draft = id ? drafts[id] : undefined;
+    text.value = draft?.text ?? '';
+    noteText.value = draft?.note ?? '';
+    inputTranslation.value = draft?.translation ?? '';
     imSummaryCard.value = '';
     originalAiDraftText.value = '';
     pendingAttachments.value = [];
@@ -1790,6 +1817,10 @@ async function sendSingleAttachmentItem(
 
 async function sendText() {
   if (!current.value || sending.value) return;
+  if (chatLoadError.value) {
+    message.warning('消息还没加载成功，请先点上方「重试」');
+    return;
+  }
   const sentBody = text.value.trim();
   const atts = [...pendingAttachments.value];
   if (!sentBody && atts.length === 0) return;
@@ -1815,6 +1846,8 @@ async function sendText() {
 
   const convId = current.value.id;
   const baseDraft = originalAiDraftText.value;
+  // 发送在途时用户可能继续打字：只有输入框仍是这条内容时才清空
+  const textAtSend = text.value;
   sending.value = true;
   try {
     if (atts.length === 0) {
@@ -1844,12 +1877,19 @@ async function sendText() {
     }
     usedDraftId.value = undefined;
     originalAiDraftText.value = '';
-    text.value = '';
+    if (text.value === textAtSend) {
+      text.value = '';
+      inputTranslation.value = '';
+    }
     pendingAttachments.value = [];
     attachmentErrors.value = {};
-    inputTranslation.value = '';
     await refreshCurrent();
     loadConversations(true);
+  } catch (e: any) {
+    // 失败时保留输入内容，用户可以直接再按一次发送重试
+    message.error(
+      '发送失败：' + (e?.msg || e?.message || '请检查网络后重试'),
+    );
   } finally {
     sending.value = false;
   }
@@ -2147,6 +2187,21 @@ async function openTemplate(newChat = false, forAccount?: number) {
     templates.value = await getWaTemplates(acc);
   } finally {
     tplLoading.value = false;
+  }
+}
+
+/** 窗口关闭又没有可用模板时，至少让用户把写好的正文复制出去换渠道发送 */
+async function copyComposerForTemplate() {
+  const body = text.value.trim();
+  if (!body) {
+    message.warning('输入框里还没有内容');
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(body);
+    message.success('已复制，可粘贴到模板变量或邮件里');
+  } catch {
+    message.error('复制失败，请手动选择文字复制');
   }
 }
 
@@ -2492,7 +2547,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
           </div>
         </div>
 
-        <div class="flex-1 overflow-auto pb-2">
+        <div class="flex-1 overflow-auto pb-2" role="listbox" aria-label="会话列表">
           <Spin :spinning="listLoading">
             <div
               v-if="conversations.length === 0"
@@ -2513,7 +2568,12 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
               :aria-label="`打开会话 ${c.remarkName || c.customerName || contact(c)}`"
               class="im-contact flex cursor-pointer items-start gap-3"
               :class="{ 'im-selected': current?.id === c.id }"
+              role="option"
+              tabindex="0"
+              :aria-selected="current?.id === c.id"
               @click="openConversation(c)"
+              @keydown.enter.prevent="openConversation(c)"
+              @keydown.space.prevent="openConversation(c)"
             >
               <img
                 v-if="c.avatarUrl"
@@ -2955,6 +3015,25 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
             class="im-messages flex-1 overflow-auto bg-[#F5F5F8] px-6 py-5"
           >
             <AiHealthBanner />
+        <div
+          v-if="chatLoadError"
+          class="mb-3 flex items-center justify-between gap-3 rounded-2xl border border-solid border-[#FF9500]/30 bg-[#FFF8EB] px-3.5 py-2.5 text-[13px] text-[#9A5B00]"
+        >
+          <span class="inline-flex items-center gap-2">
+            <IconifyIcon
+              icon="lucide:alert-triangle"
+              class="size-4 shrink-0 text-[#FF9500]"
+            />
+            {{ chatLoadError }}
+          </span>
+          <button
+            type="button"
+            class="im-pill-action im-pill-action--primary shrink-0"
+            @click="retryOpenConversation"
+          >
+            重试
+          </button>
+        </div>
             <div
               v-if="imSummaryCard"
               class="mb-4 rounded-2xl border border-solid border-[#8B5CF6]/25 bg-white p-3.5 text-[13px] shadow-sm"
@@ -3689,7 +3768,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                 <button
                   type="button"
                   class="im-send-circle"
-                  :disabled="(!text.trim() && pendingAttachments.length === 0) || sending"
+                  :disabled="(!text.trim() && pendingAttachments.length === 0) || sending || !!chatLoadError"
                   aria-label="发送消息"
                   @click="sendText"
                 >
@@ -4647,9 +4726,39 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                 }))
               "
               :not-found-content="
-                tplLoading ? '加载中…' : '没有已审核的模板，请先在 Meta 后台创建'
+                tplLoading ? '加载中…' : '没有已审核的模板'
               "
             />
+          </div>
+          <div
+            v-if="!tplLoading && approved.length === 0"
+            class="ap-sheet-field rounded-2xl bg-[#FFF8EB] p-3.5 text-[12.5px] leading-relaxed text-[#9A5B00]"
+          >
+            <div class="mb-1 font-semibold text-[#8A4B00]">
+              还没有审核通过的模板
+            </div>
+            <p class="m-0">
+              模板要在 Meta 的 WhatsApp 管理后台创建并提交审核（通常几分钟到
+              24
+              小时）。审核通过后重新打开这个弹窗即可选择；急的话可以先把内容复制出去，走邮件等其它渠道联系客户。
+            </p>
+            <div class="mt-2.5 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                class="im-pill-action"
+                @click="copyComposerForTemplate"
+              >
+                复制输入框内容
+              </button>
+              <a
+                class="im-pill-action"
+                href="https://business.facebook.com/wa/manage/message-templates/"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                打开 Meta 模板管理
+              </a>
+            </div>
           </div>
           <div
             v-for="(_, i) in tplParams"
@@ -4910,6 +5019,10 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
   box-shadow:
     0 2px 10px rgb(0 0 0 / 6%),
     0 0 0 0.5px rgb(0 0 0 / 5%);
+}
+.im-contact:focus-visible {
+  outline: 2px solid #007aff;
+  outline-offset: 2px;
 }
 .apple-im .im-thread {
   border: 0;

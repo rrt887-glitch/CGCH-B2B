@@ -569,7 +569,38 @@ async function sendCompose() {
 }
 
 const iframeDoc = (html: string) =>
-  `<!doctype html><html><head><meta charset="utf-8"><base target="_blank"><style>body{font:14px/1.65 -apple-system,BlinkMacSystemFont,'PingFang SC',Segoe UI,Arial,sans-serif;margin:0;color:#1d1d1f;word-break:break-word}img{max-width:100%;border-radius:8px}</style></head><body>${html}</body></html>`;
+  `<!doctype html><html><head><meta charset="utf-8"><base target="_blank"><style>
+    html,body{margin:0;padding:0}
+    body{font:14px/1.65 -apple-system,BlinkMacSystemFont,'PingFang SC',Segoe UI,Arial,sans-serif;color:#1d1d1f;word-break:break-word}
+    img{max-width:100%!important;height:auto!important;border-radius:8px}
+    table{max-width:100%!important}
+    a{color:#007aff}
+  </style></head><body>${html}</body></html>`;
+
+const mailFrame = ref<HTMLIFrameElement>();
+
+/** 邮件正文高度自适应：长邮件不再挤在固定高度的小框里内滚动 */
+function fitMailFrame() {
+  const el = mailFrame.value;
+  const doc = el?.contentDocument;
+  if (!el || !doc) return;
+  const height = Math.max(
+    doc.documentElement?.scrollHeight ?? 0,
+    doc.body?.scrollHeight ?? 0,
+  );
+  if (height > 0) el.style.height = `${Math.min(Math.max(height, 240), 20_000)}px`;
+}
+
+function onMailFrameLoad() {
+  fitMailFrame();
+  const doc = mailFrame.value?.contentDocument;
+  doc?.querySelectorAll('img').forEach((img) => {
+    if (!img.complete) {
+      img.addEventListener('load', fitMailFrame, { once: true });
+    }
+  });
+  window.setTimeout(fitMailFrame, 300);
+}
 
 const MAIL_AVATAR_GRADIENTS = [
   'linear-gradient(180deg, #7472E8 0%, #5856D6 100%)',
@@ -1035,10 +1066,13 @@ onMounted(async () => {
               <div class="rounded-2xl bg-white p-5 shadow-[0_1px_4px_rgba(0,0,0,0.04),0_0_0_0.5px_rgba(0,0,0,0.05)]">
                 <iframe
                   v-if="current.htmlBody"
+                  ref="mailFrame"
                   :srcdoc="iframeDoc(current.htmlBody)"
                   :title="`邮件正文：${current.subject || '无标题'}`"
                   sandbox="allow-popups allow-popups-to-escape-sandbox"
-                  class="h-[420px] w-full border-0"
+                  class="w-full border-0"
+                  style="height: 420px"
+                  @load="onMailFrameLoad"
                 ></iframe>
                 <pre
                   v-else
