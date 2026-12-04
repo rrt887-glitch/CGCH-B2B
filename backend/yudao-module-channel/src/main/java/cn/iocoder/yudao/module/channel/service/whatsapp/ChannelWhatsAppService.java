@@ -250,12 +250,12 @@ public class ChannelWhatsAppService {
         return listAccounts(userId, false);
     }
 
-    /** 已下线渠道（Unipile / LinkedIn / Telegram）的历史账号：不再展示，避免会话页出现重复/无效渠道 */
+    /** 已下线渠道的历史账号：不再展示，避免会话页出现重复/无效渠道 */
     private static boolean isLegacyAccount(ChannelWaAccountDO a) {
         if (a == null) {
             return false;
         }
-        return ChannelWaAccountDO.AUTH_UNIPILE.equals(StrUtil.blankToDefault(a.getAuthType(), ""))
+        return "unipile".equals(StrUtil.blankToDefault(a.getAuthType(), ""))
                 || ChannelWaAccountDO.PLATFORM_LINKEDIN.equals(StrUtil.blankToDefault(a.getPlatform(), ""))
                 || ChannelWaAccountDO.PLATFORM_TELEGRAM.equals(StrUtil.blankToDefault(a.getPlatform(), ""));
     }

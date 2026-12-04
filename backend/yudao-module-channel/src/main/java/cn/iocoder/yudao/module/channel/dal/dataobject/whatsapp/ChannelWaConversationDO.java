@@ -133,7 +133,7 @@ public class ChannelWaConversationDO extends TenantBaseDO {
     private String avatarKey;
 
     /**
-     * Unipile 的会话编号（chat_id）：只有 Unipile 接入的号码才有，回复时用它
+     * 第三方托管会话编号（SocialAPI 接入的账号才有），回复时用它
      */
     private String providerChatId;
 

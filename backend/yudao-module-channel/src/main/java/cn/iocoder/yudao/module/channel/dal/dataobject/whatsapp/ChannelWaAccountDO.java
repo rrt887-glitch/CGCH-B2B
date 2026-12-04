@@ -31,9 +31,9 @@ public class ChannelWaAccountDO extends TenantBaseDO {
     public static final String PLATFORM_TIKTOK = "tiktok";
     /** 官网 IM：网站上嵌入的在线聊天窗口。phoneNumberId 存站点密钥（嵌入代码里的 k），displayPhone 存绑定域名 */
     public static final String PLATFORM_WEB = "web";
-    /** LinkedIn（通过 Unipile 托管接入） */
+    /** LinkedIn（已下线，仅用于兼容历史数据） */
     public static final String PLATFORM_LINKEDIN = "linkedin";
-    /** Telegram（通过 Unipile 托管接入） */
+    /** Telegram（已下线，仅用于兼容历史数据） */
     public static final String PLATFORM_TELEGRAM = "telegram";
     /** 接入方式：手动填写令牌，或通过 Facebook 登录授权 */
     public static final String AUTH_MANUAL = "manual";
@@ -43,8 +43,6 @@ public class ChannelWaAccountDO extends TenantBaseDO {
      * appSecret 存推送校验令牌，displayPhone 存 E.164 号码，connState 存连接状态
      */
     public static final String AUTH_EVOLUTION = "evolution";
-    /** 扫码接入（Unipile 托管，WhatsApp 关联设备）：phoneNumberId 存 Unipile 的 account_id */
-    public static final String AUTH_UNIPILE = "unipile";
     /** SocialAPI（官方 Meta 托管连接器）接入 */
     public static final String AUTH_SOCIALAPI = "socialapi";
     /** 扫码接入的连接状态：已连接、连接中、已断开（手机上退出了关联设备，需要重新扫码） */
@@ -143,11 +141,6 @@ public class ChannelWaAccountDO extends TenantBaseDO {
 
     public boolean isEvolution() {
         return AUTH_EVOLUTION.equals(authType);
-    }
-
-    /** 是否 Unipile 托管接入（WhatsApp 关联设备） */
-    public boolean isUnipile() {
-        return AUTH_UNIPILE.equals(authType);
     }
 
     public boolean isSocialApi() {

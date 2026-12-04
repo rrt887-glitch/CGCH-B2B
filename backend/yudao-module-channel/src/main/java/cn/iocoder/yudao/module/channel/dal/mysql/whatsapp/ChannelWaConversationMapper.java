@@ -19,7 +19,7 @@ public interface ChannelWaConversationMapper extends BaseMapperX<ChannelWaConver
     }
 
     /**
-     * 按 Unipile 的 chat_id 找会话。同一个人可能因为 webhook / 补偿同步的 id 不同而建出两个窗口，
+     * 按第三方托管会话编号找会话。同一个人可能因为 webhook / 补偿同步的 id 不同而建出两个窗口，
      * 所以查找返回列表，调用方取最早的一条，其余丢弃 providerChatId（避免 selectOne 抛异常）。
      */
     default java.util.List<ChannelWaConversationDO> selectListByAccountIdAndProviderChatId(Long accountId, String chatId) {

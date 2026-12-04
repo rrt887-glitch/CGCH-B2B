@@ -44,7 +44,7 @@ public class ChannelNotifyService {
     public static final String TYPE_TAKEOVER = "takeover";
     public static final String TYPE_NEW_LEAD = "new_lead";
     public static final String TYPE_REACTIVATE_REPLY = "reactivate_reply";
-    /** 渠道账号掉线（Unipile 托管账号被平台踢下线） */
+    /** 渠道账号掉线（账号被平台断开连接） */
     public static final String TYPE_ACCOUNT_OFFLINE = "account_offline";
     /** 站内信模板编码前缀，对应 03-channel-seed.sql 中的模板 */
     public static final String TEMPLATE_PREFIX = "cgch_";
