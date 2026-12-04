@@ -117,10 +117,27 @@ const isAdminRole = computed(() =>
 const isSalesmind = computed(() => route.query.tab === 'salesmind');
 
 const mainTab = ref<MainTab>('pipeline');
+const savedViewPref = localStorage.getItem('cgch_crm_pipeline_view_v2');
 const viewMode = ref<ViewMode>(
-  (localStorage.getItem('cgch_crm_pipeline_view_v2') as ViewMode) === 'table'
-    ? 'table'
-    : 'kanban',
+  savedViewPref === 'table' || savedViewPref === 'kanban'
+    ? (savedViewPref as ViewMode)
+    : typeof window !== 'undefined' && window.innerWidth < 1360
+      ? 'table'
+      : 'kanban',
+);
+const guideCollapsed = ref(
+  localStorage.getItem('cgch_crm_guide_collapsed_v1') === '1',
+);
+function toggleGuideCollapsed(next?: boolean) {
+  guideCollapsed.value = next ?? !guideCollapsed.value;
+  localStorage.setItem(
+    'cgch_crm_guide_collapsed_v1',
+    guideCollapsed.value ? '1' : '0',
+  );
+}
+const moreFilterOpen = ref(false);
+const extraFilterCount = computed(
+  () => Number(Boolean(filterOwnerId.value)) + Number(Boolean(filterTagId.value)),
 );
 /**
  * 切换主视图时同步地址栏（?tab=order / pool），刷新、收藏、发给同事才能回到同一页签。
@@ -301,7 +318,7 @@ const totalActiveUsd = computed(() =>
   activePool.value.reduce((s, c) => s + c._usd, 0),
 );
 
-/** 仅保留 2 个零理解门槛的计数：星标重点 & 到期需跟进 */
+/** 仅保留 2 个零理解门槛的计数：星标重点 & 到期需跟进，外加新询盘待推进计数 */
 const chipCounts = computed(() => {
   const base = activePool.value;
   return {
@@ -309,8 +326,70 @@ const chipCounts = computed(() => {
     due: base.filter(
       (c) => c._health.overdueDays > 0 || c._health.dueToday,
     ).length,
+    stage1: base.filter((c) => c._stage === 1).length,
   };
 });
+
+/** 从列表/卡片一键联系客户：有 WhatsApp 跳会话，有邮箱跳写邮件，否则打开资料抽屉 */
+function quickContactCustomer(row: any) {
+  if (row.whatsapp || row.mobile) {
+    void router.push({
+      path: '/v3/conversation',
+      query: { customerId: String(row.id) },
+    });
+    return;
+  }
+  if (row.email) {
+    void router.push({
+      path: '/v3/conversation',
+      query: {
+        channel: 'mail',
+        composeTo: row.email,
+        customerId: String(row.id),
+      },
+    });
+    return;
+  }
+  inspectCustomer(row.id);
+  message.info('该客户暂未填写 WhatsApp 或邮箱，请先在右侧资料中补充');
+}
+
+/** 一键打开客户详情并直接唤起 AI 阶段追单话术 */
+function quickOpenAiPitch(row: any) {
+  inspectCustomer(row.id);
+  setTimeout(() => {
+    drawerRef.value?.openAiPitchSoon?.();
+  }, 120);
+}
+
+/** 获取客户下一阶段元数据（已是复购维护则返回 null） */
+function nextStageMetaOf(row: any) {
+  const cur = getStageMeta(row.stage, row.dealStatus).value;
+  if (cur >= 6) return null;
+  return PIPELINE_STAGES.find((s) => s.value === cur + 1) ?? null;
+}
+
+/** 一键推进客户到下一阶段 */
+async function quickAdvanceStage(row: any) {
+  const next = nextStageMetaOf(row);
+  if (!next) return;
+  await applyStageChange(row, next.value, true);
+}
+
+/** 导览条快捷跳转：② 催到期 */
+function focusDueCustomers() {
+  activeStage.value = null;
+  quickChip.value = 'due';
+  if (chipCounts.value.due === 0) {
+    message.info('太棒了，当前没有到期或逾期未跟进的客户');
+  }
+}
+
+/** 导览条快捷跳转：③ 推成交（优先聚焦新询盘，否则展示全部跟进中） */
+function focusAdvanceCustomers() {
+  quickChip.value = 'all';
+  activeStage.value = chipCounts.value.stage1 > 0 ? 1 : null;
+}
 
 const filteredCustomers = computed(() => {
   let list =
@@ -1001,14 +1080,14 @@ function boardCellText(record: any) {
 }
 
 const tableColumns = [
-  { title: '客户 / 公司', key: 'buyer', width: 255 },
-  { title: '国家与当地时间', key: 'country', width: 170 },
-  { title: '当前阶段', key: 'stage', width: 140 },
-  { title: '意向产品 / 预估金额', key: 'board', width: 240 },
-  { title: 'AI 背调', key: 'research', width: 150 },
-  { title: '下次跟进提醒', key: 'next', width: 160 },
-  { title: '负责人', key: 'owner', width: 95 },
-  { title: '', key: 'quick', width: 88, align: 'right' as const },
+  { title: '客户 / 公司', key: 'buyer', width: 240 },
+  { title: '国家与当地时间', key: 'country', width: 155 },
+  { title: '当前阶段', key: 'stage', width: 130 },
+  { title: '意向产品 / 预估金额', key: 'board', width: 215 },
+  { title: 'AI 背调', key: 'research', width: 120 },
+  { title: '下次跟进提醒', key: 'next', width: 145 },
+  { title: '负责人', key: 'owner', width: 85 },
+  { title: '快捷操作', key: 'quick', width: 215, align: 'right' as const },
 ];
 
 watch(
@@ -1091,21 +1170,25 @@ onBeforeUnmount(() => {
     <header class="wb-top">
       <div class="flex flex-wrap items-center gap-3">
         <nav class="wb-main-tabs">
-          <button
+          <Tooltip
             v-for="item in [
-              { k: 'pipeline', l: '客户跟进', icon: 'lucide:kanban' },
-              { k: 'pool', l: '客户公海', icon: 'lucide:globe' },
-              { k: 'order', l: '成交订单', icon: 'lucide:receipt' },
+              { k: 'pipeline', l: '客户跟进', icon: 'lucide:kanban', tip: '跟进中的全部外贸客户，按阶段推进直至成交' },
+              { k: 'pool', l: '客户公海', icon: 'lucide:globe', tip: '未及时跟进自动回收的客户池，团队成员可随时认领' },
+              { k: 'order', l: '成交订单', icon: 'lucide:receipt', tip: '记录已成交订单金额、交期与回款情况' },
             ]"
             :key="item.k"
-            type="button"
-            class="wb-main-tab"
-            :class="{ on: mainTab === item.k }"
-            @click="setMainTab(item.k as MainTab)"
+            :title="item.tip"
           >
-            <IconifyIcon :icon="item.icon" class="size-3.5" />
-            <span>{{ item.l }}</span>
-          </button>
+            <button
+              type="button"
+              class="wb-main-tab"
+              :class="{ on: mainTab === item.k }"
+              @click="setMainTab(item.k as MainTab)"
+            >
+              <IconifyIcon :icon="item.icon" class="size-3.5" />
+              <span>{{ item.l }}</span>
+            </button>
+          </Tooltip>
         </nav>
 
         <div
@@ -1185,18 +1268,112 @@ onBeforeUnmount(() => {
         </template>
 
         <button
+          v-if="mainTab === 'pipeline' && guideCollapsed"
           type="button"
           class="wb-ghost-btn"
+          title="展开今日 3 步行动导览，快速了解常用功能"
+          @click="toggleGuideCollapsed(false)"
+        >
+          <IconifyIcon icon="lucide:compass" class="size-3.5" />
+          <span>上手导览</span>
+        </button>
+
+        <button
+          v-if="isAdminRole"
+          type="button"
+          class="wb-ghost-btn"
+          title="配置新客自动分流、公海回收规则与客户标签"
           @click="settingsOpen = true"
         >
           <IconifyIcon icon="lucide:sliders-horizontal" class="size-3.5" />
-          <span>分流与规则</span>
+          <span>自动分客设置</span>
         </button>
       </div>
     </header>
 
     <!-- ==================== 2A. 客户跟进主工作台 ==================== -->
     <template v-if="mainTab === 'pipeline'">
+      <!-- 方案一：今日 3 步行动导览条（让外贸业务员一进来就知道先干嘛、功能多实用，可一键收起） -->
+      <section
+        v-if="!guideCollapsed && allCustomers.length > 0"
+        class="wb-guide-strip"
+      >
+        <div class="wb-guide-cards">
+          <button
+            type="button"
+            class="wb-guide-card"
+            :class="{ 'is-highlight': triageCount > 0 }"
+            @click="triageOpen = true"
+          >
+            <span class="wb-guide-num">1</span>
+            <div class="min-w-0 flex-1 text-left">
+              <div class="wb-guide-title">
+                <span>挑新客 · 待甄别来信</span>
+                <b v-if="triageCount > 0" class="wb-guide-badge wb-guide-badge--orange">
+                  {{ triageCount }} 条待看
+                </b>
+                <b v-else class="wb-guide-badge wb-guide-badge--ok">已清空</b>
+              </div>
+              <div class="wb-guide-desc">
+                AI 自动过滤广告与通知，看初筛建议后一键立项进新询盘
+              </div>
+            </div>
+            <IconifyIcon icon="lucide:chevron-right" class="size-4 shrink-0 text-[#AEAEB2]" />
+          </button>
+
+          <button
+            type="button"
+            class="wb-guide-card"
+            :class="{ 'is-highlight': chipCounts.due > 0 }"
+            @click="focusDueCustomers"
+          >
+            <span class="wb-guide-num wb-guide-num--red">2</span>
+            <div class="min-w-0 flex-1 text-left">
+              <div class="wb-guide-title">
+                <span>催到期 · 今日需跟进</span>
+                <b v-if="chipCounts.due > 0" class="wb-guide-badge wb-guide-badge--red">
+                  {{ chipCounts.due }} 位到期
+                </b>
+                <b v-else class="wb-guide-badge wb-guide-badge--ok">无逾期</b>
+              </div>
+              <div class="wb-guide-desc">
+                点客户卡片「✦ AI跟进」可按当前阶段一键生成英文追单话术
+              </div>
+            </div>
+            <IconifyIcon icon="lucide:chevron-right" class="size-4 shrink-0 text-[#AEAEB2]" />
+          </button>
+
+          <button
+            type="button"
+            class="wb-guide-card"
+            @click="focusAdvanceCustomers"
+          >
+            <span class="wb-guide-num wb-guide-num--green">3</span>
+            <div class="min-w-0 flex-1 text-left">
+              <div class="wb-guide-title">
+                <span>推成交 · 阶段跟进与背调</span>
+                <b v-if="chipCounts.stage1 > 0" class="wb-guide-badge wb-guide-badge--blue">
+                  {{ chipCounts.stage1 }} 位新询盘
+                </b>
+              </div>
+              <div class="wb-guide-desc">
+                点「→ 推进」或拖卡片换阶段；点开客户可一键 AI 背调公司
+              </div>
+            </div>
+            <IconifyIcon icon="lucide:chevron-right" class="size-4 shrink-0 text-[#AEAEB2]" />
+          </button>
+        </div>
+
+        <button
+          type="button"
+          class="wb-guide-close"
+          title="收起导览条（随时可在右上角「上手导览」重新打开）"
+          @click="toggleGuideCollapsed(true)"
+        >
+          <IconifyIcon icon="lucide:x" class="size-3.5" />
+        </button>
+      </section>
+
       <!-- 简洁干净的阶段筛选条（去掉密密麻麻的无意义口号文字） -->
       <section class="wb-funnel">
         <button
@@ -1321,26 +1498,65 @@ onBeforeUnmount(() => {
             </template>
           </Input>
 
-          <Select
-            v-if="simpleUsers.length > 1"
-            :value="filterOwnerId"
-            allow-clear
-            show-search
-            option-filter-prop="label"
-            placeholder="按负责人"
-            :options="simpleUsers.map((u) => ({ label: u.nickname, value: u.id }))"
-            class="w-32"
-            @change="(v: any) => onSelectOwnerFilter(v ? Number(v) : undefined)"
-          />
-
-          <Select
-            v-if="tags.length"
-            v-model:value="filterTagId"
-            allow-clear
-            placeholder="按标签"
-            :options="tags.map((t) => ({ label: t.name, value: t.id }))"
-            class="w-28"
-          />
+          <Popover
+            v-if="simpleUsers.length > 1 || tags.length > 0"
+            v-model:open="moreFilterOpen"
+            trigger="click"
+            placement="bottomRight"
+          >
+            <template #content>
+              <div class="flex w-60 flex-col gap-3 p-1">
+                <div v-if="simpleUsers.length > 1">
+                  <div class="mb-1 text-[11.5px] font-semibold text-[#3A3A3C]">
+                    按负责人筛选
+                  </div>
+                  <Select
+                    :value="filterOwnerId"
+                    allow-clear
+                    show-search
+                    option-filter-prop="label"
+                    placeholder="全部负责人"
+                    :options="simpleUsers.map((u) => ({ label: u.nickname, value: u.id }))"
+                    class="w-full"
+                    @change="(v: any) => onSelectOwnerFilter(v ? Number(v) : undefined)"
+                  />
+                </div>
+                <div v-if="tags.length">
+                  <div class="mb-1 text-[11.5px] font-semibold text-[#3A3A3C]">
+                    按客户标签筛选
+                  </div>
+                  <Select
+                    v-model:value="filterTagId"
+                    allow-clear
+                    placeholder="全部标签"
+                    :options="tags.map((t) => ({ label: t.name, value: t.id }))"
+                    class="w-full"
+                  />
+                </div>
+                <div v-if="extraFilterCount > 0" class="text-right">
+                  <button
+                    type="button"
+                    class="cursor-pointer border-none bg-transparent p-0 text-[11.5px] font-medium text-[#0071E3] hover:underline"
+                    @click="
+                      filterOwnerId = undefined;
+                      filterTagId = undefined;
+                    "
+                  >
+                    清空条件
+                  </button>
+                </div>
+              </div>
+            </template>
+            <button
+              type="button"
+              class="wb-chip"
+              :class="{ 'wb-chip--blue': extraFilterCount > 0 }"
+            >
+              <IconifyIcon icon="lucide:filter" class="size-3.5" />
+              <span>筛选</span>
+              <b v-if="extraFilterCount">{{ extraFilterCount }}</b>
+            </button>
+          </Popover>
 
           <div class="wb-view-seg">
             <button
@@ -1454,7 +1670,13 @@ onBeforeUnmount(() => {
             清空筛选
           </button>
         </div>
-        <div v-else class="wb-kanban">
+        <div v-else>
+          <div class="mb-1.5 flex items-center justify-between px-1 text-[11.5px] text-[#86868B]">
+            <span>
+              💡 拖动卡片可直接换阶段，或直接点卡片上的「联系 / AI跟进 / → 推进」快速处理
+            </span>
+          </div>
+          <div class="wb-kanban">
           <div
             v-for="col in kanbanColumns"
             :key="col.value"
@@ -1614,6 +1836,46 @@ onBeforeUnmount(() => {
                   </span>
                 </div>
 
+                <!-- 快捷实用动作行：一键联系 + AI 帮跟进 + 一键推进下一阶段 -->
+                <div class="wb-card-actions" @click.stop>
+                  <button
+                    type="button"
+                    class="wb-card-act"
+                    :title="
+                      card.whatsapp || card.mobile
+                        ? '打开 WhatsApp/社媒会话直接发消息'
+                        : card.email
+                          ? '打开写邮件页面直接联系'
+                          : '点开补充联系方式'
+                    "
+                    @click="quickContactCustomer(card)"
+                  >
+                    <IconifyIcon
+                      :icon="card.whatsapp || card.mobile ? 'lucide:message-circle' : 'lucide:mail'"
+                      class="size-3"
+                    />
+                    <span>联系</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="wb-card-act wb-card-act--ai"
+                    title="让 AI 根据当前阶段一键生成针对性英文跟进话术"
+                    @click="quickOpenAiPitch(card)"
+                  >
+                    <IconifyIcon icon="lucide:sparkles" class="size-3" />
+                    <span>AI跟进</span>
+                  </button>
+                  <button
+                    v-if="nextStageMetaOf(card)"
+                    type="button"
+                    class="wb-card-act wb-card-act--next"
+                    :title="`将客户推进至「${nextStageMetaOf(card)?.label}」`"
+                    @click="quickAdvanceStage(card)"
+                  >
+                    <span>→ {{ nextStageMetaOf(card)?.short }}</span>
+                  </button>
+                </div>
+
                 <!-- 底部：极其直观的「📅 设跟进提醒」按钮（与顶部「到期需跟进」一一对应） + 可读文字「转交」 -->
                 <div
                   class="mt-2.5 flex items-center justify-between gap-2 border-t border-[#F2F2F7] pt-2"
@@ -1742,6 +2004,7 @@ onBeforeUnmount(() => {
               </article>
             </div>
           </div>
+        </div>
         </div>
       </Spin>
 
@@ -2009,13 +2272,55 @@ onBeforeUnmount(() => {
               </template>
 
               <template v-else-if="column.key === 'quick'">
-                <button
-                  type="button"
-                  class="wb-ghost-btn !h-7 !px-2.5 !text-[11.5px]"
-                  @click.stop="inspectCustomer(record.id)"
-                >
-                  详情 ›
-                </button>
+                <div class="flex items-center justify-end gap-1" @click.stop>
+                  <Tooltip
+                    :title="
+                      record.whatsapp || record.mobile
+                        ? '直达会话发消息'
+                        : record.email
+                          ? '直达发邮件'
+                          : '补充联系方式'
+                    "
+                  >
+                    <button
+                      type="button"
+                      class="wb-card-act"
+                      @click="quickContactCustomer(record)"
+                    >
+                      <IconifyIcon
+                        :icon="
+                          record.whatsapp || record.mobile
+                            ? 'lucide:message-circle'
+                            : 'lucide:mail'
+                        "
+                        class="size-3"
+                      />
+                      <span>联系</span>
+                    </button>
+                  </Tooltip>
+                  <Tooltip title="一键生成当前阶段 AI 英文追单话术">
+                    <button
+                      type="button"
+                      class="wb-card-act wb-card-act--ai"
+                      @click="quickOpenAiPitch(record)"
+                    >
+                      <IconifyIcon icon="lucide:sparkles" class="size-3" />
+                      <span>AI跟进</span>
+                    </button>
+                  </Tooltip>
+                  <Tooltip
+                    v-if="nextStageMetaOf(record)"
+                    :title="`一键推进到「${nextStageMetaOf(record)?.label}」`"
+                  >
+                    <button
+                      type="button"
+                      class="wb-card-act wb-card-act--next"
+                      @click="quickAdvanceStage(record)"
+                    >
+                      <span>→ {{ nextStageMetaOf(record)?.short }}</span>
+                    </button>
+                  </Tooltip>
+                </div>
               </template>
             </template>
           </Table>
@@ -3101,5 +3406,198 @@ onBeforeUnmount(() => {
   font-size: 11.5px;
   line-height: 1.4;
   color: #d70015;
+}
+
+/* 方案一：今日 3 步行动导览条 */
+.wb-guide-strip {
+  position: relative;
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+  padding: 10px 12px;
+  background: linear-gradient(180deg, #ffffff 0%, #f8faff 100%);
+  border: 0.5px solid rgb(0 113 227 / 14%);
+  border-radius: 16px;
+  box-shadow: 0 2px 10px rgb(0 113 227 / 4%);
+}
+
+.wb-guide-cards {
+  display: grid;
+  flex: 1;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 1024px) {
+  .wb-guide-cards {
+    grid-template-columns: 1fr;
+  }
+}
+
+.wb-guide-card {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 9px 11px;
+  cursor: pointer;
+  background: #fff;
+  border: 0.5px solid rgb(60 60 67 / 10%);
+  border-radius: 12px;
+  transition: all 0.16s ease;
+}
+
+.wb-guide-card:hover {
+  border-color: rgb(0 113 227 / 35%);
+  box-shadow: 0 4px 12px rgb(0 113 227 / 8%);
+  transform: translateY(-1px);
+}
+
+.wb-guide-card.is-highlight {
+  background: #fffdf9;
+  border-color: rgb(255 149 0 / 30%);
+}
+
+.wb-guide-num {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #fff;
+  background: #ff9500;
+  border-radius: 8px;
+}
+
+.wb-guide-num--red {
+  background: #ff3b30;
+}
+
+.wb-guide-num--green {
+  background: #0071e3;
+}
+
+.wb-guide-title {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #1d1d1f;
+}
+
+.wb-guide-desc {
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #6e6e73;
+}
+
+.wb-guide-badge {
+  padding: 0 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  border-radius: 999px;
+}
+
+.wb-guide-badge--orange {
+  color: #b25000;
+  background: #fff1d6;
+}
+
+.wb-guide-badge--red {
+  color: #d70015;
+  background: #ffeceb;
+}
+
+.wb-guide-badge--blue {
+  color: #0071e3;
+  background: #e8f2ff;
+}
+
+.wb-guide-badge--ok {
+  color: #1f7a34;
+  background: #e6f7eb;
+}
+
+.wb-guide-close {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  align-self: flex-start;
+  width: 24px;
+  height: 24px;
+  color: #86868b;
+  cursor: pointer;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+}
+
+.wb-guide-close:hover {
+  color: #1d1d1f;
+  background: rgb(60 60 67 / 8%);
+}
+
+.wb-chip--blue {
+  color: #0071e3;
+  background: #e8f2ff;
+  border-color: rgb(0 113 227 / 25%);
+}
+
+/* 方案二：卡片与表格行内实用快捷按钮 */
+.wb-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+  margin-top: 8px;
+}
+
+.wb-card-act {
+  display: inline-flex;
+  gap: 3px;
+  align-items: center;
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #1d1d1f;
+  white-space: nowrap;
+  cursor: pointer;
+  background: #f2f2f7;
+  border: none;
+  border-radius: 7px;
+  transition: all 0.14s ease;
+}
+
+.wb-card-act:hover {
+  color: #0071e3;
+  background: #e8f2ff;
+}
+
+.wb-card-act--ai {
+  color: #6d28d9;
+  background: #f3eefe;
+}
+
+.wb-card-act--ai:hover {
+  color: #5b21b6;
+  background: #e8defe;
+}
+
+.wb-card-act--next {
+  margin-left: auto;
+  color: #0071e3;
+  background: #eef6ff;
+}
+
+.wb-card-act--next:hover {
+  color: #fff;
+  background: #0071e3;
 }
 </style>

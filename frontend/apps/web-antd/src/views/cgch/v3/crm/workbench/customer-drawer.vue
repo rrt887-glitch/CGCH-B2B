@@ -1120,10 +1120,105 @@ onBeforeUnmount(() => {
   stopResearchPoll();
 });
 
+const pendingOpenPitch = ref(false);
+
+/** 方案四：当前阶段「下一步行动建议卡」 */
+const nextStageMeta = computed(() => {
+  const cur = stageMeta.value.value;
+  if (cur >= 6) return null;
+  return PIPELINE_STAGES.find((s) => s.value === cur + 1) ?? null;
+});
+
+const canSuggestResearch = computed(() => {
+  if (!detail.value || researchRunning.value) return false;
+  if (latestResearch.value?.status === 'done') return false;
+  return Boolean(detail.value.website || corpDomain.value || detail.value.companyName);
+});
+
+const nextStepGuide = computed(() => {
+  if (!detail.value) return null;
+  if (board.value.archived) {
+    return {
+      tone: 'neutral',
+      title: '当前客户已暂缓跟进',
+      desc: '若买家重新恢复联系或有新品推介，可点击上方阶段条随时激活重新跟进。',
+    };
+  }
+  const h = health.value;
+  if (h && h.overdueDays > 0) {
+    return {
+      tone: 'urgent',
+      title: `已逾期 ${h.overdueDays} 天未跟进 · 建议今天联系`,
+      desc: '可先用 AI 生成针对当前阶段的破冰/催单话术，再一键发消息或邮件跟进。',
+    };
+  }
+  if (h?.dueToday) {
+    return {
+      tone: 'urgent',
+      title: '今天到期需跟进',
+      desc: '趁买家当地工作时间联系更容易拿到回复，跟进后记得更新下次提醒日期。',
+    };
+  }
+  switch (stageMeta.value.value) {
+    case 1:
+      return {
+        tone: 'blue',
+        title: '① 新询盘 · 尽快首轮回复并摸清需求',
+        desc: '建议发产品目录、确认目标型号与起订量，并在下方「核心交易备忘」记下预估金额。',
+      };
+    case 2:
+      return {
+        tone: 'amber',
+        title: '② 已报价 · 跟进报价反馈并推动寄样',
+        desc: '报价后 2~3 天是黄金跟进期，可让 AI 帮你写一封礼貌跟进信，了解买家对价格或交期的顾虑。',
+      };
+    case 3:
+      return {
+        tone: 'purple',
+        title: '③ 寄样测款 · 跟踪签收与测试结果',
+        desc: '确认样品是否签收、测试是否满意，及时解答技术问题并引导进入大货条款谈判。',
+      };
+    case 4:
+      return {
+        tone: 'purple',
+        title: '④ 商务谈判 · 敲定交期、付款方式与定金',
+        desc: '双方意向明确，确认 PI 与定金后可直接点击「登记订单」入账。',
+      };
+    default:
+      return {
+        tone: 'green',
+        title: `${stageMeta.value.label} · 维护客情并推动复购返单`,
+        desc: '同步发货交期、收集使用反馈，或定期推介新品与季末促销方案。',
+      };
+  }
+});
+
+watch(loading, (isLoading) => {
+  if (!isLoading && pendingOpenPitch.value && detail.value) {
+    pendingOpenPitch.value = false;
+    if (aiHealth.value.configured) {
+      openPitchPopover(true);
+    } else {
+      message.info('当前尚未配置租户大模型，可在「AI 助手 → 模型设置」配置后一键生成跟进话术');
+    }
+  }
+});
+
 defineExpose({
   reloadOrders: () => {
     if (detail.value?.id) void loadOrders(detail.value.id);
     if (detail.value?.id) void loadCustomerAll(detail.value.id);
+  },
+  openAiPitchSoon: () => {
+    if (!loading.value && detail.value) {
+      if (aiHealth.value.configured) {
+        openPitchPopover(true);
+      } else {
+        message.info('当前尚未配置租户大模型，可在「AI 助手 → 模型设置」配置后一键生成跟进话术');
+      }
+      return;
+    }
+    pendingOpenPitch.value = true;
   },
 });
 </script>
@@ -1528,6 +1623,60 @@ defineExpose({
 
         <!-- ==================== 2. 滚动主体区 ==================== -->
         <div class="cd-scroll">
+          <!-- 方案四：当前阶段「下一步行动建议卡」 -->
+          <section
+            v-if="nextStepGuide"
+            class="cd-next-card"
+            :class="`cd-next-card--${nextStepGuide.tone}`"
+          >
+            <div class="flex items-start justify-between gap-2">
+              <div class="min-w-0">
+                <div class="cd-next-title">
+                  <IconifyIcon icon="lucide:compass" class="size-3.5 shrink-0" />
+                  <span>{{ nextStepGuide.title }}</span>
+                </div>
+                <p class="cd-next-desc">{{ nextStepGuide.desc }}</p>
+              </div>
+            </div>
+            <div class="mt-2 flex flex-wrap items-center gap-1.5">
+              <button
+                v-if="aiHealth.configured"
+                type="button"
+                class="cd-next-btn cd-next-btn--ai"
+                @click="openPitchPopover(true)"
+              >
+                <IconifyIcon icon="lucide:sparkles" class="size-3" />
+                <span>✦ 生成 AI 追单话术</span>
+              </button>
+              <button
+                v-if="canSuggestResearch"
+                type="button"
+                class="cd-next-btn cd-next-btn--blue"
+                @click="handleTriggerResearch"
+              >
+                <IconifyIcon icon="lucide:radar" class="size-3" />
+                <span>一键 AI 背调该公司</span>
+              </button>
+              <button
+                v-if="!board.archived && nextStageMeta"
+                type="button"
+                class="cd-next-btn"
+                @click="handleStageSelect(nextStageMeta.value)"
+              >
+                <span>→ 推进至「{{ nextStageMeta.label }}」</span>
+              </button>
+              <button
+                v-if="!board.archived && stageMeta.value >= 4"
+                type="button"
+                class="cd-next-btn cd-next-btn--green"
+                @click="emit('open-order-modal', detail)"
+              >
+                <IconifyIcon icon="lucide:receipt" class="size-3" />
+                <span>登记成交订单</span>
+              </button>
+            </div>
+          </section>
+
           <!-- 直白简洁的「交易备忘」（去掉晦涩的“商务黑板”与鸡肋的“智能提取”） -->
           <section class="cd-board-card">
             <div class="mb-2 flex items-center justify-between">
@@ -2745,5 +2894,107 @@ defineExpose({
   font-size: 11.5px;
   font-weight: 600;
   color: #6e6e73;
+}
+
+/* 方案四：当前阶段下一步行动建议卡 */
+.cd-next-card {
+  padding: 11px 13px;
+  margin-bottom: 12px;
+  background: #f5f9ff;
+  border: 0.5px solid rgb(0 113 227 / 18%);
+  border-radius: 13px;
+}
+
+.cd-next-card--urgent {
+  background: #fff6f5;
+  border-color: rgb(215 0 21 / 20%);
+}
+
+.cd-next-card--amber {
+  background: #fffaf0;
+  border-color: rgb(255 149 0 / 24%);
+}
+
+.cd-next-card--purple {
+  background: #f7f4ff;
+  border-color: rgb(124 58 237 / 20%);
+}
+
+.cd-next-card--green {
+  background: #f2fbf5;
+  border-color: rgb(36 138 61 / 20%);
+}
+
+.cd-next-card--neutral {
+  background: #f5f5f7;
+  border-color: rgb(60 60 67 / 12%);
+}
+
+.cd-next-title {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #1d1d1f;
+}
+
+.cd-next-desc {
+  margin: 3px 0 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: #6e6e73;
+}
+
+.cd-next-btn {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  height: 26px;
+  padding: 0 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #1d1d1f;
+  cursor: pointer;
+  background: #fff;
+  border: 0.5px solid rgb(60 60 67 / 14%);
+  border-radius: 8px;
+  transition: all 0.14s ease;
+}
+
+.cd-next-btn:hover {
+  border-color: rgb(0 113 227 / 40%);
+  color: #0071e3;
+}
+
+.cd-next-btn--ai {
+  color: #6d28d9;
+  background: #f3eefe;
+  border-color: rgb(109 40 217 / 20%);
+}
+
+.cd-next-btn--ai:hover {
+  color: #5b21b6;
+  background: #e8defe;
+}
+
+.cd-next-btn--blue {
+  color: #0071e3;
+  background: #e8f2ff;
+  border-color: rgb(0 113 227 / 20%);
+}
+
+.cd-next-btn--blue:hover {
+  background: #d6e8ff;
+}
+
+.cd-next-btn--green {
+  color: #1f7a34;
+  background: #e6f7eb;
+  border-color: rgb(31 122 52 / 20%);
+}
+
+.cd-next-btn--green:hover {
+  background: #d2f2dc;
 }
 </style>
