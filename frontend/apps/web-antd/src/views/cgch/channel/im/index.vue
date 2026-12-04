@@ -130,6 +130,7 @@ import {
 } from '#/api/channel/whatsapp';
 
 import MessageImage from './message-image.vue';
+import { clipboardImageFiles } from './clipboard-images';
 import type { PendingComposeAttachment } from './script-library-helper';
 import {
   fileBadgeMeta,
@@ -1939,6 +1940,43 @@ const isImage = (m: ChannelWaApi.Message) =>
   (m.type === 'image' || m.type === 'sticker') && !!m.fileUrl;
 
 const fileSending = ref(false);
+
+/** 把本地文件（选文件、粘贴图片）加进待发送区，并做一次渠道兼容性预检 */
+function addLocalFiles(files: File[]) {
+  if (!current.value || files.length === 0) return;
+  const roomLeft = MAX_SCRIPT_ATTACHMENTS - pendingAttachments.value.length;
+  if (roomLeft <= 0) {
+    message.warning(`待发送区最多同时添加 ${MAX_SCRIPT_ATTACHMENTS} 个附件`);
+    return;
+  }
+  const stamp = Date.now();
+  const picked = files.slice(0, roomLeft);
+  const added: PendingComposeAttachment[] = picked.map((f, idx) => ({
+    uid: `local-${stamp}-${idx}-${f.name || 'file'}`,
+    name: f.name || `粘贴图片-${idx + 1}.png`,
+    size: f.size,
+    mimeType: f.type,
+    file: f,
+  }));
+  pendingAttachments.value.push(...added);
+  if (files.length > roomLeft) {
+    message.warning(
+      `最多同时添加 ${MAX_SCRIPT_ATTACHMENTS} 个附件，已忽略多余的 ${files.length - roomLeft} 个`,
+    );
+  }
+  const acc = accounts.value.find((a) => a.id === current.value?.accountId);
+  const check = validateAttachmentsForChannel({
+    attachments: pendingAttachments.value,
+    platform: current.value.platform || acc?.platform || 'whatsapp',
+    authType: acc?.authType,
+    windowOpen: current.value.windowOpen,
+  });
+  attachmentErrors.value = check.invalidByUid;
+  if (!check.valid && check.summaryError) {
+    message.warning(check.summaryError);
+  }
+}
+
 function pickAndSend() {
   if (!current.value) return;
   const input = document.createElement('input');
@@ -1947,36 +1985,21 @@ function pickAndSend() {
   input.accept =
     'image/*,video/mp4,audio/*,application/pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.csv,.txt,.zip,.rar';
   input.onchange = () => {
-    const files = [...(input.files ?? [])];
-    if (!files.length || !current.value) return;
-    const roomLeft = MAX_SCRIPT_ATTACHMENTS - pendingAttachments.value.length;
-    if (roomLeft <= 0) {
-      message.warning(`待发送区最多同时添加 ${MAX_SCRIPT_ATTACHMENTS} 个附件`);
-      return;
-    }
-    const added: PendingComposeAttachment[] = files
-      .slice(0, roomLeft)
-      .map((f, idx) => ({
-        uid: `local-${Date.now()}-${idx}-${f.name}`,
-        name: f.name,
-        size: f.size,
-        mimeType: f.type,
-        file: f,
-      }));
-    pendingAttachments.value.push(...added);
-    const acc = accounts.value.find((a) => a.id === current.value?.accountId);
-    const check = validateAttachmentsForChannel({
-      attachments: pendingAttachments.value,
-      platform: current.value.platform || acc?.platform || 'whatsapp',
-      authType: acc?.authType,
-      windowOpen: current.value.windowOpen,
-    });
-    attachmentErrors.value = check.invalidByUid;
-    if (!check.valid && check.summaryError) {
-      message.warning(check.summaryError);
-    }
+    addLocalFiles([...(input.files ?? [])]);
   };
   input.click();
+}
+
+/**
+ * 粘贴剪贴板图片（截图）到输入框：放进待发送区，按回车/发送按钮一起发出。
+ * 剪贴板里没有图片时什么都不做，保持正常粘贴文字。
+ */
+function onComposerPaste(e: ClipboardEvent) {
+  if (!current.value || readOnly.value) return;
+  const files = clipboardImageFiles(e.clipboardData);
+  if (files.length === 0) return;
+  e.preventDefault();
+  addLocalFiles(files);
 }
 
 // ===== 发起私聊：只选号码，创建/打开会话（不发消息） =====
@@ -3311,9 +3334,10 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                 v-model:value="text"
                 :auto-size="{ minRows: 1, maxRows: 5 }"
                 :maxlength="4096"
-                placeholder="输入消息，输入 /关键词 快速调用话术库"
+                placeholder="输入消息，输入 /关键词 快速调用话术库，可直接粘贴截图"
                 @keydown="onKeydown"
                 @change="onInputChange"
+                @paste="onComposerPaste"
               />
 
               <!-- 待发送附件区：支持从话术库一键带入或本地上传，发送前可自由移除 -->
