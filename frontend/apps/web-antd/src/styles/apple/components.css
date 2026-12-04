@@ -353,8 +353,20 @@ textarea.ant-input {
   line-height: 1.6;
 }
 
+/* 搜索框右侧是「搜索按钮」而不是文字后缀：不能套用 addon 的 11px 内边距，
+   否则 size=small 时图标会被挤出可视区、只剩半个（会话右侧话术库搜索框就是这样） */
 .ant-input-search .ant-input-group-addon {
+  padding-inline: 0 !important;
   background: transparent;
+}
+
+.ant-input-search .ant-input-search-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding-inline: 0 !important;
 }
 
 /* 表单 */
