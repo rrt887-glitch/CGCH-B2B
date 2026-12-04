@@ -230,8 +230,9 @@ public class ChannelWaMessageController {
     @Operation(summary = "取媒体文件地址；收到的媒体首次查看时从 Meta 下载并保存")
     @Parameter(name = "id", description = "消息编号", required = true)
     @PreAuthorize("@ss.hasPermission('channel:wa-message:query')")
-    public CommonResult<ChannelWaMessageRespVO> media(@RequestParam("id") Long id) {
-        return success(whatsAppService.getMedia(getLoginUserId(), id));
+    public CommonResult<ChannelWaMessageRespVO> media(@RequestParam("id") Long id,
+                                                     @RequestParam(value = "force", required = false) Boolean force) {
+        return success(whatsAppService.getMedia(getLoginUserId(), id, Boolean.TRUE.equals(force)));
     }
 
     @PostMapping("/message/send-media")

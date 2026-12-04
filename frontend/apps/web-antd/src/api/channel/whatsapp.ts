@@ -331,11 +331,14 @@ export const sendWaMessage = (data: ChannelWaApi.SendReq) =>
 /** 取媒体地址（首次请求时由后端下载并保存收到的媒体） */
 export const getWaMedia = (
   id: number,
-  options?: Pick<RequestClientConfig, 'showErrorMessage'>,
+  options?: Pick<RequestClientConfig, 'showErrorMessage'> & {
+    /** 强制后端重新下载（用于「图片加载失败 → 重试」，历史地址可能已失效） */
+    force?: boolean;
+  },
 ) =>
   requestClient.get<ChannelWaApi.Message>('/channel/wa/message/media', {
-    ...options,
-    params: { id },
+    showErrorMessage: options?.showErrorMessage,
+    params: { id, force: options?.force || undefined },
   });
 export const sendWaMedia = (
   conversationId: number,

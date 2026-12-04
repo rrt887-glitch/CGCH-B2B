@@ -641,6 +641,7 @@ public class ChannelWhatsAppService {
             upd.setProfileName(WaGraphClient.getMessagingUserName(a, sender));
         }
         conversationMapper.updateById(upd);
+        preStoreInboundMedia(a, msg);
         if (mid.indexOf('#') < 0) { // 同一条消息的多个附件只触发一次
             eventPublisher.publishEvent(new ChannelInboundEvent("whatsapp", conv.getId(), msg.getId(), a.getTenantId()));
         }
@@ -825,6 +826,7 @@ public class ChannelWhatsAppService {
             upd.setCustomerId(findCustomerId(from));
         }
         conversationMapper.updateById(upd);
+        preStoreInboundMedia(a, msg);
         if (!"reaction".equals(type)) { // 表情回应不需要回复
             eventPublisher.publishEvent(new ChannelInboundEvent("whatsapp", conv.getId(), msg.getId(), a.getTenantId()));
         }
@@ -1119,45 +1121,81 @@ public class ChannelWhatsAppService {
 
     /** 取媒体文件地址：首次查看时从 Meta 下载并保存，之后直接返回 */
     public ChannelWaMessageRespVO getMedia(Long userId, Long messageId) {
+        return getMedia(userId, messageId, false);
+    }
+
+    /**
+     * @param force true 表示忽略已存的地址、强制重新下载（前端「重试」用：
+     *              历史消息里可能存着一个已失效的地址，普通重试只会再拿同一条死链）
+     */
+    public ChannelWaMessageRespVO getMedia(Long userId, Long messageId, boolean force) {
         ChannelWaMessageDO m = messageMapper.selectById(messageId);
         if (m == null) {
             throw exception(WA_MESSAGE_NOT_EXISTS);
         }
         validateConversationReadable(userId, m.getConversationId()); // 转交后由处理人查看；公开给团队的同事也能看
         ChannelWaAccountDO a = accountMapper.selectById(m.getAccountId());
+        if (force) {
+            m.setFileUrl(null);
+        }
         if (StrUtil.isBlank(m.getFileUrl())) {
-            if (StrUtil.isBlank(m.getMediaId())) {
-                throw exception(WA_NO_MEDIA);
-            }
-            try {
-                // Messenger / Instagram 推送里直接带文件地址；WhatsApp 需要先按媒体编号查地址
-                byte[] bytes;
-                String infoMime;
-                if (a.isEvolution() && m.getMediaId().startsWith("evo:")) { // 扫码接入：从 Evolution 下载
-                    cn.iocoder.yudao.module.channel.service.evolution.EvolutionClient.Media em =
-                            evolutionService.download(a, m.getMediaId().substring(4));
-                    if (em.content().length > ChannelFileHelper.MAX_BYTES) {
-                        throw new WaGraphClient.WaApiException("媒体文件过大");
-                    }
-                    bytes = em.content();
-                    infoMime = em.mimeType();
-                } else {
-                    WaGraphClient.MediaInfo info = m.getMediaId().startsWith("http")
-                            ? new WaGraphClient.MediaInfo(m.getMediaId(), null) : WaGraphClient.getMedia(a, m.getMediaId());
-                    bytes = WaGraphClient.download(a, info.url(), ChannelFileHelper.MAX_BYTES);
-                    infoMime = info.mimeType();
-                }
-                String mime = StrUtil.blankToDefault(StrUtil.blankToDefault(m.getMimeType(), infoMime), guessMime(m.getType()));
-                String name = StrUtil.blankToDefault(m.getFileName(), m.getType() + "-" + m.getId() + extension(mime));
-                String url = fileHelper.save(bytes, name, "whatsapp", mime);
-                messageMapper.updateById(new ChannelWaMessageDO().setId(m.getId()).setFileUrl(url)
-                        .setFileSize((long) bytes.length).setMimeType(mime));
-                m.setFileUrl(url).setFileSize((long) bytes.length).setMimeType(mime);
-            } catch (WaGraphClient.WaApiException e) {
-                throw exception(WA_API_FAIL, e.getMessage());
-            }
+            downloadAndStoreMedia(a, m);
         }
         return BeanUtils.toBean(m, ChannelWaMessageRespVO.class);
+    }
+
+    /**
+     * 下载媒体并写入文件服务（数据库/对象存储），成功后回填 fileUrl。
+     * 收到的图片会在入库时先用它预存一次，避免之后 Meta / Evolution 端媒体过期导致「图片加载失败」。
+     */
+    private String downloadAndStoreMedia(ChannelWaAccountDO a, ChannelWaMessageDO m) {
+        if (StrUtil.isBlank(m.getMediaId())) {
+            throw exception(WA_NO_MEDIA);
+        }
+        try {
+            // Messenger / Instagram 推送里直接带文件地址；WhatsApp 需要先按媒体编号查地址
+            byte[] bytes;
+            String infoMime;
+            if (a.isEvolution() && m.getMediaId().startsWith("evo:")) { // 扫码接入：从 Evolution 下载
+                cn.iocoder.yudao.module.channel.service.evolution.EvolutionClient.Media em =
+                        evolutionService.download(a, m.getMediaId().substring(4));
+                if (em.content().length > ChannelFileHelper.MAX_BYTES) {
+                    throw new WaGraphClient.WaApiException("媒体文件过大");
+                }
+                bytes = em.content();
+                infoMime = em.mimeType();
+            } else {
+                WaGraphClient.MediaInfo info = m.getMediaId().startsWith("http")
+                        ? new WaGraphClient.MediaInfo(m.getMediaId(), null) : WaGraphClient.getMedia(a, m.getMediaId());
+                bytes = WaGraphClient.download(a, info.url(), ChannelFileHelper.MAX_BYTES);
+                infoMime = info.mimeType();
+            }
+            String mime = StrUtil.blankToDefault(StrUtil.blankToDefault(m.getMimeType(), infoMime), guessMime(m.getType()));
+            String name = StrUtil.blankToDefault(m.getFileName(), m.getType() + "-" + m.getId() + extension(mime));
+            String url = fileHelper.save(bytes, name, "whatsapp", mime);
+            messageMapper.updateById(new ChannelWaMessageDO().setId(m.getId()).setFileUrl(url)
+                    .setFileSize((long) bytes.length).setMimeType(mime));
+            m.setFileUrl(url).setFileSize((long) bytes.length).setMimeType(mime);
+            return url;
+        } catch (WaGraphClient.WaApiException e) {
+            throw exception(WA_API_FAIL, e.getMessage());
+        }
+    }
+
+    /** 收到的图片/贴纸入库时预存到文件服务；失败只记日志，保留 mediaId 供之后懒加载重试 */
+    private void preStoreInboundMedia(ChannelWaAccountDO a, ChannelWaMessageDO msg) {
+        if (!"image".equals(msg.getType()) && !"sticker".equals(msg.getType())) {
+            return;
+        }
+        if (StrUtil.isNotBlank(msg.getFileUrl()) || StrUtil.isBlank(msg.getMediaId())) {
+            return;
+        }
+        try {
+            downloadAndStoreMedia(a, msg);
+        } catch (Exception e) {
+            log.warn("[preStoreInboundMedia] 预存媒体失败 accountId={} msgId={} mediaId={}：{}",
+                    a.getId(), msg.getId(), msg.getMediaId(), e.getMessage());
+        }
     }
 
     /** 发送图片、视频、语音或文件（24 小时窗口内） */
