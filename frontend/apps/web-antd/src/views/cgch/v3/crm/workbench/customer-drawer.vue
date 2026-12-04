@@ -34,7 +34,6 @@ import {
   Input,
   InputNumber,
   Menu,
-  MenuDivider,
   MenuItem,
   message,
   Modal,
@@ -42,6 +41,7 @@ import {
   Popover,
   Select,
   Spin,
+  Switch,
   Tooltip,
 } from 'ant-design-vue';
 import dayjs from 'dayjs';
@@ -107,7 +107,6 @@ import {
   getStageMeta,
   parseDealBoard,
   PIPELINE_STAGES,
-  serializeDealBoard,
 } from './deal-meta';
 
 interface TimelineChannelItem {
@@ -175,7 +174,6 @@ const headerRemindOpen = ref(false);
 /** 「更多」菜单：自己管开关，Esc 时先关菜单而不是整张抽屉 */
 const moreOpen = ref(false);
 const headerRemindDate = ref('');
-const headerRemindSaving = ref(false);
 
 // 融合时间轴 & 写跟进
 const timelineLoading = ref(false);
@@ -563,52 +561,6 @@ async function handleDeleteOrder(orderId: number) {
   message.success('已删除该订单');
   await loadOrders(detail.value.id);
   emit('changed');
-}
-
-/** 顶部直观修改下次跟进提醒日期 */
-async function handleSaveHeaderRemind(dateStr: string | null) {
-  if (!detail.value) return;
-  headerRemindSaving.value = true;
-  try {
-    const curBoard = parseDealBoard(detail.value.remark);
-    if (!dateStr) {
-      const clearedStamp = detail.value.contactNextTime
-        ? dayjs(detail.value.contactNextTime).format('YYYY-MM-DD')
-        : '';
-      const nextRemark = serializeDealBoard({
-        ...curBoard,
-        clearedNextTime: clearedStamp || undefined,
-      });
-      const payload = buildSafeCustomerPayload(detail.value, {
-        contactNextTime: null,
-        remark: nextRemark,
-      });
-      payload.contactNextTime = null;
-      await updateCustomer(payload as any);
-      detail.value.contactNextTime = null;
-      detail.value.remark = nextRemark;
-      headerRemindOpen.value = false;
-      message.success('已清除跟进提醒');
-      emit('changed');
-      return;
-    }
-    const nextMoment = dayjs(dateStr).hour(10).minute(0).second(0);
-    const cleanedRemark = curBoard.clearedNextTime
-      ? serializeDealBoard({ ...curBoard, clearedNextTime: undefined })
-      : detail.value.remark;
-    const payload = buildSafeCustomerPayload(detail.value, {
-      contactNextTime: nextMoment.toDate(),
-      remark: cleanedRemark,
-    });
-    await updateCustomer(payload as any);
-    detail.value.contactNextTime = nextMoment.toISOString();
-    detail.value.remark = cleanedRemark;
-    headerRemindOpen.value = false;
-    message.success(`已设提醒：${nextMoment.format('MM-DD')} 跟进`);
-    emit('changed');
-  } finally {
-    headerRemindSaving.value = false;
-  }
 }
 
 /** 切换阶段 */
@@ -1122,13 +1074,6 @@ onBeforeUnmount(() => {
 
 const pendingOpenPitch = ref(false);
 
-/** 方案四：当前阶段「下一步行动建议卡」 */
-const nextStageMeta = computed(() => {
-  const cur = stageMeta.value.value;
-  if (cur >= 6) return null;
-  return PIPELINE_STAGES.find((s) => s.value === cur + 1) ?? null;
-});
-
 const canSuggestResearch = computed(() => {
   if (!detail.value || researchRunning.value) return false;
   if (latestResearch.value?.status === 'done') return false;
@@ -1226,7 +1171,7 @@ defineExpose({
 <template>
   <Drawer
     :open="open"
-    :width="680"
+    :width="880"
     placement="right"
     :closable="false"
     :keyboard="false"
@@ -1234,21 +1179,21 @@ defineExpose({
     @close="emit('update:open', false)"
   >
     <Spin :spinning="loading" wrapper-class-name="cd-spin-root">
-      <div v-if="detail" class="cd-shell">
-        <!-- ==================== 1. 清爽名片头 ==================== -->
-        <header class="cd-header">
-          <div class="flex items-start justify-between gap-3">
-            <div class="flex min-w-0 items-center gap-3">
+      <div v-if="detail" class="cd-shell cd-shell--split">
+        <!-- ==================== 左栏：名片 + 核心交易备忘 + 客户管理开关（零隐藏） ==================== -->
+        <aside class="cd-aside">
+          <!-- 1. 名片头 -->
+          <div class="cd-aside-head">
+            <div class="flex items-start gap-2.5">
               <span
                 class="cd-avatar"
                 :style="{ background: crmAvatarBg(detail.name || detail.id) }"
               >
                 {{ crmInitial(detail.name) }}
               </span>
-
-              <div class="min-w-0">
-                <div class="flex flex-wrap items-center gap-1.5">
-                  <h2 class="m-0 truncate text-[18px] font-bold tracking-tight text-[#1D1D1F]">
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center gap-1">
+                  <h2 class="m-0 truncate text-[16px] font-bold tracking-tight text-[#1D1D1F]">
                     {{ detail.name }}
                   </h2>
                   <button
@@ -1260,27 +1205,15 @@ defineExpose({
                   >
                     <IconifyIcon icon="lucide:star" class="size-4" />
                   </button>
-                  <span
-                    v-if="board.archived"
-                    class="rounded-full bg-[#F2F2F7] px-2.5 py-0.5 text-[11px] font-semibold text-[#6E6E73]"
-                  >
-                    ⏸ 已暂缓跟进
-                  </span>
-                  <span
-                    v-if="detail.lockStatus"
-                    class="rounded-full bg-[#E8F2FF] px-2 py-0.5 text-[10.5px] font-semibold text-[#0071E3]"
-                  >
-                    🔒 免掉公海
-                  </span>
                 </div>
-
-                <!-- 公司、当地时间、一键复制邮箱/电话 -->
-                <div class="mt-1 flex flex-wrap items-center gap-1.5 text-[12px] text-[#6E6E73]">
-                  <span v-if="detail.companyName" class="font-medium text-[#3A3A3C]">
-                    {{ detail.companyName }}
-                  </span>
+                <div class="mt-0.5 truncate text-[12px] font-medium text-[#3A3A3C]">
+                  {{ detail.companyName || '未填写公司名称' }}
+                </div>
+                <div
+                  v-if="detail.countryCode"
+                  class="mt-1.5"
+                >
                   <span
-                    v-if="detail.countryCode"
                     class="cd-clock-chip"
                     :class="{ 'is-day': localClock?.period === 'day' }"
                   >
@@ -1291,399 +1224,45 @@ defineExpose({
                       <span>{{ localClock.icon }} {{ localClock.time }}</span>
                     </template>
                   </span>
-
-                  <button
-                    v-if="detail.email"
-                    type="button"
-                    class="cd-copy-pill"
-                    title="点击复制邮箱"
-                    @click="copyText(detail.email, '邮箱')"
-                  >
-                    <span class="max-w-40 truncate">{{ detail.email }}</span>
-                    <IconifyIcon icon="lucide:copy" class="size-2.5 opacity-60" />
-                  </button>
-
-                  <button
-                    v-if="detail.whatsapp || detail.mobile"
-                    type="button"
-                    class="cd-copy-pill"
-                    title="点击复制号码"
-                    @click="copyText(detail.whatsapp || detail.mobile, '号码')"
-                  >
-                    <span>{{ detail.whatsapp || detail.mobile }}</span>
-                    <IconifyIcon icon="lucide:copy" class="size-2.5 opacity-60" />
-                  </button>
                 </div>
               </div>
             </div>
 
-            <div class="flex shrink-0 items-center gap-1.5">
-              <Tooltip title="上一位客户 (↑)">
-                <button
-                  type="button"
-                  class="cd-icon-btn"
-                  :disabled="!hasPrev"
-                  aria-label="上一位客户"
-                  @click="emit('prev')"
-                >
-                  <IconifyIcon icon="lucide:chevron-up" class="size-4" />
-                </button>
-              </Tooltip>
-              <Tooltip title="下一位客户 (↓)">
-                <button
-                  type="button"
-                  class="cd-icon-btn"
-                  :disabled="!hasNext"
-                  aria-label="下一位客户"
-                  @click="emit('next')"
-                >
-                  <IconifyIcon icon="lucide:chevron-down" class="size-4" />
-                </button>
-              </Tooltip>
+            <!-- 联系方式一键复制 -->
+            <div class="mt-2.5 flex flex-col gap-1.5">
               <button
+                v-if="detail.email"
                 type="button"
-                class="cd-icon-btn"
-                title="关闭"
-                @click="emit('update:open', false)"
+                class="cd-copy-pill w-full justify-between"
+                title="点击复制邮箱"
+                @click="copyText(detail.email, '邮箱')"
               >
-                <IconifyIcon icon="lucide:x" class="size-4" />
+                <span class="truncate">{{ detail.email }}</span>
+                <IconifyIcon icon="lucide:copy" class="size-3 shrink-0 opacity-60" />
               </button>
+              <button
+                v-if="detail.whatsapp || detail.mobile"
+                type="button"
+                class="cd-copy-pill w-full justify-between"
+                title="点击复制号码"
+                @click="copyText(detail.whatsapp || detail.mobile, '号码')"
+              >
+                <span class="truncate">{{ detail.whatsapp || detail.mobile }}</span>
+                <IconifyIcon icon="lucide:copy" class="size-3 shrink-0 opacity-60" />
+              </button>
+            </div>
+
+            <div v-if="board.collisionHint" class="cd-collision-alert !mt-2.5">
+              <IconifyIcon icon="lucide:shield-alert" class="size-3.5 shrink-0" />
+              <span>同企提醒：{{ board.collisionHint }}</span>
             </div>
           </div>
 
-          <div v-if="board.collisionHint" class="cd-collision-alert">
-            <IconifyIcon icon="lucide:shield-alert" class="size-4 shrink-0" />
-            <span>同企业提醒：{{ board.collisionHint }}（{{ corpDomain || '相同域名' }}）</span>
-          </div>
-
-          <!-- 精简主操作栏：3 个核心按钮 + 直观「📅 跟进提醒」 + 「⋯ 更多」收纳菜单 -->
-          <div class="mt-3 flex flex-wrap items-center gap-2">
-            <button type="button" class="cd-act cd-act--primary" @click="jumpToIm">
-              <IconifyIcon icon="lucide:message-circle" class="size-3.5" />
-              <span>发消息</span>
-            </button>
-            <button type="button" class="cd-act" @click="jumpToMail">
-              <IconifyIcon icon="lucide:mail" class="size-3.5" />
-              <span>发邮件</span>
-            </button>
-            <button
-              type="button"
-              class="cd-act cd-act--green"
-              @click="emit('open-order-modal', detail)"
-            >
-              <IconifyIcon icon="lucide:receipt" class="size-3.5" />
-              <span>登记订单</span>
-            </button>
-
-            <!-- 2.0 租户 AI 阶段感知追单破冰话术（一键复制或带入会话/邮件） -->
-            <Popover
-              v-if="aiHealth.configured"
-              :open="pitchOpen"
-              trigger="click"
-              placement="bottomLeft"
-              @open-change="openPitchPopover"
-            >
-              <template #content>
-                <div class="w-80 p-1">
-                  <div class="mb-1.5 flex items-center justify-between">
-                    <span class="inline-flex items-center gap-1 text-[12px] font-bold text-[#7C3AED]">
-                      <IconifyIcon icon="lucide:sparkles" class="size-3.5" />
-                      AI 针对性追单话术（{{ stageMeta.label }}）
-                    </span>
-                    <button
-                      type="button"
-                      class="cursor-pointer border-0 bg-transparent p-0 text-[11px] font-medium text-[#0071E3] hover:underline"
-                      :disabled="pitchLoading"
-                      @click="handleGeneratePitch()"
-                    >
-                      {{ pitchLoading ? '生成中…' : '换一版' }}
-                    </button>
-                  </div>
-                  <div v-if="pitchLoading && !pitchResult" class="py-6 text-center text-xs text-[#86868B]">
-                    <Spin size="small" />
-                    <div class="mt-1.5">正在结合客户背调与本厂赢单经验撰写…</div>
-                  </div>
-                  <template v-else-if="pitchResult">
-                    <div
-                      v-if="pitchResult.strategyNote"
-                      class="mb-1.5 rounded-lg bg-[#FAF8FF] px-2.5 py-1.5 text-[11.5px] text-[#5B21B6]"
-                    >
-                      策略：{{ pitchResult.strategyNote }}
-                    </div>
-                    <div class="max-h-44 overflow-auto whitespace-pre-wrap rounded-xl border border-solid border-black/[0.06] bg-[#F9F9FB] p-2.5 text-[12.5px] leading-relaxed text-[#1D1D1F]">
-                      {{ pitchResult.message }}
-                    </div>
-                    <div class="mt-2.5 flex items-center justify-between gap-1.5">
-                      <button
-                        type="button"
-                        class="cd-mini-btn"
-                        @click="copyText(pitchResult.message, '追单话术')"
-                      >
-                        复制话术
-                      </button>
-                      <div class="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          class="cd-mini-btn"
-                          @click="sendPitchViaMail"
-                        >
-                          带入邮件 ›
-                        </button>
-                        <button
-                          type="button"
-                          class="cd-mini-btn cd-mini-btn--primary"
-                          @click="sendPitchViaIm"
-                        >
-                          带入会话 ›
-                        </button>
-                      </div>
-                    </div>
-                  </template>
-                </div>
-              </template>
-              <button
-                type="button"
-                class="cd-act !border-[#8B5CF6]/25 !bg-[#FAF5FF] !text-[#7C3AED]"
-              >
-                <IconifyIcon icon="lucide:sparkles" class="size-3.5" />
-                <span>AI 追单话术</span>
-              </button>
-            </Popover>
-
-            <!-- 直观设置下次跟进提醒日期 -->
-            <Popover
-              v-model:open="headerRemindOpen"
-              trigger="click"
-              placement="bottom"
-            >
-              <template #content>
-                <div class="w-60 p-1">
-                  <div class="mb-1.5 text-[12px] font-bold text-[#1D1D1F]">
-                    预约下次跟进提醒
-                  </div>
-                  <div class="grid grid-cols-4 gap-1">
-                    <button
-                      v-for="d in [
-                        { l: '明天', v: 1 },
-                        { l: '3天后', v: 3 },
-                        { l: '一周后', v: 7 },
-                        { l: '两周后', v: 14 },
-                      ]"
-                      :key="d.v"
-                      type="button"
-                      class="cd-quick-day"
-                      :disabled="headerRemindSaving"
-                      @click="
-                        handleSaveHeaderRemind(
-                          dayjs().add(d.v, 'day').format('YYYY-MM-DD'),
-                        )
-                      "
-                    >
-                      {{ d.l }}
-                    </button>
-                  </div>
-                  <div class="mt-2 flex gap-1.5">
-                    <DatePicker
-                      v-model:value="headerRemindDate"
-                      size="small"
-                      value-format="YYYY-MM-DD"
-                      format="YYYY-MM-DD"
-                      :allow-clear="false"
-                      class="flex-1"
-                    />
-                    <button
-                      type="button"
-                      class="cd-act cd-act--primary !h-7"
-                      :disabled="headerRemindSaving"
-                      @click="handleSaveHeaderRemind(headerRemindDate)"
-                    >
-                      确定
-                    </button>
-                  </div>
-                  <div v-if="health?.nextLabel && !board.archived" class="mt-1.5 text-right">
-                    <button
-                      type="button"
-                      class="cursor-pointer border-none bg-transparent p-0 text-[11px] text-[#86868B] hover:text-[#D70015]"
-                      @click="handleSaveHeaderRemind(null)"
-                    >
-                      清除提醒
-                    </button>
-                  </div>
-                </div>
-              </template>
-              <button
-                type="button"
-                class="cd-act"
-                :class="{
-                  'cd-act--red': health?.nextTone === 'red',
-                  'cd-act--amber': health?.nextTone === 'amber',
-                }"
-              >
-                <IconifyIcon icon="lucide:calendar-clock" class="size-3.5" />
-                <span>
-                  {{ health?.nextLabel || '设跟进提醒' }}
-                </span>
-              </button>
-            </Popover>
-
-            <!-- 低频管理操作全部收纳进右侧「更多」菜单 -->
-            <Dropdown
-              :open="moreOpen"
-              trigger="click"
-              placement="bottomRight"
-              @open-change="(v: boolean) => (moreOpen = v)"
-            >
-              <button type="button" class="cd-act ml-auto">
-                <IconifyIcon icon="lucide:ellipsis" class="size-4" />
-                <span>更多</span>
-              </button>
-              <template #overlay>
-                <Menu @click="moreOpen = false">
-                  <MenuItem key="transfer" @click="openTransferModal">
-                    <span class="inline-flex items-center gap-2">
-                      <IconifyIcon icon="lucide:arrow-right-left" class="size-3.5" />
-                      转交给其他成员（当前：{{ detail.ownerUserName || '未分配' }}）
-                    </span>
-                  </MenuItem>
-                  <MenuItem key="archive" @click="handleToggleArchive">
-                    <span class="inline-flex items-center gap-2">
-                      <IconifyIcon
-                        :icon="board.archived ? 'lucide:rotate-ccw' : 'lucide:pause-circle'"
-                        class="size-3.5"
-                      />
-                      {{ board.archived ? '恢复到正常跟进管道' : '标记为已暂缓客户' }}
-                    </span>
-                  </MenuItem>
-                  <MenuItem key="ai" @click="handleToggleAiHosted">
-                    <span class="inline-flex items-center gap-2">
-                      <IconifyIcon icon="lucide:bot" class="size-3.5" />
-                      {{ detail.aiHosted ? '关闭 AI 自动接待（当前已开启）' : '开启 AI 自动接待' }}
-                    </span>
-                  </MenuItem>
-                  <MenuItem key="lock" @click="handleToggleLock">
-                    <span class="inline-flex items-center gap-2">
-                      <IconifyIcon
-                        :icon="detail.lockStatus ? 'lucide:lock-open' : 'lucide:lock'"
-                        class="size-3.5"
-                      />
-                      {{ detail.lockStatus ? '解除免掉公海保护' : '锁定客户（免自动掉入公海）' }}
-                    </span>
-                  </MenuItem>
-                  <MenuItem
-                    key="wake"
-                    @click="router.push({ path: '/v3/crm', query: { tab: 'salesmind', sub: 'wake' } })"
-                  >
-                    <span class="inline-flex items-center gap-2">
-                      <IconifyIcon icon="lucide:sparkles" class="size-3.5" />
-                      去 AI 客户唤醒发信
-                    </span>
-                  </MenuItem>
-                  <MenuDivider />
-                  <MenuItem key="pool" @click="handlePutPool">
-                    <span class="inline-flex items-center gap-2 text-[#D70015]">
-                      <IconifyIcon icon="lucide:globe" class="size-3.5" />
-                      退回客户公海池
-                    </span>
-                  </MenuItem>
-                  <MenuDivider v-if="canDeleteCustomer" />
-                  <MenuItem v-if="canDeleteCustomer" key="delete" @click="handleDeleteCustomer">
-                    <span class="inline-flex items-center gap-2 text-[#D70015]">
-                      <IconifyIcon icon="lucide:trash-2" class="size-3.5" />
-                      删除客户（不可恢复）
-                    </span>
-                  </MenuItem>
-                </Menu>
-              </template>
-            </Dropdown>
-          </div>
-
-          <!-- 6 步可点击阶段进度条 -->
-          <div class="cd-stage-track">
-            <button
-              v-for="(st, idx) in PIPELINE_STAGES"
-              :key="st.value"
-              type="button"
-              class="cd-stage-step"
-              :class="{
-                current: !board.archived && stageMeta.value === st.value,
-                passed: !board.archived && stageMeta.value > st.value,
-              }"
-              :style="
-                !board.archived && stageMeta.value === st.value
-                  ? { background: st.color, color: '#fff', borderColor: st.color }
-                  : undefined
-              "
-              @click="handleStageSelect(st.value)"
-            >
-              <span class="cd-stage-idx">{{ idx + 1 }}</span>
-              <span>{{ st.label }}</span>
-            </button>
-          </div>
-        </header>
-
-        <!-- ==================== 2. 滚动主体区 ==================== -->
-        <div class="cd-scroll">
-          <!-- 方案四：当前阶段「下一步行动建议卡」 -->
-          <section
-            v-if="nextStepGuide"
-            class="cd-next-card"
-            :class="`cd-next-card--${nextStepGuide.tone}`"
-          >
-            <div class="flex items-start justify-between gap-2">
-              <div class="min-w-0">
-                <div class="cd-next-title">
-                  <IconifyIcon icon="lucide:compass" class="size-3.5 shrink-0" />
-                  <span>{{ nextStepGuide.title }}</span>
-                </div>
-                <p class="cd-next-desc">{{ nextStepGuide.desc }}</p>
-              </div>
-            </div>
-            <div class="mt-2 flex flex-wrap items-center gap-1.5">
-              <button
-                v-if="aiHealth.configured"
-                type="button"
-                class="cd-next-btn cd-next-btn--ai"
-                @click="openPitchPopover(true)"
-              >
-                <IconifyIcon icon="lucide:sparkles" class="size-3" />
-                <span>✦ 生成 AI 追单话术</span>
-              </button>
-              <button
-                v-if="canSuggestResearch"
-                type="button"
-                class="cd-next-btn cd-next-btn--blue"
-                @click="handleTriggerResearch"
-              >
-                <IconifyIcon icon="lucide:radar" class="size-3" />
-                <span>一键 AI 背调该公司</span>
-              </button>
-              <button
-                v-if="!board.archived && nextStageMeta"
-                type="button"
-                class="cd-next-btn"
-                @click="handleStageSelect(nextStageMeta.value)"
-              >
-                <span>→ 推进至「{{ nextStageMeta.label }}」</span>
-              </button>
-              <button
-                v-if="!board.archived && stageMeta.value >= 4"
-                type="button"
-                class="cd-next-btn cd-next-btn--green"
-                @click="emit('open-order-modal', detail)"
-              >
-                <IconifyIcon icon="lucide:receipt" class="size-3" />
-                <span>登记成交订单</span>
-              </button>
-            </div>
-          </section>
-
-          <!-- 直白简洁的「交易备忘」（去掉晦涩的“商务黑板”与鸡肋的“智能提取”） -->
-          <section class="cd-board-card">
-            <div class="mb-2 flex items-center justify-between">
-              <span class="text-[12.5px] font-bold text-[#1D1D1F]">
-                核心交易备忘
-              </span>
-              <div class="flex items-center gap-1.5">
+          <!-- 2. 核心交易备忘（左栏紧凑竖排，随时一眼可见） -->
+          <section class="cd-aside-card">
+            <div class="mb-2 flex items-center justify-between gap-1">
+              <span class="text-[12px] font-bold text-[#1D1D1F]">核心交易备忘</span>
+              <div class="flex items-center gap-1">
                 <button
                   v-if="!boardEditing && aiHealth.configured && channelItems.length > 0"
                   type="button"
@@ -1691,7 +1270,7 @@ defineExpose({
                   :disabled="boardAiExtracting"
                   @click="handleAiExtractBoard"
                 >
-                  {{ boardAiExtracting ? '提炼中…' : '✦ AI 提炼' }}
+                  {{ boardAiExtracting ? '提炼中…' : '✦ AI提炼' }}
                 </button>
                 <button
                   v-if="!boardEditing"
@@ -1721,31 +1300,36 @@ defineExpose({
               </div>
             </div>
 
-            <div v-if="!boardEditing" class="grid grid-cols-3 gap-2" @click="boardEditing = true">
-              <div class="cd-tile">
-                <span class="cd-tile-label">意向产品与数量</span>
-                <span class="cd-tile-val">
-                  {{ board.productQty || '点击填写产品/数量…' }}
-                </span>
+            <div
+              v-if="!boardEditing"
+              class="flex cursor-pointer flex-col gap-2"
+              @click="boardEditing = true"
+            >
+              <div class="cd-aside-kv">
+                <span class="cd-aside-k">意向产品与数量</span>
+                <span class="cd-aside-v">{{ board.productQty || '点击填写产品/数量…' }}</span>
               </div>
-              <div class="cd-tile">
-                <span class="cd-tile-label">报价 / 寄样进度</span>
-                <span class="cd-tile-val">
+              <div class="cd-aside-kv">
+                <span class="cd-aside-k">报价 / 寄样进度</span>
+                <span class="cd-aside-v">
                   {{
                     [board.quoteTerms, board.sampleInfo].filter(Boolean).join(' · ') ||
-                    '点击填写报价或寄样单号…'
+                    '点击填写报价或单号…'
                   }}
                 </span>
               </div>
-              <div class="cd-tile">
-                <span class="cd-tile-label">预估订单金额</span>
-                <span class="cd-tile-val" :class="{ 'text-[#0071E3] font-bold': board.amount }">
+              <div class="cd-aside-kv">
+                <span class="cd-aside-k">预估订单金额</span>
+                <span
+                  class="cd-aside-v"
+                  :class="{ 'font-bold text-[#0071E3]': board.amount }"
+                >
                   {{ board.amount ? formatDealMoney(board.amount, board.currency) : '点击填写金额…' }}
                 </span>
               </div>
             </div>
 
-            <div v-else class="grid grid-cols-2 gap-2.5 pt-1">
+            <div v-else class="flex flex-col gap-2 pt-0.5">
               <div>
                 <div class="mb-1 text-[11px] font-medium text-[#6E6E73]">意向产品与数量</div>
                 <Input
@@ -1760,7 +1344,7 @@ defineExpose({
                   <Select
                     v-model:value="boardForm.currency"
                     size="small"
-                    class="w-24"
+                    class="w-20"
                     :options="CURRENCIES.map((c) => ({ label: c.code, value: c.code }))"
                   />
                   <InputNumber
@@ -1790,6 +1374,274 @@ defineExpose({
               </div>
             </div>
           </section>
+
+          <!-- 3. 客户管理与直白开关（原“更多”菜单全面归位，不再藏在下拉里） -->
+          <section class="cd-aside-card">
+            <div class="mb-2 text-[12px] font-bold text-[#1D1D1F]">客户管理与开关</div>
+            <div class="flex flex-col gap-2.5 text-[12px]">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-[#6E6E73]">负责人</span>
+                <button
+                  type="button"
+                  class="cursor-pointer border-none bg-transparent p-0 text-[12px] font-semibold text-[#0071E3] hover:underline"
+                  @click="openTransferModal"
+                >
+                  {{ detail.ownerUserName || '未分配' }} · 转交
+                </button>
+              </div>
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-[#1D1D1F]">AI 自动接待</span>
+                <Switch
+                  size="small"
+                  :checked="Boolean(detail.aiHosted)"
+                  @change="handleToggleAiHosted"
+                />
+              </div>
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-[#1D1D1F]">免掉公海锁定</span>
+                <Switch
+                  size="small"
+                  :checked="Boolean(detail.lockStatus)"
+                  @change="handleToggleLock"
+                />
+              </div>
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-[#1D1D1F]">暂缓跟进</span>
+                <Switch
+                  size="small"
+                  :checked="Boolean(board.archived)"
+                  @change="handleToggleArchive"
+                />
+              </div>
+            </div>
+          </section>
+
+          <!-- 4. 低频危险操作沉底 -->
+          <div class="cd-aside-foot">
+            <button
+              type="button"
+              class="cd-danger-link"
+              @click="handlePutPool"
+            >
+              退回公海
+            </button>
+            <button
+              v-if="canDeleteCustomer"
+              type="button"
+              class="cd-danger-link cd-danger-link--red"
+              @click="handleDeleteCustomer"
+            >
+              删除客户
+            </button>
+          </div>
+        </aside>
+
+        <!-- ==================== 右栏：3个唯一主动作 + 阶段条 + 大面积沟通与背调 ==================== -->
+        <div class="cd-main">
+          <header class="cd-header cd-header--right">
+            <div class="flex items-center justify-between gap-2">
+              <!-- 仅保留 3 个不重复的核心动作 -->
+              <div class="flex flex-wrap items-center gap-2">
+                <Dropdown trigger="click" placement="bottomLeft">
+                  <button type="button" class="cd-act cd-act--primary">
+                    <IconifyIcon icon="lucide:message-circle" class="size-3.5" />
+                    <span>联系客户</span>
+                    <IconifyIcon icon="lucide:chevron-down" class="size-3 opacity-80" />
+                  </button>
+                  <template #overlay>
+                    <Menu>
+                      <MenuItem key="im" @click="jumpToIm">
+                        <span class="inline-flex items-center gap-2">
+                          <IconifyIcon icon="lucide:message-circle" class="size-3.5 text-[#0071E3]" />
+                          发消息（WhatsApp / 社媒会话）
+                        </span>
+                      </MenuItem>
+                      <MenuItem key="mail" @click="jumpToMail">
+                        <span class="inline-flex items-center gap-2">
+                          <IconifyIcon icon="lucide:mail" class="size-3.5 text-[#5856D6]" />
+                          发邮件（{{ detail.email || '未填邮箱' }}）
+                        </span>
+                      </MenuItem>
+                    </Menu>
+                  </template>
+                </Dropdown>
+
+                <!-- 2.0 租户 AI 帮跟进（合并「AI 追单话术」与「去 AI 客户唤醒发信」） -->
+                <Popover
+                  v-if="aiHealth.configured"
+                  :open="pitchOpen"
+                  trigger="click"
+                  placement="bottomLeft"
+                  @open-change="openPitchPopover"
+                >
+                  <template #content>
+                    <div class="w-80 p-1">
+                      <div class="mb-1.5 flex items-center justify-between">
+                        <span class="inline-flex items-center gap-1 text-[12px] font-bold text-[#7C3AED]">
+                          <IconifyIcon icon="lucide:sparkles" class="size-3.5" />
+                          AI 针对性追单话术（{{ stageMeta.label }}）
+                        </span>
+                        <button
+                          type="button"
+                          class="cursor-pointer border-0 bg-transparent p-0 text-[11px] font-medium text-[#0071E3] hover:underline"
+                          :disabled="pitchLoading"
+                          @click="handleGeneratePitch()"
+                        >
+                          {{ pitchLoading ? '生成中…' : '换一版' }}
+                        </button>
+                      </div>
+                      <div v-if="pitchLoading && !pitchResult" class="py-6 text-center text-xs text-[#86868B]">
+                        <Spin size="small" />
+                        <div class="mt-1.5">正在结合客户背调与本厂赢单经验撰写…</div>
+                      </div>
+                      <template v-else-if="pitchResult">
+                        <div
+                          v-if="pitchResult.strategyNote"
+                          class="mb-1.5 rounded-lg bg-[#FAF8FF] px-2.5 py-1.5 text-[11.5px] text-[#5B21B6]"
+                        >
+                          策略：{{ pitchResult.strategyNote }}
+                        </div>
+                        <div class="max-h-44 overflow-auto whitespace-pre-wrap rounded-xl border border-solid border-black/[0.06] bg-[#F9F9FB] p-2.5 text-[12.5px] leading-relaxed text-[#1D1D1F]">
+                          {{ pitchResult.message }}
+                        </div>
+                        <div class="mt-2.5 flex items-center justify-between gap-1.5">
+                          <button
+                            type="button"
+                            class="cd-mini-btn"
+                            @click="copyText(pitchResult.message, '追单话术')"
+                          >
+                            复制话术
+                          </button>
+                          <div class="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              class="cd-mini-btn"
+                              @click="sendPitchViaMail"
+                            >
+                              带入邮件 ›
+                            </button>
+                            <button
+                              type="button"
+                              class="cd-mini-btn cd-mini-btn--primary"
+                              @click="sendPitchViaIm"
+                            >
+                              带入会话 ›
+                            </button>
+                          </div>
+                        </div>
+                      </template>
+                      <div class="mt-2.5 border-t border-black/[0.06] pt-2 text-right">
+                        <button
+                          type="button"
+                          class="cursor-pointer border-0 bg-transparent p-0 text-[11.5px] font-medium text-[#7C3AED] hover:underline"
+                          @click="
+                            pitchOpen = false;
+                            router.push({ path: '/v3/crm', query: { tab: 'salesmind', sub: 'wake' } });
+                          "
+                        >
+                          去 AI 客户唤醒批量发信 ›
+                        </button>
+                      </div>
+                    </div>
+                  </template>
+                  <button
+                    type="button"
+                    class="cd-act !border-[#8B5CF6]/25 !bg-[#FAF5FF] !text-[#7C3AED]"
+                  >
+                    <IconifyIcon icon="lucide:sparkles" class="size-3.5" />
+                    <span>AI 帮跟进</span>
+                  </button>
+                </Popover>
+
+                <button
+                  type="button"
+                  class="cd-act cd-act--green"
+                  @click="emit('open-order-modal', detail)"
+                >
+                  <IconifyIcon icon="lucide:receipt" class="size-3.5" />
+                  <span>登记订单</span>
+                </button>
+              </div>
+
+              <div class="flex shrink-0 items-center gap-1">
+                <Tooltip title="上一位客户 (↑)">
+                  <button
+                    type="button"
+                    class="cd-icon-btn"
+                    :disabled="!hasPrev"
+                    aria-label="上一位客户"
+                    @click="emit('prev')"
+                  >
+                    <IconifyIcon icon="lucide:chevron-up" class="size-4" />
+                  </button>
+                </Tooltip>
+                <Tooltip title="下一位客户 (↓)">
+                  <button
+                    type="button"
+                    class="cd-icon-btn"
+                    :disabled="!hasNext"
+                    aria-label="下一位客户"
+                    @click="emit('next')"
+                  >
+                    <IconifyIcon icon="lucide:chevron-down" class="size-4" />
+                  </button>
+                </Tooltip>
+                <button
+                  type="button"
+                  class="cd-icon-btn"
+                  title="关闭"
+                  @click="emit('update:open', false)"
+                >
+                  <IconifyIcon icon="lucide:x" class="size-4" />
+                </button>
+              </div>
+            </div>
+
+            <!-- 6 步可点击阶段进度条 -->
+            <div class="cd-stage-track">
+              <button
+                v-for="(st, idx) in PIPELINE_STAGES"
+                :key="st.value"
+                type="button"
+                class="cd-stage-step"
+                :class="{
+                  current: !board.archived && stageMeta.value === st.value,
+                  passed: !board.archived && stageMeta.value > st.value,
+                }"
+                :style="
+                  !board.archived && stageMeta.value === st.value
+                    ? { background: st.color, color: '#fff', borderColor: st.color }
+                    : undefined
+                "
+                @click="handleStageSelect(st.value)"
+              >
+                <span class="cd-stage-idx">{{ idx + 1 }}</span>
+                <span>{{ st.label }}</span>
+              </button>
+            </div>
+
+            <!-- 单行轻提示（替代大蓝卡，零重复按钮、省出 100px 高度） -->
+            <div
+              v-if="nextStepGuide"
+              class="cd-stage-tip"
+              :class="`cd-stage-tip--${nextStepGuide.tone}`"
+            >
+              <span class="min-w-0 flex-1 truncate">
+                💡 {{ nextStepGuide.title }} — {{ nextStepGuide.desc }}
+              </span>
+              <button
+                v-if="canSuggestResearch"
+                type="button"
+                class="shrink-0 cursor-pointer border-0 bg-transparent p-0 text-[11.5px] font-semibold text-[#0071E3] hover:underline"
+                @click="handleTriggerResearch"
+              >
+                一键 AI 背调 ›
+              </button>
+            </div>
+          </header>
+
+          <!-- ==================== 右栏滚动主体区（直接进入 Tab 与聊天/背调） ==================== -->
+          <div class="cd-scroll">
 
           <!-- 子页签切换器 -->
           <nav class="cd-subnav">
@@ -2400,6 +2252,7 @@ defineExpose({
             </Spin>
           </div>
         </div>
+        </div>
       </div>
     </Spin>
 
@@ -2445,12 +2298,151 @@ defineExpose({
   background: #f5f5f7;
 }
 
+.cd-shell--split {
+  flex-direction: row;
+  overflow: hidden;
+}
+
+.cd-aside {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 276px;
+  flex-shrink: 0;
+  padding: 16px 14px;
+  overflow-y: auto;
+  background: #fbfbfd;
+  border-right: 0.5px solid rgb(60 60 67 / 12%);
+}
+
+.cd-aside-head {
+  padding-bottom: 12px;
+  border-bottom: 0.5px solid rgb(60 60 67 / 10%);
+}
+
+.cd-aside-card {
+  padding: 12px;
+  background: #fff;
+  border: 0.5px solid rgb(60 60 67 / 10%);
+  border-radius: 12px;
+}
+
+.cd-aside-kv {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-bottom: 7px;
+  border-bottom: 0.5px solid #f2f2f7;
+}
+
+.cd-aside-kv:last-child {
+  padding-bottom: 0;
+  border-bottom: none;
+}
+
+.cd-aside-k {
+  font-size: 11px;
+  color: #86868b;
+}
+
+.cd-aside-v {
+  font-size: 12px;
+  line-height: 1.45;
+  color: #1d1d1f;
+  word-break: break-word;
+}
+
+.cd-aside-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 10px;
+  margin-top: auto;
+  border-top: 0.5px solid rgb(60 60 67 / 10%);
+}
+
+.cd-danger-link {
+  padding: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: #86868b;
+  cursor: pointer;
+  background: transparent;
+  border: none;
+}
+
+.cd-danger-link:hover {
+  color: #d70015;
+}
+
+.cd-danger-link--red {
+  color: #d70015;
+}
+
+.cd-danger-link--red:hover {
+  text-decoration: underline;
+}
+
+.cd-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  height: 100%;
+  background: #f5f5f7;
+}
+
 .cd-header {
   flex-shrink: 0;
-  padding: 18px 22px 14px;
-  background: rgb(255 255 255 / 92%);
+  padding: 14px 18px 12px;
+  background: rgb(255 255 255 / 94%);
   backdrop-filter: blur(22px);
   border-bottom: 0.5px solid rgb(60 60 67 / 12%);
+}
+
+.cd-stage-tip {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 10px;
+  margin-top: 9px;
+  font-size: 11.5px;
+  color: #48484a;
+  background: #f2f7ff;
+  border-radius: 8px;
+}
+
+.cd-stage-tip--urgent {
+  color: #b42318;
+  background: #fff3f2;
+}
+
+.cd-stage-tip--amber {
+  color: #9a5b00;
+  background: #fff8e6;
+}
+
+.cd-stage-tip--purple {
+  color: #5b21b6;
+  background: #f5f1ff;
+}
+
+.cd-stage-tip--green {
+  color: #1f7a34;
+  background: #eefaf1;
+}
+
+@media (max-width: 760px) {
+  .cd-shell--split {
+    flex-direction: column;
+    overflow-y: auto;
+  }
+
+  .cd-aside {
+    width: 100%;
+    border-right: none;
+    border-bottom: 0.5px solid rgb(60 60 67 / 12%);
+  }
 }
 
 .cd-avatar {
