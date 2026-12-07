@@ -373,9 +373,13 @@ const accountOptions = computed(() => [
 ]);
 
 let listRequest = 0;
+const listLoadError = ref('');
 async function loadConversations(silent = false) {
   const request = ++listRequest;
-  if (!silent) listLoading.value = true;
+  if (!silent) {
+    listLoading.value = true;
+    listLoadError.value = '';
+  }
   try {
     const res = await getWaConversationPage({
       pageNo: 1,
@@ -399,6 +403,11 @@ async function loadConversations(silent = false) {
     if (request === listRequest) {
       conversations.value = res.list;
       searchedKeyword.value = (keyword.value || '').trim();
+      listLoadError.value = '';
+    }
+  } catch {
+    if (request === listRequest && !silent) {
+      listLoadError.value = '会话列表加载失败，请检查网络后重试';
     }
   } finally {
     if (request === listRequest) listLoading.value = false;
@@ -410,7 +419,9 @@ async function scrollBottom() {
   if (chatBox.value) chatBox.value.scrollTop = chatBox.value.scrollHeight;
 }
 
+let openSeq = 0;
 async function openConversation(c: ChannelWaApi.Conversation) {
+  const seq = ++openSeq;
   current.value = c;
   chatLoading.value = true;
   chatLoadError.value = '';
@@ -418,19 +429,29 @@ async function openConversation(c: ChannelWaApi.Conversation) {
   messages.value = [];
   events.value = [];
   try {
-    [messages.value, events.value] = await Promise.all([
+    const [loadedMsgs, loadedEvs] = await Promise.all([
       getWaMessages(c.id),
       getWaConversationEvents(c.id).catch(() => []),
     ]);
+    if (seq !== openSeq) return;
+    messages.value = loadedMsgs;
+    events.value = loadedEvs;
     c.unreadCount = 0;
     emit('changed');
-    current.value = await getWaConversation(c.id);
-    aiDraft.value = (await getPendingDraft('whatsapp', c.id)) ?? undefined;
+    const [freshConv, freshDraft] = await Promise.all([
+      getWaConversation(c.id),
+      getPendingDraft('whatsapp', c.id).catch(() => undefined),
+    ]);
+    if (seq !== openSeq) return;
+    current.value = freshConv;
+    aiDraft.value = freshDraft ?? undefined;
     await scrollBottom();
   } catch {
-    chatLoadError.value = '消息加载失败，请检查网络后重试';
+    if (seq === openSeq) {
+      chatLoadError.value = '消息加载失败，请检查网络后重试';
+    }
   } finally {
-    chatLoading.value = false;
+    if (seq === openSeq) chatLoading.value = false;
   }
 }
 
@@ -2480,7 +2501,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                     :loading="batchAiSaving"
                     aria-label="全部对话 AI 托管总开关"
                   />
-                  <span>AI 托管</span>
+                  <span>全量 AI</span>
                 </label>
               </Tooltip>
             </Popover>
@@ -2579,20 +2600,53 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
           </div>
         </div>
 
-        <div class="flex-1 overflow-auto pb-2" role="listbox" aria-label="会话列表">
+        <div class="im-list-scroll flex-1 overflow-auto pb-2" role="listbox" aria-label="会话列表">
           <Spin :spinning="listLoading">
             <div
-              v-if="conversations.length === 0"
+              v-if="listLoadError"
+              class="flex flex-col items-center justify-center gap-2.5 px-6 py-14 text-center"
+            >
+              <div
+                class="grid size-11 place-items-center rounded-2xl bg-[#FFECEB] text-[#D70015]"
+              >
+                <IconifyIcon icon="lucide:wifi-off" class="size-5" />
+              </div>
+              <div class="text-[13px] text-[#636366]">
+                {{ listLoadError }}
+              </div>
+              <button
+                type="button"
+                class="im-pill-action im-pill-action--link !h-7 !text-[12px]"
+                @click="loadConversations()"
+              >
+                重新加载
+              </button>
+            </div>
+            <div
+              v-else-if="conversations.length === 0"
               class="flex flex-col items-center justify-center gap-2 px-6 py-14 text-center"
             >
               <div
-                class="grid size-11 place-items-center rounded-2xl bg-black/[0.04] text-[#8E8E93]"
+                class="grid size-11 place-items-center rounded-2xl bg-black/[0.04] text-[#636366]"
               >
                 <IconifyIcon icon="lucide:inbox" class="size-5" />
               </div>
-              <div class="text-[13px] text-[#86868B]">
+              <div class="text-[13px] text-[#636366]">
                 {{ emptyDescription }}
               </div>
+              <button
+                v-if="keyword || listFilter !== 'all' || statusFilter !== 'open'"
+                type="button"
+                class="im-pill-action im-pill-action--link !mt-1 !h-7 !text-[12px]"
+                @click="
+                  keyword = '';
+                  listFilter = 'all';
+                  statusFilter = 'open';
+                  loadConversations();
+                "
+              >
+                清空筛选
+              </button>
             </div>
             <div
               v-for="c in conversations"
@@ -3418,10 +3472,10 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
             </div>
           </div>
 
-          <div class="im-composer">
+          <div class="im-composer" :class="{ 'im-composer--note': composeMode === 'note' }">
             <template v-if="composeMode === 'note'">
               <div
-                class="mb-1.5 flex items-center justify-between text-xs text-[#A05A00]"
+                class="mb-1.5 flex items-center justify-between text-xs text-[#9A4400]"
               >
                 <span class="font-medium"
                   >内部备注 · 只有团队能看到，不会发给客户</span
@@ -3429,7 +3483,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                 <button
                   v-if="!readOnly"
                   type="button"
-                  class="cursor-pointer border-0 bg-transparent text-xs text-[#007AFF]"
+                  class="cursor-pointer border-0 bg-transparent text-xs font-medium text-[#0071E3] hover:underline"
                   @click="composeMode = 'reply'"
                 >
                   切回回复
@@ -3448,7 +3502,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                   type="primary"
                   size="small"
                   shape="round"
-                  class="!border-[#FF9F0A] !bg-[#FF9F0A]"
+                  class="!border-[#B25E00] !bg-[#B25E00]"
                   :loading="noteSaving"
                   :disabled="!noteText.trim()"
                   @click="sendNote"
@@ -3966,12 +4020,12 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                   </span>
                   <button
                     type="button"
-                    class="inline-flex cursor-pointer items-center gap-1 rounded-lg border-0 bg-[#007AFF] px-3 py-1 text-[12px] font-semibold text-white transition hover:bg-[#0062CC]"
+                    class="inline-flex cursor-pointer items-center gap-1 rounded-lg border-0 bg-[#0071E3] px-3 py-1 text-[12px] font-semibold text-white transition hover:bg-[#0062CC]"
                     :disabled="readOnly || !current.windowOpen"
                     @click="useQuick(q)"
                   >
                     <IconifyIcon icon="lucide:file-input" class="size-3.5" />
-                    <span>使用模板</span>
+                    <span>插入话术</span>
                   </button>
                 </div>
               </div>
@@ -4998,10 +5052,10 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
   border: 0;
   border-radius: 7px;
   transition:
-    background-color var(--ap-dur-fast) linear,
-    color var(--ap-dur-fast) linear,
-    box-shadow var(--ap-dur-fast) linear,
-    transform var(--ap-dur-fast) var(--ap-ease);
+    background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 .im-status-pill:hover:not(.on) {
   color: var(--ap-label);
@@ -5025,15 +5079,15 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
   padding: 3px 7px;
   font-size: 11.5px;
   font-weight: 500;
-  color: #86868b;
+  color: #636366;
   white-space: nowrap;
   cursor: pointer;
   background: transparent;
   border: 0;
   border-radius: 999px;
   transition:
-    background-color var(--ap-dur-fast),
-    color var(--ap-dur-fast);
+    background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 150ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 .im-list-tab:hover:not(.is-active) {
   color: #1d1d1f;
@@ -5041,8 +5095,8 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
 }
 .im-list-tab.is-active {
   font-weight: 600;
-  color: #007aff;
-  background: rgb(0 122 255 / 11%);
+  color: #0071e3;
+  background: rgb(0 113 227 / 11%);
 }
 .im-contact {
   position: relative;
@@ -5051,9 +5105,9 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
   border: 0;
   border-radius: 12px;
   transition:
-    background-color var(--ap-dur-fast) linear,
-    box-shadow var(--ap-dur-fast) linear,
-    transform var(--ap-dur-fast) var(--ap-ease);
+    background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 .im-contact:hover:not(.im-selected) {
   background: rgb(0 0 0 / 3.5%);
@@ -5068,8 +5122,9 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
     0 2px 10px rgb(0 0 0 / 6%),
     0 0 0 0.5px rgb(0 0 0 / 5%);
 }
-.im-contact:focus-visible {
-  outline: 2px solid #007aff;
+.im-contact:focus-visible,
+.apple-im button:focus-visible {
+  outline: 2px solid #0071e3;
   outline-offset: 2px;
 }
 .apple-im .im-thread {
@@ -5083,12 +5138,12 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
   place-items: center;
   width: 60px;
   height: 60px;
-  color: #007aff;
+  color: #0071e3;
   background: linear-gradient(180deg, #fff 0%, #eef4ff 100%);
   border-radius: 20px;
   box-shadow:
-    0 4px 16px rgb(0 122 255 / 12%),
-    0 0 0 0.5px rgb(0 122 255 / 14%);
+    0 4px 16px rgb(0 113 227 / 12%),
+    0 0 0 0.5px rgb(0 113 227 / 14%);
 }
 .apple-im .im-toolbar {
   flex-shrink: 0;
@@ -5110,14 +5165,14 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
   width: 22px;
   height: 22px;
   padding: 0;
-  color: #aeaeb2;
+  color: #636366;
   cursor: pointer;
   background: transparent;
   border: 0;
   border-radius: 6px;
   transition:
-    color var(--ap-dur-fast),
-    background-color var(--ap-dur-fast);
+    color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 150ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 .im-icon-ghost:hover {
   color: #1d1d1f;
@@ -5136,11 +5191,11 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
   border-radius: 999px;
 }
 .im-crm-chip--blue {
-  color: #007aff;
-  background: rgb(0 122 255 / 10%);
+  color: #0071e3;
+  background: rgb(0 113 227 / 10%);
 }
 .im-crm-chip--blue:hover {
-  background: rgb(0 122 255 / 16%);
+  background: rgb(0 113 227 / 16%);
 }
 .im-crm-chip--teal {
   color: #00827c;
@@ -5208,7 +5263,13 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
   cursor: pointer;
   border: none;
   border-radius: 9px;
-  transition: all 0.18s ease;
+  transition:
+    background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 120ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.im-batch-ai-btn:active:not(:disabled) {
+  transform: scale(0.97);
 }
 .im-batch-ai-btn:disabled {
   cursor: not-allowed;
@@ -5262,11 +5323,11 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
 }
 .im-pill-action--primary {
   color: #fff;
-  background: #007aff;
-  box-shadow: 0 2px 8px rgb(0 122 255 / 24%);
+  background: #0071e3;
+  box-shadow: 0 2px 8px rgb(0 113 227 / 24%);
 }
 .im-pill-action--primary:hover:not(:disabled) {
-  background: #006ee6;
+  background: #0066cc;
 }
 .im-pill-action--soft {
   color: #3a3a3c;
@@ -5277,11 +5338,11 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
   background: #e5e5ea;
 }
 .im-pill-action--link {
-  color: #007aff;
-  background: rgb(0 122 255 / 8%);
+  color: #0071e3;
+  background: rgb(0 113 227 / 8%);
 }
 .im-pill-action--link:hover:not(:disabled) {
-  background: rgb(0 122 255 / 14%);
+  background: rgb(0 113 227 / 14%);
 }
 .im-circle-action {
   display: grid;
@@ -5290,19 +5351,22 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
   width: 30px;
   height: 30px;
   padding: 0;
-  color: #6e6e73;
+  color: #636366;
   cursor: pointer;
   background: #f2f2f7;
   border: 0;
   border-radius: 50%;
   transition:
-    background-color var(--ap-dur-fast),
-    color var(--ap-dur-fast),
-    transform var(--ap-dur-fast) var(--ap-ease);
+    background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 .im-circle-action:hover {
   color: #1d1d1f;
   background: #e5e5ea;
+}
+.im-circle-action:active {
+  transform: scale(0.94);
 }
 .im-circle-action.is-starred {
   color: #ff9500;
@@ -5316,7 +5380,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
 }
 .im-bubble {
   word-break: break-word;
-  animation: ap-bubble-in 320ms var(--ap-spring) both;
+  animation: imBubbleIn 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 .im-bubble--in {
   color: #1d1d1f;
@@ -5328,13 +5392,13 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
 }
 .im-bubble--out {
   color: #fff;
-  background: #007aff;
+  background: #0071e3;
   border-radius: 18px 18px 5px 18px;
-  box-shadow: 0 2px 8px rgb(0 122 255 / 20%);
+  box-shadow: 0 2px 8px rgb(0 113 227 / 22%);
 }
 .im-bubble--ai {
   color: #fff;
-  background: linear-gradient(135deg, #7455e6 0%, #007aff 100%);
+  background: linear-gradient(135deg, #6d4ce6 0%, #0071e3 100%);
   border-radius: 18px 18px 5px 18px;
   box-shadow: 0 3px 12px rgb(92 86 230 / 22%);
 }
@@ -5369,7 +5433,15 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
   box-shadow:
     0 2px 12px rgb(0 0 0 / 5%),
     0 0 0 0.5px rgb(0 0 0 / 6%);
-  transition: box-shadow var(--ap-dur-fast) var(--ap-ease);
+  transition:
+    background-color 200ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.apple-im .im-composer--note {
+  background: #fffdf4;
+  box-shadow:
+    0 2px 12px rgb(178 94 0 / 8%),
+    0 0 0 1px rgb(178 94 0 / 20%);
 }
 .apple-im .im-composer:focus-within {
   box-shadow:
@@ -5393,6 +5465,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
 .im-draft-wrap {
   padding: 0 20px 10px;
   background: #f5f5f8;
+  animation: imPanelIn 200ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 .im-new-btn {
   display: grid;
@@ -5400,14 +5473,14 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
   place-items: center;
   width: 28px;
   height: 28px;
-  color: #007aff;
+  color: #0071e3;
   cursor: pointer;
   background: #e8f2ff;
   border: 0;
   border-radius: 50%;
   transition:
-    background-color var(--ap-dur-fast),
-    transform var(--ap-dur-fast) var(--ap-ease);
+    background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 .im-new-btn:hover {
   background: #d8e9ff;
@@ -5420,25 +5493,25 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
   place-items: center;
   width: 30px;
   height: 30px;
-  color: #6e6e73;
+  color: #636366;
   cursor: pointer;
   background: transparent;
   border: 0;
   border-radius: 50%;
   transition:
-    background-color var(--ap-dur-fast),
-    color var(--ap-dur-fast),
-    transform var(--ap-dur-fast) var(--ap-ease);
+    background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 .im-tool-btn:hover:not(:disabled) {
   color: #1d1d1f;
   background: #f2f2f7;
 }
 .im-tool-btn--ai {
-  color: #8b5cf6;
+  color: #7c3aed;
 }
 .im-tool-btn--ai:hover:not(:disabled) {
-  color: #7c3aed;
+  color: #6d28d9;
   background: rgb(139 92 246 / 10%);
 }
 .im-tool-btn:active {
@@ -5452,17 +5525,17 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
   height: 32px;
   color: #fff;
   cursor: pointer;
-  background: #007aff;
+  background: #0071e3;
   border: 0;
   border-radius: 50%;
-  box-shadow: 0 2px 8px rgb(0 122 255 / 28%);
+  box-shadow: 0 2px 8px rgb(0 113 227 / 28%);
   transition:
-    background-color var(--ap-dur-fast),
-    transform var(--ap-dur-fast) var(--ap-ease),
-    opacity var(--ap-dur-fast);
+    background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 140ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 160ms ease;
 }
 .im-send-circle:hover:not(:disabled) {
-  background: #0a84ff;
+  background: #0066cc;
 }
 .im-send-circle:active:not(:disabled) {
   transform: scale(0.92);
@@ -5491,13 +5564,14 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
 .im-info-label {
   flex: none;
   font-size: 12.5px;
-  color: #86868b;
+  color: #636366;
 }
 .im-summary-card {
   padding: 11px 13px;
   background: linear-gradient(180deg, #faf7ff 0%, #f5f0ff 100%);
   border: 0.5px solid rgb(139 92 246 / 18%);
   border-radius: 14px;
+  animation: imPanelIn 200ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 .apple-im .im-inspector {
   width: 276px;
@@ -5549,9 +5623,89 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
     padding: 14px;
   }
 }
+.apple-im ::selection {
+  color: #1d1d1f;
+  background: rgb(0 113 227 / 16%);
+}
+.im-list-scroll::-webkit-scrollbar,
+.apple-im .im-messages::-webkit-scrollbar,
+.apple-im .im-inspector::-webkit-scrollbar,
+.apple-im .im-composer::-webkit-scrollbar,
+.pk-list::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.im-list-scroll::-webkit-scrollbar-track,
+.apple-im .im-messages::-webkit-scrollbar-track,
+.apple-im .im-inspector::-webkit-scrollbar-track,
+.apple-im .im-composer::-webkit-scrollbar-track,
+.pk-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+.im-list-scroll::-webkit-scrollbar-thumb,
+.apple-im .im-messages::-webkit-scrollbar-thumb,
+.apple-im .im-inspector::-webkit-scrollbar-thumb,
+.apple-im .im-composer::-webkit-scrollbar-thumb,
+.pk-list::-webkit-scrollbar-thumb {
+  background: rgb(60 60 67 / 18%);
+  border-radius: 999px;
+}
+.im-list-scroll::-webkit-scrollbar-thumb:hover,
+.apple-im .im-messages::-webkit-scrollbar-thumb:hover,
+.apple-im .im-inspector::-webkit-scrollbar-thumb:hover,
+.apple-im .im-composer::-webkit-scrollbar-thumb:hover,
+.pk-list::-webkit-scrollbar-thumb:hover {
+  background: rgb(60 60 67 / 32%);
+}
+@keyframes imBubbleIn {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes imPanelIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
 @media (prefers-reduced-motion: reduce) {
-  .im-contact {
-    transition: none;
+  .im-bubble,
+  .im-draft-wrap,
+  .im-summary-card {
+    animation: none;
+  }
+  .im-contact,
+  .im-status-pill,
+  .im-pill-action,
+  .im-circle-action,
+  .im-tool-btn,
+  .im-send-circle,
+  .im-new-btn,
+  .im-batch-ai-btn {
+    transition:
+      background-color 0.12s ease,
+      color 0.12s ease,
+      border-color 0.12s ease,
+      opacity 0.12s ease;
+  }
+  .im-contact:active,
+  .im-status-pill:active,
+  .im-pill-action:active,
+  .im-circle-action:active,
+  .im-tool-btn:active,
+  .im-send-circle:active,
+  .im-new-btn:active,
+  .im-batch-ai-btn:active {
+    transform: none;
   }
 }
 /* ===== 发起新对话 / 新建群聊（新版弹窗） ===== */
@@ -5583,7 +5737,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
 .nc-hint {
   margin-top: 10px;
   font-size: 13px;
-  color: #8e8e93;
+  color: #636366;
 }
 .gc-body {
   display: flex;
@@ -5603,7 +5757,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
 }
 .gc-count {
   font-size: 12px;
-  color: #8e8e93;
+  color: #636366;
 }
 .gc-actions {
   display: flex;
@@ -5621,7 +5775,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
   cursor: pointer;
 }
 .gc-action:hover {
-  color: #007aff;
+  color: #0071e3;
 }
 .gc-add {
   display: flex;
@@ -5649,8 +5803,8 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
   cursor: pointer;
 }
 .gc-plus:hover {
-  border-color: #007aff;
-  color: #007aff;
+  border-color: #0071e3;
+  color: #0071e3;
 }
 .gc-chips {
   display: flex;
@@ -5680,7 +5834,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
 }
 .gc-hint {
   font-size: 12px;
-  color: #8e8e93;
+  color: #636366;
 }
 .pk-body {
   display: flex;
@@ -5721,12 +5875,12 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
 .pk-phone {
   flex: none;
   font-size: 12px;
-  color: #8e8e93;
+  color: #636366;
 }
 .pk-empty {
   padding: 24px 0;
   text-align: center;
-  color: #8e8e93;
+  color: #636366;
   font-size: 13px;
 }
 

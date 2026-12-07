@@ -314,7 +314,6 @@ onMounted(() => {
       <div v-else class="v3-conv__main">
         <ImWorkbench
           v-if="selected.kind === 'im'"
-          :key="viewKey"
           embedded
           :account-id="selected.id"
           :levels="filters.levels"
@@ -536,7 +535,7 @@ onMounted(() => {
   position: relative;
   height: 100%;
   min-height: 0;
-  padding: 10px 12px 10px 4px;
+  padding: 10px 12px;
 }
 .v3-conv :deep(.ant-spin-nested-loading),
 .v3-conv :deep(.ant-spin-container) {
@@ -615,12 +614,19 @@ onMounted(() => {
 }
 .channel-pills {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 5px;
   min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-bottom: 1px;
+}
+.channel-pills::-webkit-scrollbar {
+  display: none;
 }
 .channel-pill {
   display: inline-flex;
+  flex: none;
   gap: 5px;
   align-items: center;
   height: 26px;
@@ -635,10 +641,10 @@ onMounted(() => {
   border-radius: 999px;
   box-shadow: inset 0 0 0 0.5px rgb(0 0 0 / 10%);
   transition:
-    background-color var(--ap-dur-fast) linear,
-    color var(--ap-dur-fast) linear,
-    box-shadow var(--ap-dur-fast) linear,
-    transform var(--ap-dur-fast) var(--ap-ease);
+    background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 .channel-pill:hover:not(.on) {
   color: var(--ap-label);
@@ -653,16 +659,6 @@ onMounted(() => {
   color: #fff;
   background: #1d1d1f;
   box-shadow: 0 1px 4px rgb(0 0 0 / 14%);
-}
-.channel-pill--back {
-  color: var(--ap-accent);
-  background: rgb(0 122 255 / 8%);
-  box-shadow: none;
-}
-.channel-pill--back:hover {
-  color: #0066d6 !important;
-  background: rgb(0 122 255 / 14%) !important;
-  box-shadow: none !important;
 }
 .channel-pill__dot {
   flex: none;
@@ -702,14 +698,14 @@ onMounted(() => {
   height: 15px;
 }
 .filter-trigger.on {
-  background: rgb(0 122 255 / 12%);
-  color: var(--ap-accent);
+  background: rgb(0 113 227 / 12%);
+  color: #0071e3;
 }
 .filter-trigger span {
   position: absolute;
   right: -4px;
   top: -4px;
-  background: #007aff;
+  background: #0071e3;
   border: 2px solid #f6f6f9;
   border-radius: 99px;
   min-width: 16px;
@@ -727,11 +723,11 @@ onMounted(() => {
 }
 .filter-chips :deep(.ant-tag) {
   margin: 0;
-  background: rgb(0 122 255 / 10%);
+  background: rgb(0 113 227 / 10%);
   border: 0;
   border-radius: 999px;
   padding-inline: 8px;
-  color: #007aff;
+  color: #0071e3;
   font-size: 11px;
   font-weight: 500;
 }
@@ -786,7 +782,15 @@ onMounted(() => {
   background: #f5f5f7;
   color: var(--ap-label-2);
   cursor: pointer;
-  transition: all var(--ap-dur-fast) var(--ap-ease);
+  transition:
+    background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.grade-options button:active,
+.seg-options button:active {
+  transform: scale(0.97);
 }
 .grade-options button:hover:not(.on),
 .seg-options button:hover:not(.on) {
@@ -795,10 +799,10 @@ onMounted(() => {
 }
 .grade-options button.on,
 .seg-options button.on {
-  border-color: rgb(0 122 255 / 35%);
-  color: #007aff;
+  border-color: rgb(0 113 227 / 35%);
+  color: #0071e3;
   font-weight: 600;
-  background: rgb(0 122 255 / 10%);
+  background: rgb(0 113 227 / 10%);
 }
 .seg-options {
   display: grid;
@@ -824,8 +828,26 @@ onMounted(() => {
   border-left: 0.5px solid var(--ap-separator);
 }
 .v3-conv button:focus-visible {
-  outline: 2px solid #007aff;
+  outline: 2px solid #0071e3;
   outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .channel-pill,
+  .filter-trigger,
+  .ownership button,
+  .grade-options button,
+  .seg-options button {
+    transition:
+      background-color 0.12s ease,
+      color 0.12s ease,
+      border-color 0.12s ease;
+  }
+  .channel-pill:active,
+  .filter-trigger:active,
+  .grade-options button:active,
+  .seg-options button:active {
+    transform: none;
+  }
 }
 @media (width <= 760px) {
   .v3-conv {
