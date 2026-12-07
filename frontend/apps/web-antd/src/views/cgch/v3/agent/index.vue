@@ -11,9 +11,9 @@ import { useRoute, useRouter } from 'vue-router';
 
 import { IconifyIcon } from '@vben/icons';
 
-import { Button, Drawer, Input, InputPassword, message, Select, Tooltip } from 'ant-design-vue';
+import { AutoComplete, Button, Drawer, Input, InputPassword, message, Select, Tooltip } from 'ant-design-vue';
 
-import { getKnowledgeFiles } from '#/api/channel/agent';
+import { getAgentSettings, getKnowledgeFiles, saveAgentSettings } from '#/api/channel/agent';
 import {
   getAiConfig,
   revealAiApiKey,
@@ -127,16 +127,176 @@ const readyCount = computed(
 );
 
 const PROVIDERS = [
-  { label: 'DeepSeek', base: 'https://api.deepseek.com/v1', model: 'deepseek-chat', deep: 'deepseek-reasoner', embed: '' },
-  { label: '通义千问（兼容模式）', base: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus', deep: 'qwen-max', embed: 'text-embedding-v3' },
-  { label: '硅基流动（SiliconFlow）', base: 'https://api.siliconflow.cn/v1', model: 'deepseek-ai/DeepSeek-V3', deep: 'deepseek-ai/DeepSeek-R1', embed: 'BAAI/bge-m3' },
-  { label: '豆包 / 火山方舟', base: 'https://ark.cn-beijing.volces.com/api/v3', model: 'doubao-1-5-pro-32k-250115', deep: '', embed: '' },
-  { label: '智谱 GLM', base: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-flash', deep: 'glm-4-plus', embed: 'embedding-3' },
-  { label: 'Kimi（月之暗面）', base: 'https://api.moonshot.cn/v1', model: 'moonshot-v1-8k', deep: 'moonshot-v1-32k', embed: '' },
-  { label: 'OpenAI', base: 'https://api.openai.com/v1', model: 'gpt-4o-mini', deep: 'gpt-4o', embed: 'text-embedding-3-small' },
-  { label: 'OpenRouter', base: 'https://openrouter.ai/api/v1', model: 'openai/gpt-4o-mini', deep: 'openai/gpt-4o', embed: '' },
+  {
+    label: 'DeepSeek',
+    base: 'https://api.deepseek.com/v1',
+    model: 'deepseek-chat',
+    deep: 'deepseek-reasoner',
+    embed: '',
+    models: [
+      { value: 'deepseek-chat', label: 'deepseek-chat（推荐 · DeepSeek-V3 极速高性价比）' },
+    ],
+    deepModels: [
+      { value: 'deepseek-reasoner', label: 'deepseek-reasoner（推荐 · DeepSeek-R1 深度推理）' },
+      { value: '', label: '留空（复用极速主模型）' },
+    ],
+    embedModels: [{ value: '', label: '留空（DeepSeek 暂不提供向量模型）' }],
+  },
+  {
+    label: '通义千问（兼容模式）',
+    base: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    model: 'qwen-plus',
+    deep: 'qwen-max',
+    embed: 'text-embedding-v3',
+    models: [
+      { value: 'qwen-plus', label: 'qwen-plus（推荐 · 均衡高性价比）' },
+      { value: 'qwen-turbo', label: 'qwen-turbo（极致低价 · 秒级响应）' },
+      { value: 'qwen-max', label: 'qwen-max（旗舰通用）' },
+    ],
+    deepModels: [
+      { value: 'qwen-max', label: 'qwen-max（推荐 · 复杂分析与背调）' },
+      { value: 'qwq-plus', label: 'qwq-plus（深度推理）' },
+      { value: '', label: '留空（复用极速主模型）' },
+    ],
+    embedModels: [
+      { value: 'text-embedding-v3', label: 'text-embedding-v3（推荐 · 知识库检索）' },
+      { value: 'text-embedding-v2', label: 'text-embedding-v2' },
+    ],
+  },
+  {
+    label: '硅基流动（SiliconFlow）',
+    base: 'https://api.siliconflow.cn/v1',
+    model: 'deepseek-ai/DeepSeek-V3',
+    deep: 'deepseek-ai/DeepSeek-R1',
+    embed: 'BAAI/bge-m3',
+    models: [
+      { value: 'deepseek-ai/DeepSeek-V3', label: 'DeepSeek-V3（推荐 · 极速主模型）' },
+      { value: 'Qwen/Qwen2.5-72B-Instruct', label: 'Qwen2.5-72B-Instruct（多语种强）' },
+    ],
+    deepModels: [
+      { value: 'deepseek-ai/DeepSeek-R1', label: 'DeepSeek-R1（推荐 · 深度思考）' },
+      { value: '', label: '留空（复用极速主模型）' },
+    ],
+    embedModels: [
+      { value: 'BAAI/bge-m3', label: 'BAAI/bge-m3（推荐 · 多语言向量）' },
+      { value: 'BAAI/bge-large-zh-v1.5', label: 'BAAI/bge-large-zh-v1.5' },
+    ],
+  },
+  {
+    label: '豆包 / 火山方舟',
+    base: 'https://ark.cn-beijing.volces.com/api/v3',
+    model: 'doubao-1-5-pro-32k-250115',
+    deep: 'deepseek-r1-250120',
+    embed: '',
+    models: [
+      { value: 'doubao-1-5-pro-32k-250115', label: 'doubao-1-5-pro-32k（推荐 · 通用旗舰）' },
+      { value: 'doubao-1-5-lite-32k-250115', label: 'doubao-1-5-lite-32k（极速低价）' },
+    ],
+    deepModels: [
+      { value: 'deepseek-r1-250120', label: 'deepseek-r1（火山托管深度思考）' },
+      { value: '', label: '留空（复用极速主模型）' },
+    ],
+    embedModels: [{ value: '', label: '留空（或填入接入点 Endpoint ID）' }],
+  },
+  {
+    label: '智谱 GLM',
+    base: 'https://open.bigmodel.cn/api/paas/v4',
+    model: 'glm-4-flash',
+    deep: 'glm-4-plus',
+    embed: 'embedding-3',
+    models: [
+      { value: 'glm-4-flash', label: 'glm-4-flash（推荐 · 极速免费/低价）' },
+      { value: 'glm-4-air', label: 'glm-4-air（高性价比）' },
+      { value: 'glm-4-plus', label: 'glm-4-plus（旗舰）' },
+    ],
+    deepModels: [
+      { value: 'glm-4-plus', label: 'glm-4-plus（推荐 · 深度分析）' },
+      { value: 'glm-z1-plus', label: 'glm-z1-plus（推理模型）' },
+      { value: '', label: '留空（复用极速主模型）' },
+    ],
+    embedModels: [
+      { value: 'embedding-3', label: 'embedding-3（推荐 · 知识库检索）' },
+      { value: 'embedding-2', label: 'embedding-2' },
+    ],
+  },
+  {
+    label: 'Kimi（月之暗面）',
+    base: 'https://api.moonshot.cn/v1',
+    model: 'moonshot-v1-8k',
+    deep: 'moonshot-v1-32k',
+    embed: '',
+    models: [
+      { value: 'moonshot-v1-8k', label: 'moonshot-v1-8k（推荐 · 日常对话）' },
+      { value: 'moonshot-v1-32k', label: 'moonshot-v1-32k（长上下文）' },
+    ],
+    deepModels: [
+      { value: 'moonshot-v1-32k', label: 'moonshot-v1-32k（长文分析）' },
+      { value: 'moonshot-v1-128k', label: 'moonshot-v1-128k（超长文档）' },
+      { value: '', label: '留空（复用极速主模型）' },
+    ],
+    embedModels: [{ value: '', label: '留空（Kimi 暂不提供向量模型）' }],
+  },
+  {
+    label: 'OpenAI',
+    base: 'https://api.openai.com/v1',
+    model: 'gpt-4o-mini',
+    deep: 'gpt-4o',
+    embed: 'text-embedding-3-small',
+    models: [
+      { value: 'gpt-4o-mini', label: 'gpt-4o-mini（推荐 · 极速高性价比）' },
+      { value: 'gpt-4.1-mini', label: 'gpt-4.1-mini（新一代轻量）' },
+      { value: 'gpt-4o', label: 'gpt-4o（旗舰）' },
+    ],
+    deepModels: [
+      { value: 'gpt-4o', label: 'gpt-4o（推荐 · 综合深度）' },
+      { value: 'o3-mini', label: 'o3-mini（深度推理）' },
+      { value: '', label: '留空（复用极速主模型）' },
+    ],
+    embedModels: [
+      { value: 'text-embedding-3-small', label: 'text-embedding-3-small（推荐）' },
+      { value: 'text-embedding-3-large', label: 'text-embedding-3-large（高精度）' },
+    ],
+  },
+  {
+    label: 'OpenRouter',
+    base: 'https://openrouter.ai/api/v1',
+    model: 'openai/gpt-4o-mini',
+    deep: 'openai/gpt-4o',
+    embed: '',
+    models: [
+      { value: 'openai/gpt-4o-mini', label: 'openai/gpt-4o-mini（推荐）' },
+      { value: 'deepseek/deepseek-chat', label: 'deepseek/deepseek-chat' },
+      { value: 'anthropic/claude-3.5-haiku', label: 'anthropic/claude-3.5-haiku' },
+    ],
+    deepModels: [
+      { value: 'openai/gpt-4o', label: 'openai/gpt-4o（推荐）' },
+      { value: 'deepseek/deepseek-r1', label: 'deepseek/deepseek-r1' },
+      { value: 'anthropic/claude-3.7-sonnet', label: 'anthropic/claude-3.7-sonnet' },
+      { value: '', label: '留空（复用极速主模型）' },
+    ],
+    embedModels: [{ value: '', label: '留空（OpenRouter 暂不提供向量模型）' }],
+  },
 ];
 const CUSTOM_PROVIDER_LABEL = '自定义 OpenAI 兼容服务';
+
+const activeProviderSpec = computed(() =>
+  PROVIDERS.find((p) => p.label === matchedProvider.value),
+);
+const mainModelOptions = computed(
+  () => activeProviderSpec.value?.models ?? PROVIDERS.flatMap((p) => p.models),
+);
+const deepModelOptions = computed(
+  () => activeProviderSpec.value?.deepModels ?? [],
+);
+const embedModelOptions = computed(
+  () => activeProviderSpec.value?.embedModels ?? [],
+);
+
+const webSearchForm = reactive({
+  baseUrl: 'https://api.tavily.com/search',
+  apiKey: '',
+  hasKey: false,
+});
 
 const currentModel = ref('');
 const currentDeepModel = ref('');
@@ -181,7 +341,10 @@ const savedKeyDisplay = computed(() => {
 
 async function loadModelConfig() {
   try {
-    const cfg = await getAiConfig();
+    const [cfg, agentSet] = await Promise.all([
+      getAiConfig(),
+      getAgentSettings().catch(() => undefined),
+    ]);
     Object.assign(modelForm, cfg, { llmApiKey: '' });
     currentModel.value = cfg.llmModel || '';
     currentDeepModel.value = cfg.deepModel || '';
@@ -189,6 +352,11 @@ async function loadModelConfig() {
     editingKey.value = !cfg.hasApiKey;
     keyRevealed.value = false;
     revealedPlainKey.value = '';
+    if (agentSet?.webSearch) {
+      webSearchForm.baseUrl = agentSet.webSearch.baseUrl || 'https://api.tavily.com/search';
+      webSearchForm.hasKey = Boolean(agentSet.webSearch.hasKey);
+      webSearchForm.apiKey = '';
+    }
   } catch {
     // 忽略无配置权限时的静默降级
   }
@@ -270,7 +438,15 @@ async function handleSaveModel() {
     const payload = { ...modelForm };
     if (!editingKey.value) payload.llmApiKey = '';
     await saveAiConfig(payload);
-    message.success('租户大模型双档引擎配置已保存并立即生效');
+    if (webSearchForm.apiKey.trim() || webSearchForm.hasKey) {
+      await saveAgentSettings({
+        webSearch: {
+          baseUrl: webSearchForm.baseUrl.trim() || 'https://api.tavily.com/search',
+          apiKey: webSearchForm.apiKey.trim() || undefined,
+        },
+      }).catch(() => {});
+    }
+    message.success('大模型与联网搜索配置已保存并立即生效');
     await loadModelConfig();
     refreshTenantAiHealth(true);
     modelDrawerOpen.value = false;
@@ -569,7 +745,12 @@ function goStep(key: string) {
               <IconifyIcon icon="lucide:zap" class="size-3.5 text-[#0071E3]" />
               <span>极速主模型</span>
             </div>
-            <Input v-model:value="modelForm.llmModel" placeholder="deepseek-chat" />
+            <AutoComplete
+              v-model:value="modelForm.llmModel"
+              class="w-full"
+              :options="mainModelOptions"
+              placeholder="下拉选择或手输模型名"
+            />
             <div class="mt-1 text-[11.5px] text-[#636366]">秒级翻译、初筛与帮写润色</div>
           </div>
           <div>
@@ -577,14 +758,47 @@ function goStep(key: string) {
               <IconifyIcon icon="lucide:brain" class="size-3.5 text-[#5856D6]" />
               <span>深度思考模型（可选）</span>
             </div>
-            <Input v-model:value="modelForm.deepModel" placeholder="deepseek-reasoner" />
+            <AutoComplete
+              v-model:value="modelForm.deepModel"
+              class="w-full"
+              :options="deepModelOptions"
+              placeholder="下拉选择，留空复用主模型"
+            />
             <div class="mt-1 text-[11.5px] text-[#636366]">留空则默认复用极速主模型</div>
           </div>
         </div>
 
         <div>
           <div class="mb-1.5 font-medium text-[#1D1D1F]">向量模型（知识库语义检索，可留空）</div>
-          <Input v-model:value="modelForm.embeddingModel" placeholder="text-embedding-v3" />
+          <AutoComplete
+            v-model:value="modelForm.embeddingModel"
+            class="w-full"
+            :options="embedModelOptions"
+            placeholder="下拉选择或留空"
+          />
+        </div>
+
+        <div class="rounded-xl border border-solid border-black/[0.07] bg-[#F5F5F7] p-3">
+          <div class="mb-2 flex items-center justify-between">
+            <span class="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[#1D1D1F]">
+              <IconifyIcon icon="lucide:globe" class="size-3.5 text-[#0071E3]" />
+              <span>联网搜索密钥（深度背调全网反查必填）</span>
+            </span>
+            <span
+              class="rounded-full px-2 py-0.5 text-[11px] font-semibold"
+              :class="webSearchForm.hasKey ? 'bg-[#EAF9EE] text-[#1E7E34]' : 'bg-[#FFF4E0] text-[#9A4400]'"
+            >
+              {{ webSearchForm.hasKey ? '已配置' : '未配置' }}
+            </span>
+          </div>
+          <InputPassword
+            v-model:value="webSearchForm.apiKey"
+            :placeholder="webSearchForm.hasKey ? '已安全保存，留空不修改；如需更换请粘贴新 Key' : '粘贴 Tavily API Key（tvly-...，免费版每月 1000 次）'"
+            autocomplete="new-password"
+          />
+          <div class="mt-1.5 text-[11.5px] leading-relaxed text-[#636366]">
+            开启后，深度背调遇到官网 403 反爬、或仅提供电话/邮箱时，AI 将自动全网反查企业背景与海关记录。
+          </div>
         </div>
 
         <div class="mt-2 flex items-center justify-between border-t border-black/[0.06] pt-4">
