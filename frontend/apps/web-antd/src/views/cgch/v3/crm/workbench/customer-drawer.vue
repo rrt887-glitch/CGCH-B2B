@@ -1920,7 +1920,7 @@ defineExpose({
           </nav>
 
           <!-- ========== Tab 1: 跟进与聊天 ========== -->
-          <div v-if="subTab === 'timeline'" class="flex flex-col gap-3">
+          <div v-if="subTab === 'timeline'" class="cd-tab-pane flex flex-col gap-3">
             <div class="cd-composer">
               <Input.TextArea
                 v-model:value="followNote"
@@ -2101,7 +2101,7 @@ defineExpose({
           </div>
 
           <!-- ========== Tab 2: AI 背调 ========== -->
-          <div v-else-if="subTab === 'research'" class="cd-card-box">
+          <div v-else-if="subTab === 'research'" class="cd-tab-pane cd-card-box">
             <Spin :spinning="researchLoading">
               <div class="mb-3 flex items-center justify-between">
                 <div>
@@ -2207,7 +2207,7 @@ defineExpose({
           </div>
 
           <!-- ========== Tab 3: 客户资料（主表单置顶清晰，备用联系人按需折叠） ========== -->
-          <div v-else-if="subTab === 'profile'" class="flex flex-col gap-3">
+          <div v-else-if="subTab === 'profile'" class="cd-tab-pane flex flex-col gap-3">
             <div class="cd-card-box">
               <div class="grid grid-cols-2 gap-3">
                 <div>
@@ -2438,7 +2438,7 @@ defineExpose({
           </div>
 
           <!-- ========== Tab 4: 成交订单 ========== -->
-          <div v-else class="cd-card-box">
+          <div v-else class="cd-tab-pane cd-card-box">
             <div class="mb-3 flex items-center justify-between">
               <div>
                 <div class="text-[14px] font-bold text-[#1D1D1F]">
@@ -2608,7 +2608,7 @@ defineExpose({
 
 .cd-aside-k {
   font-size: 11px;
-  color: #86868b;
+  color: #636366;
 }
 
 .cd-aside-v {
@@ -2631,7 +2631,7 @@ defineExpose({
   padding: 0;
   font-size: 12px;
   font-weight: 500;
-  color: #86868b;
+  color: #636366;
   cursor: pointer;
   background: transparent;
   border: none;
@@ -2900,16 +2900,6 @@ defineExpose({
   background: #d6f5df;
 }
 
-.cd-act--red {
-  color: #d70015;
-  background: #ffeceb;
-}
-
-.cd-act--amber {
-  color: #9a4400;
-  background: #fff4e0;
-}
-
 .cd-quick-day {
   height: 26px;
   font-size: 11.5px;
@@ -2942,12 +2932,16 @@ defineExpose({
   padding: 0 6px;
   font-size: 11.5px;
   font-weight: 600;
-  color: #6e6e73;
+  color: #636366;
   cursor: pointer;
   background: #f2f2f7;
   border: 1px solid transparent;
   border-radius: 8px;
-  transition: all 0.16s ease;
+  transition:
+    color 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+    transform 0.14s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .cd-stage-step:hover {
@@ -2985,14 +2979,6 @@ defineExpose({
   overflow-y: auto;
 }
 
-.cd-board-card {
-  padding: 12px 14px;
-  background: #fff;
-  border: 0.5px solid rgb(60 60 67 / 10%);
-  border-radius: 14px;
-  box-shadow: 0 1px 3px rgb(0 0 0 / 3%);
-}
-
 .cd-mini-btn {
   padding: 3px 9px;
   font-size: 11.5px;
@@ -3002,41 +2988,14 @@ defineExpose({
   background: #f2f2f7;
   border: none;
   border-radius: 6px;
+  transition:
+    background-color 0.14s ease,
+    transform 0.12s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .cd-mini-btn--primary {
   color: #fff;
   background: #0071e3;
-}
-
-.cd-tile {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 8px 10px;
-  cursor: pointer;
-  background: #f8f8fa;
-  border: 0.5px solid transparent;
-  border-radius: 10px;
-  transition: all 0.15s ease;
-}
-
-.cd-tile:hover {
-  background: #f0f6ff;
-  border-color: rgb(0 113 227 / 22%);
-}
-
-.cd-tile-label {
-  font-size: 11px;
-  color: #86868b;
-}
-
-.cd-tile-val {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-size: 12.5px;
-  color: #1d1d1f;
-  white-space: nowrap;
 }
 
 .cd-subnav {
@@ -3196,108 +3155,79 @@ defineExpose({
   margin-bottom: 4px;
   font-size: 11.5px;
   font-weight: 600;
-  color: #6e6e73;
+  color: #636366;
 }
 
-/* 方案四：当前阶段下一步行动建议卡 */
-.cd-next-card {
-  padding: 11px 13px;
-  margin-bottom: 12px;
-  background: #f5f9ff;
-  border: 0.5px solid rgb(0 113 227 / 18%);
-  border-radius: 13px;
+.cd-subtab,
+.cd-subcount,
+.cd-date-pill,
+.cd-filter-chip,
+.cd-icon-btn {
+  color: #636366;
 }
 
-.cd-next-card--urgent {
-  background: #fff6f5;
-  border-color: rgb(215 0 21 / 20%);
-}
-
-.cd-next-card--amber {
-  background: #fffaf0;
-  border-color: rgb(255 149 0 / 24%);
-}
-
-.cd-next-card--purple {
-  background: #f7f4ff;
-  border-color: rgb(124 58 237 / 20%);
-}
-
-.cd-next-card--green {
-  background: #f2fbf5;
-  border-color: rgb(36 138 61 / 20%);
-}
-
-.cd-next-card--neutral {
-  background: #f5f5f7;
-  border-color: rgb(60 60 67 / 12%);
-}
-
-.cd-next-title {
-  display: flex;
-  gap: 5px;
-  align-items: center;
-  font-size: 12.5px;
-  font-weight: 700;
+.cd-shell ::selection {
   color: #1d1d1f;
+  background: rgb(0 113 227 / 16%);
 }
 
-.cd-next-desc {
-  margin: 3px 0 0;
-  font-size: 11.5px;
-  line-height: 1.5;
-  color: #6e6e73;
+.cd-aside::-webkit-scrollbar,
+.cd-scroll::-webkit-scrollbar {
+  width: 6px;
 }
 
-.cd-next-btn {
-  display: inline-flex;
-  gap: 4px;
-  align-items: center;
-  height: 26px;
-  padding: 0 10px;
-  font-size: 11.5px;
-  font-weight: 600;
-  color: #1d1d1f;
-  cursor: pointer;
-  background: #fff;
-  border: 0.5px solid rgb(60 60 67 / 14%);
-  border-radius: 8px;
-  transition: all 0.14s ease;
+.cd-aside::-webkit-scrollbar-track,
+.cd-scroll::-webkit-scrollbar-track {
+  background: transparent;
 }
 
-.cd-next-btn:hover {
-  border-color: rgb(0 113 227 / 40%);
-  color: #0071e3;
+.cd-aside::-webkit-scrollbar-thumb,
+.cd-scroll::-webkit-scrollbar-thumb {
+  background: rgb(60 60 67 / 18%);
+  border-radius: 999px;
 }
 
-.cd-next-btn--ai {
-  color: #6d28d9;
-  background: #f3eefe;
-  border-color: rgb(109 40 217 / 20%);
+.cd-aside::-webkit-scrollbar-thumb:hover,
+.cd-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgb(60 60 67 / 32%);
 }
 
-.cd-next-btn--ai:hover {
-  color: #5b21b6;
-  background: #e8defe;
+.cd-tab-pane {
+  animation: cdTabIn 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-.cd-next-btn--blue {
-  color: #0071e3;
-  background: #e8f2ff;
-  border-color: rgb(0 113 227 / 20%);
+.cd-act:active,
+.cd-stage-step:active,
+.cd-remind-pill:active,
+.cd-icon-btn:active:not(:disabled),
+.cd-subtab:active,
+.cd-mini-btn:active {
+  transform: scale(0.97);
 }
 
-.cd-next-btn--blue:hover {
-  background: #d6e8ff;
+@keyframes cdTabIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
-.cd-next-btn--green {
-  color: #1f7a34;
-  background: #e6f7eb;
-  border-color: rgb(31 122 52 / 20%);
-}
+@media (prefers-reduced-motion: reduce) {
+  .cd-tab-pane {
+    animation: none;
+  }
 
-.cd-next-btn--green:hover {
-  background: #d2f2dc;
+  .cd-act:active,
+  .cd-stage-step:active,
+  .cd-remind-pill:active,
+  .cd-icon-btn:active:not(:disabled),
+  .cd-subtab:active,
+  .cd-mini-btn:active {
+    transform: none;
+  }
 }
 </style>

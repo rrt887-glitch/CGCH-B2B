@@ -191,6 +191,8 @@ const tablePage = ref(1);
 // 看板拖拽状态 & 卡片快捷浮窗
 const draggingId = ref<null | number>(null);
 const dragOverStage = ref<null | number>(null);
+const justMovedId = ref<null | number>(null);
+let justMovedTimer: null | ReturnType<typeof setTimeout> = null;
 const cardAssignPopId = ref<null | number>(null);
 
 // 直观的「📅 设跟进提醒」浮窗（选日期即可生效，备注选填！）
@@ -716,6 +718,11 @@ async function applyStageChange(
   const src = allCustomers.value.find((c: any) => c.id === row.id);
   row.stage = nextStage;
   if (src) src.stage = nextStage;
+  if (justMovedTimer) clearTimeout(justMovedTimer);
+  justMovedId.value = row.id;
+  justMovedTimer = setTimeout(() => {
+    if (justMovedId.value === row.id) justMovedId.value = null;
+  }, 900);
   try {
     if (parseDealBoard(row.remark).archived) {
       await saveCustomerDealBoard(row, { archived: false, lostReason: '' });
@@ -1484,7 +1491,6 @@ onBeforeUnmount(() => {
           "
           @click="activeStage = activeStage === st.value ? null : st.value"
         >
-          <span class="wb-stage-bar" :style="{ background: st.color }" />
           <div class="flex items-center justify-between gap-1.5">
             <span class="wb-stage-name">{{ idx + 1 }}. {{ st.label }}</span>
             <span class="wb-stage-num">{{ st.count }}</span>
@@ -1823,6 +1829,7 @@ onBeforeUnmount(() => {
                 :class="{
                   'wb-card--dragging': draggingId === card.id,
                   'wb-card--urgent': card._health.overdueDays > 0,
+                  'wb-card--arrived': justMovedId === card.id,
                 }"
                 @dragstart="(e) => onCardDragStart(e, card)"
                 @dragend="onCardDragEnd"
@@ -3147,18 +3154,22 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   min-height: 500px;
-  max-height: calc(100vh - 236px);
   padding: 10px;
   background: rgb(238 240 245 / 72%);
   border: 0.5px solid rgb(60 60 67 / 8%);
   border-radius: 15px;
-  transition: all 0.16s ease;
+  transition:
+    background-color 0.2s cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 0.2s cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .wb-col--drop {
   background: #e8f2ff;
   border-color: #0071e3;
   box-shadow: inset 0 0 0 1px #0071e3;
+  animation: wbColDropPulse 1.4s cubic-bezier(0.16, 1, 0.3, 1) infinite;
 }
 
 .wb-col--dim {
@@ -3217,15 +3228,15 @@ onBeforeUnmount(() => {
   border-radius: 14px;
   box-shadow: 0 1px 3px rgb(0 0 0 / 4%);
   transition:
-    transform 0.15s ease,
-    box-shadow 0.15s ease,
-    border-color 0.15s ease;
+    transform 0.26s cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 0.26s cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 0.2s ease;
 }
 
-.wb-card:hover {
-  border-color: rgb(0 113 227 / 34%);
-  box-shadow: 0 6px 18px rgb(0 0 0 / 7%);
-  transform: translateY(-1px);
+.wb-card:hover,
+.wb-card:focus-within {
+  border-color: rgb(0 113 227 / 32%);
+  box-shadow: 0 8px 22px rgb(0 0 0 / 7%);
 }
 
 .wb-card--urgent {
@@ -3233,7 +3244,13 @@ onBeforeUnmount(() => {
 }
 
 .wb-card--dragging {
-  opacity: 0.45;
+  opacity: 0.55;
+  transform: rotate(-1.5deg) scale(1.02);
+  box-shadow: 0 12px 28px rgb(0 0 0 / 12%);
+}
+
+.wb-card--arrived {
+  animation: wbCardArrive 0.72s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .wb-card-avatar {
@@ -3684,13 +3701,27 @@ onBeforeUnmount(() => {
   border-color: rgb(0 113 227 / 25%);
 }
 
-/* 方案二：卡片与表格行内实用快捷按钮 */
+/* 方案二：卡片与表格行内实用快捷按钮（桌面端悬浮/聚焦渐显，减少看板卡片的常驻按钮噪音） */
 .wb-card-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
   align-items: center;
   margin-top: 8px;
+  opacity: 0;
+  transition: opacity 0.14s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.wb-card:hover .wb-card-actions,
+.wb-card:focus-within .wb-card-actions {
+  opacity: 1;
+  transition-delay: 50ms;
+}
+
+@media (hover: none) {
+  .wb-card-actions {
+    opacity: 1;
+  }
 }
 
 .wb-card-act {
@@ -3707,7 +3738,10 @@ onBeforeUnmount(() => {
   background: #f2f2f7;
   border: none;
   border-radius: 7px;
-  transition: all 0.14s ease;
+  transition:
+    color 0.14s ease,
+    background-color 0.14s ease,
+    transform 0.12s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .wb-card-act:hover {
@@ -3731,7 +3765,12 @@ onBeforeUnmount(() => {
   background: #eef6ff;
 }
 
-/* 阶段比例迷你进度条 & 苹果 420ms 弹簧微动效 + 无障碍焦点环 */
+.wb-card-act--next:hover {
+  color: #fff;
+  background: #0071e3;
+}
+
+/* 阶段比例迷你进度条 & 苹果精修动效 + 无障碍焦点环 */
 .wb-stage-meter {
   height: 3px;
   margin-top: 3px;
@@ -3745,6 +3784,47 @@ onBeforeUnmount(() => {
   height: 100%;
   border-radius: 999px;
   transition: width 0.42s cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+.wb-page ::selection {
+  color: #1d1d1f;
+  background: rgb(0 113 227 / 16%);
+}
+
+.wb-kanban::-webkit-scrollbar,
+.wb-col-body::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.wb-kanban::-webkit-scrollbar-track,
+.wb-col-body::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.wb-kanban::-webkit-scrollbar-thumb,
+.wb-col-body::-webkit-scrollbar-thumb {
+  background: rgb(60 60 67 / 18%);
+  border-radius: 999px;
+}
+
+.wb-kanban::-webkit-scrollbar-thumb:hover,
+.wb-col-body::-webkit-scrollbar-thumb:hover {
+  background: rgb(60 60 67 / 32%);
+}
+
+.wb-kanban,
+.wb-table-wrap {
+  animation: wbFadeIn 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.wb-primary-btn:active,
+.wb-ghost-btn:active,
+.wb-chip:active,
+.wb-card-act:active,
+.wb-triage-pill:active,
+.wb-icon-pill:active {
+  transform: scale(0.97);
 }
 
 .wb-page button:focus-visible,
@@ -3763,24 +3843,85 @@ onBeforeUnmount(() => {
   100% { transform: scale(1); }
 }
 
-.wb-card {
-  transition:
-    transform 0.36s cubic-bezier(0.32, 0.72, 0, 1),
-    box-shadow 0.36s cubic-bezier(0.32, 0.72, 0, 1),
-    border-color 0.2s ease;
+@keyframes wbFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
-.wb-card:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 8px 22px rgb(0 0 0 / 8%);
+@keyframes wbCardArrive {
+  0% {
+    box-shadow: 0 0 0 0 rgb(0 113 227 / 38%);
+    border-color: #0071e3;
+  }
+  55% {
+    box-shadow: 0 0 0 6px rgb(0 113 227 / 14%);
+    border-color: rgb(0 113 227 / 65%);
+  }
+  100% {
+    box-shadow: 0 1px 3px rgb(0 0 0 / 4%);
+    border-color: rgb(60 60 67 / 9%);
+  }
 }
 
-.wb-col {
-  max-height: none;
+@keyframes wbColDropPulse {
+  0%,
+  100% {
+    background: #e8f2ff;
+  }
+  50% {
+    background: #dcebff;
+  }
 }
 
-.wb-card-act--next:hover {
-  color: #fff;
-  background: #0071e3;
+.wb-pipeline-sum,
+.wb-scope-btn,
+.wb-view-btn,
+.wb-col-count,
+.wb-remind-btn--gray,
+.wb-text-link,
+.wb-ob-step p,
+.wb-modal-hint,
+.wb-guide-desc {
+  color: #636366;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wb-kanban,
+  .wb-table-wrap,
+  .wb-card--arrived,
+  .wb-col--drop,
+  .wb-star.on {
+    animation: none;
+  }
+
+  .wb-card,
+  .wb-stage-pill,
+  .wb-guide-card,
+  .wb-primary-btn,
+  .wb-ghost-btn,
+  .wb-chip,
+  .wb-card-act {
+    transition:
+      opacity 0.12s ease,
+      color 0.12s ease,
+      background-color 0.12s ease,
+      border-color 0.12s ease;
+  }
+
+  .wb-card--dragging,
+  .wb-stage-pill:hover,
+  .wb-guide-card:hover,
+  .wb-primary-btn:active,
+  .wb-ghost-btn:active,
+  .wb-chip:active,
+  .wb-card-act:active {
+    transform: none;
+  }
 }
 </style>
