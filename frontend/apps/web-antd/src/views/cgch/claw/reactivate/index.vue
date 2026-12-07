@@ -7,7 +7,7 @@
 import type { ChannelReactivateApi } from '#/api/channel/reactivate';
 import type { ChannelWaApi } from '#/api/channel/whatsapp';
 
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 
 import { IconifyIcon } from '@vben/icons';
@@ -233,6 +233,12 @@ async function openTask(id: number) {
   if (timer) clearInterval(timer);
   timer = setInterval(refreshTask, 2000);
 }
+watch(detailOpen, (open) => {
+  if (!open && timer) {
+    clearInterval(timer);
+    timer = undefined;
+  }
+});
 onBeforeUnmount(() => timer && clearInterval(timer));
 
 const progress = computed(() => {
@@ -385,8 +391,8 @@ onMounted(async () => {
       </div>
     </header>
 
-    <!-- 四步工作流导览条 -->
-    <div class="wk__flow">
+    <!-- 四步工作流导览条（仅空态展示，已有任务时让位给任务卡片） -->
+    <div v-if="tasks.length === 0" class="wk__flow">
       <template v-for="(f, idx) in FLOW_STEPS" :key="f.label">
         <div class="wk__flow-step">
           <span class="wk__flow-icon">
@@ -859,15 +865,21 @@ onMounted(async () => {
               已回复 <b class="text-[#1E8E3E]">{{ task.replied }}</b> / 已发送
               <b>{{ task.counts.sent }}</b>
             </span>
-            <Button
-              type="primary"
-              shape="round"
-              :disabled="!task.counts.approved || task.status === 'sending'"
-              @click="send"
+            <Popconfirm
+              :title="`确定立即向已确认的 ${task.counts.approved} 位客户发送唤醒消息？`"
+              ok-text="确认发送"
+              cancel-text="再检查一下"
+              @confirm="send"
             >
-              <IconifyIcon icon="lucide:send" class="mr-1 inline size-3.5" />
-              发送已确认（{{ task.counts.approved }}）
-            </Button>
+              <Button
+                type="primary"
+                shape="round"
+                :disabled="!task.counts.approved || task.status === 'sending'"
+              >
+                <IconifyIcon icon="lucide:send" class="mr-1 inline size-3.5" />
+                发送已确认（{{ task.counts.approved }}）
+              </Button>
+            </Popconfirm>
           </div>
         </div>
 
@@ -1449,12 +1461,20 @@ onMounted(async () => {
   border: 1.5px solid transparent;
   border-radius: 12px;
   box-shadow: 0 1px 2px rgb(0 0 0 / 4%);
-  transition: all var(--ap-dur-fast);
+  transition:
+    background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.wk-choice:active {
+  transform: scale(0.985);
 }
 
 .wk-choice.on {
-  background: rgb(0 122 255 / 5%);
-  border-color: #007aff;
+  background: rgb(0 113 227 / 6%);
+  border-color: #0071e3;
 }
 
 .wk-choice b {
@@ -1571,6 +1591,17 @@ onMounted(async () => {
 
   .wk-kpi-strip {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.wk button:focus-visible {
+  outline: 2px solid #0071e3;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wk-choice:active {
+    transform: none;
   }
 }
 </style>

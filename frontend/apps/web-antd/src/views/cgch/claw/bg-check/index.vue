@@ -84,13 +84,31 @@ async function searchClues(kw: string) {
 }
 
 async function start() {
+  if (target.value === 'customer' && !form.customerId) {
+    message.warning('请先选择要背调的 CRM 客户');
+    return;
+  }
+  if (target.value === 'clue' && !form.clueId) {
+    message.warning('请先选择要背调的线索');
+    return;
+  }
+  if (
+    target.value === 'website' &&
+    !form.website.trim() &&
+    !form.companyName.trim() &&
+    !form.facebookUrl.trim() &&
+    !form.linkedinUrl.trim()
+  ) {
+    message.warning('请至少填写官网、公司名或社媒主页中的一项');
+    return;
+  }
   creating.value = true;
   try {
     const id = await createResearch({
-      website: form.website || undefined,
-      companyName: form.companyName || undefined,
-      facebookUrl: form.facebookUrl || undefined,
-      linkedinUrl: form.linkedinUrl || undefined,
+      website: target.value === 'website' ? form.website.trim() || undefined : undefined,
+      companyName: target.value === 'website' ? form.companyName.trim() || undefined : undefined,
+      facebookUrl: target.value === 'website' ? form.facebookUrl.trim() || undefined : undefined,
+      linkedinUrl: target.value === 'website' ? form.linkedinUrl.trim() || undefined : undefined,
       customerId: target.value === 'customer' ? form.customerId : undefined,
       clueId: target.value === 'clue' ? form.clueId : undefined,
     });
@@ -110,22 +128,39 @@ async function loadList() {
 const current = ref<ChannelResearchApi.Research>();
 const loading = ref(false);
 let timer: ReturnType<typeof setInterval> | undefined;
+let openSeq = 0;
 
 async function open(id: number) {
+  const seq = ++openSeq;
   loading.value = true;
   try {
-    current.value = await getResearch(id);
+    const data = await getResearch(id);
+    if (seq !== openSeq) return;
+    current.value = data;
   } finally {
-    loading.value = false;
+    if (seq === openSeq) loading.value = false;
   }
   if (timer) clearInterval(timer);
   if (current.value?.status === 'running') {
+    let attempts = 0;
     timer = setInterval(async () => {
-      current.value = await getResearch(id);
-      if (current.value.status !== 'running') {
+      attempts++;
+      if (attempts > 60 || seq !== openSeq) {
         clearInterval(timer);
         timer = undefined;
-        loadList();
+        return;
+      }
+      try {
+        const latest = await getResearch(id);
+        if (seq !== openSeq) return;
+        current.value = latest;
+        if (latest.status !== 'running') {
+          clearInterval(timer);
+          timer = undefined;
+          loadList();
+        }
+      } catch {
+        // 瞬时网络波动不中断轮询
       }
     }, 2000);
   }
@@ -937,12 +972,15 @@ onMounted(async () => {
   height: 28px;
   font-size: 12px;
   font-weight: 500;
-  color: #6e6e73;
+  color: #636366;
   cursor: pointer;
   background: transparent;
   border: 0;
   border-radius: 8px;
-  transition: all var(--ap-dur-fast);
+  transition:
+    background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 160ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .bgc-seg button.on {
@@ -1420,7 +1458,7 @@ onMounted(async () => {
 .bgc-subcard__empty {
   margin: 0;
   font-size: 12.5px;
-  color: #aeaeb2;
+  color: #636366;
 }
 
 .bgc-bullets {
@@ -1449,7 +1487,7 @@ onMounted(async () => {
   width: 5px;
   height: 5px;
   content: '';
-  background: #007aff;
+  background: #0071e3;
   border-radius: 50%;
 }
 
@@ -1467,13 +1505,39 @@ onMounted(async () => {
   background: #f7f8fb;
   border-radius: 12px;
   transition:
-    background-color var(--ap-dur-fast),
-    box-shadow var(--ap-dur-fast);
+    background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 160ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .bgc-source:hover {
   background: #f0f4ff;
-  box-shadow: inset 0 0 0 1px rgb(0 122 255 / 22%);
+  box-shadow: inset 0 0 0 1px rgb(0 113 227 / 24%);
+}
+
+.bgc button:focus-visible {
+  outline: 2px solid #0071e3;
+  outline-offset: 2px;
+}
+
+.bgc__right::-webkit-scrollbar,
+.bgc-list-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.bgc__right::-webkit-scrollbar-track,
+.bgc-list-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.bgc__right::-webkit-scrollbar-thumb,
+.bgc-list-scroll::-webkit-scrollbar-thumb {
+  background: rgb(60 60 67 / 18%);
+  border-radius: 999px;
+}
+
+.bgc__right::-webkit-scrollbar-thumb:hover,
+.bgc-list-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgb(60 60 67 / 32%);
 }
 
 @media (width <= 1200px) {
