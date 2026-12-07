@@ -1,17 +1,19 @@
 <script lang="ts" setup>
 /**
- * 深度背调（Apple Intelligence 双栏情报工作台）：
- * 左侧发起背调与历史记录（支持官网 / CRM 客户 / 线索 / 社交主页），
- * 右侧结构化情报报告（核心画像、最近采购、报价与付款策略、六维洞察及溯源链接）。
+ * 深度背调（方案 A · Apple Spotlight 万能线索条 + 极简历史轨 + 全宽决策报告）：
+ * 1. 顶部万能线索栏：粘贴任意 1 条或多条线索（电话/WhatsApp、邮箱、官网、公司名、社媒链接或邮件签名），
+ *    实时识别线索类型，回车即触发后端两阶段全网反查；也支持一键关联 CRM 客户 / 线索。
+ * 2. 左侧 244px 纯净历史背调档案（支持搜索过滤，不再被表单挤压）。
+ * 3. 右侧全宽三段式决策报告：10 秒定性 + 顶置风险警报 → 报价/付款/破冰话术（一键复制）→ 仅展示有内容维度。
  */
 import type { ChannelResearchApi } from '#/api/channel/research';
 
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import { IconifyIcon } from '@vben/icons';
 
-import { Input, message, Popconfirm, Select, Spin } from 'ant-design-vue';
+import { message, Popconfirm, Popover, Select } from 'ant-design-vue';
 
 import {
   applyResearch,
@@ -45,37 +47,84 @@ const BUSINESS_TYPE: Record<string, string> = {
   other: '其他',
 };
 
-const CONFIDENCE: Record<string, { pill: string; label: string }> = {
+const CONFIDENCE: Record<string, { label: string; pill: string }> = {
   high: { pill: 'ap-crm-pill--green', label: '资料充分' },
   medium: { pill: 'ap-crm-pill--blue', label: '资料一般' },
   low: { pill: 'ap-crm-pill--amber', label: '资料较少' },
 };
 
-const BUYER_KIND: Record<string, { pill: string; label: string }> = {
+const BUYER_KIND: Record<string, { label: string; pill: string }> = {
   trader: { pill: 'ap-crm-pill--purple', label: '贸易商' },
   end_user: { pill: 'ap-crm-pill--green', label: '终端工厂 / 自用' },
   unknown: { pill: 'ap-crm-pill--gray', label: '类型待定' },
 };
 
-const SOURCE_TYPE: Record<string, { pill: string; label: string }> = {
+const SOURCE_TYPE: Record<string, { label: string; pill: string }> = {
   website: { pill: 'ap-crm-pill--gray', label: '客户官网' },
   search: { pill: 'ap-crm-pill--blue', label: '联网检索' },
 };
 
-// ===== 发起 =====
-const target = ref<'clue' | 'customer' | 'website'>('website');
-const form = reactive({
-  website: '',
-  companyName: '',
-  facebookUrl: '',
-  linkedinUrl: '',
-  customerId: undefined as number | undefined,
-  clueId: undefined as number | undefined,
-});
+// ===== 万能线索发起栏 =====
+const rawQuery = ref('');
+const linkPopOpen = ref(false);
+const linkType = ref<'clue' | 'customer'>('customer');
+const selectedCustomerId = ref<number | undefined>();
+const selectedClueId = ref<number | undefined>();
 const customers = ref<{ id: number; name: string }[]>([]);
 const clues = ref<{ id: number; name: string }[]>([]);
 const creating = ref(false);
-const showSocial = ref(false);
+
+const selectedCustomerName = computed(
+  () => customers.value.find((c) => c.id === selectedCustomerId.value)?.name,
+);
+const selectedClueName = computed(
+  () => clues.value.find((c) => c.id === selectedClueId.value)?.name,
+);
+
+/** 实时解析万能输入框中的多维线索（邮箱 / 电话 / 官网 / 社媒 / 公司名） */
+const detectedClues = computed(() => {
+  const raw = rawQuery.value.trim();
+  if (!raw) return [] as { icon: string; kind: string; label: string; value: string }[];
+  let leftover = raw;
+  const out: { icon: string; kind: string; label: string; value: string }[] = [];
+
+  const emailMatch = leftover.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/);
+  if (emailMatch) {
+    out.push({ kind: 'email', label: '邮箱', value: emailMatch[0], icon: 'lucide:mail' });
+    leftover = leftover.replace(emailMatch[0], ' ');
+  }
+
+  const urlRegex = /(?:https?:\/\/)?(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\/[^\s,，;；]*)?/gi;
+  const urls = leftover.match(urlRegex) || [];
+  for (const u of urls) {
+    const lower = u.toLowerCase();
+    if (lower.includes('facebook.com') || lower.includes('fb.com')) {
+      out.push({ kind: 'facebook', label: 'Facebook', value: u, icon: 'lucide:share-2' });
+      leftover = leftover.replace(u, ' ');
+    } else if (lower.includes('linkedin.com')) {
+      out.push({ kind: 'linkedin', label: 'LinkedIn', value: u, icon: 'lucide:linkedin' });
+      leftover = leftover.replace(u, ' ');
+    } else if (!u.includes('@') && /\.[a-z]{2,10}(?:\/|$)/i.test(u)) {
+      out.push({ kind: 'website', label: '官网', value: u, icon: 'lucide:globe' });
+      leftover = leftover.replace(u, ' ');
+    }
+  }
+
+  const phoneMatch = leftover.match(/(?:\+?\d{1,3}[\s\-.]?)?(?:\(?\d{2,4}\)?[\s\-.]?)?\d{3,4}[\s\-.]?\d{3,5}/);
+  if (phoneMatch) {
+    const digits = phoneMatch[0].replace(/\D/g, '');
+    if (digits.length >= 7 && digits.length <= 16) {
+      out.push({ kind: 'phone', label: '电话 / WA', value: phoneMatch[0].trim(), icon: 'lucide:phone' });
+      leftover = leftover.replace(phoneMatch[0], ' ');
+    }
+  }
+
+  const rest = leftover.replace(/[\s,，;；|]+/g, ' ').trim();
+  if (rest) {
+    out.push({ kind: 'company', label: '公司 / 关键词', value: rest, icon: 'lucide:building-2' });
+  }
+  return out;
+});
 
 async function searchClues(kw: string) {
   clues.value = (
@@ -83,36 +132,38 @@ async function searchClues(kw: string) {
   ).list as any;
 }
 
-async function start() {
-  if (target.value === 'customer' && !form.customerId) {
-    message.warning('请先选择要背调的 CRM 客户');
-    return;
-  }
-  if (target.value === 'clue' && !form.clueId) {
-    message.warning('请先选择要背调的线索');
-    return;
-  }
+function clearLinkedTarget() {
+  selectedCustomerId.value = undefined;
+  selectedClueId.value = undefined;
+}
+
+async function start(overrideReq?: ChannelResearchApi.CreateReq) {
+  const req: ChannelResearchApi.CreateReq = overrideReq ?? {
+    rawQuery: rawQuery.value.trim() || undefined,
+    customerId: selectedCustomerId.value,
+    clueId: selectedClueId.value,
+  };
   if (
-    target.value === 'website' &&
-    !form.website.trim() &&
-    !form.companyName.trim() &&
-    !form.facebookUrl.trim() &&
-    !form.linkedinUrl.trim()
+    !req.rawQuery &&
+    !req.website &&
+    !req.companyName &&
+    !req.facebookUrl &&
+    !req.linkedinUrl &&
+    !req.email &&
+    !req.phone &&
+    !req.customerId &&
+    !req.clueId
   ) {
-    message.warning('请至少填写官网、公司名或社媒主页中的一项');
+    message.warning('请输入任意线索（电话、邮箱、公司名、官网或社媒），或关联一位 CRM 客户');
     return;
   }
   creating.value = true;
   try {
-    const id = await createResearch({
-      website: target.value === 'website' ? form.website.trim() || undefined : undefined,
-      companyName: target.value === 'website' ? form.companyName.trim() || undefined : undefined,
-      facebookUrl: target.value === 'website' ? form.facebookUrl.trim() || undefined : undefined,
-      linkedinUrl: target.value === 'website' ? form.linkedinUrl.trim() || undefined : undefined,
-      customerId: target.value === 'customer' ? form.customerId : undefined,
-      clueId: target.value === 'clue' ? form.clueId : undefined,
-    });
-    message.success('已开始背调，通常需要半分钟左右');
+    const id = await createResearch(req);
+    message.success('已启动 AI 全网深度背调，通常需要 20～40 秒');
+    if (!overrideReq) {
+      rawQuery.value = '';
+    }
     await loadList();
     await open(id);
   } finally {
@@ -120,18 +171,55 @@ async function start() {
   }
 }
 
-// ===== 列表与详情 =====
-const list = ref<ChannelResearchApi.Research[]>([]);
-async function loadList() {
-  list.value = (await getResearchPage({ pageNo: 1, pageSize: 30 })).list;
+function retryCurrent() {
+  if (!current.value) return;
+  void start({
+    website: current.value.website || undefined,
+    companyName: current.value.companyName || undefined,
+    facebookUrl: current.value.facebookUrl || undefined,
+    linkedinUrl: current.value.linkedinUrl || undefined,
+    customerId: current.value.customerId,
+    clueId: current.value.clueId,
+  });
 }
+
+// ===== 历史列表与详情 =====
+const list = ref<ChannelResearchApi.Research[]>([]);
+const historyKeyword = ref('');
+const filteredList = computed(() => {
+  const kw = historyKeyword.value.trim().toLowerCase();
+  if (!kw) return list.value;
+  return list.value.filter((r) => {
+    const text = `${r.companyName || ''} ${r.website || ''} ${r.facebookUrl || ''} ${r.linkedinUrl || ''}`.toLowerCase();
+    return text.includes(kw);
+  });
+});
+
+async function loadList() {
+  list.value = (await getResearchPage({ pageNo: 1, pageSize: 50 })).list;
+}
+
 const current = ref<ChannelResearchApi.Research>();
 const loading = ref(false);
+const elapsedSec = ref(0);
 let timer: ReturnType<typeof setInterval> | undefined;
+let elapsedTimer: ReturnType<typeof setInterval> | undefined;
 let openSeq = 0;
+
+function stopTimers() {
+  if (timer) {
+    clearInterval(timer);
+    timer = undefined;
+  }
+  if (elapsedTimer) {
+    clearInterval(elapsedTimer);
+    elapsedTimer = undefined;
+  }
+}
 
 async function open(id: number) {
   const seq = ++openSeq;
+  stopTimers();
   loading.value = true;
   try {
     const data = await getResearch(id);
@@ -140,14 +228,16 @@ async function open(id: number) {
   } finally {
     if (seq === openSeq) loading.value = false;
   }
-  if (timer) clearInterval(timer);
   if (current.value?.status === 'running') {
+    elapsedSec.value = 1;
+    elapsedTimer = setInterval(() => {
+      elapsedSec.value += 1;
+    }, 1000);
     let attempts = 0;
     timer = setInterval(async () => {
       attempts++;
       if (attempts > 60 || seq !== openSeq) {
-        clearInterval(timer);
-        timer = undefined;
+        stopTimers();
         return;
       }
       try {
@@ -155,8 +245,7 @@ async function open(id: number) {
         if (seq !== openSeq) return;
         current.value = latest;
         if (latest.status !== 'running') {
-          clearInterval(timer);
-          timer = undefined;
+          stopTimers();
           loadList();
         }
       } catch {
@@ -165,56 +254,56 @@ async function open(id: number) {
     }, 2000);
   }
 }
-onBeforeUnmount(() => timer && clearInterval(timer));
+
+onBeforeUnmount(stopTimers);
+
+const runningStage = computed(() => {
+  if (elapsedSec.value < 8) return 0;
+  if (elapsedSec.value < 18) return 1;
+  return 2;
+});
 
 const rep = computed(() => current.value?.report);
 
-const sections = computed(
-  () =>
-    [
-      {
-        key: 'painPoints',
-        title: '核心痛点推测',
-        tip: '交期、价格、新品开发还是行业认证',
-        icon: 'lucide:flame',
-        tint: 'amber',
-      },
-      {
-        key: 'purchasingSignals',
-        title: '采购意向信号',
-        tip: '对方近期可能向我方采购的品类方向',
-        icon: 'lucide:shopping-bag',
-        tint: 'green',
-      },
-      {
-        key: 'talkingPoints',
-        title: '破冰沟通切入点',
-        tip: '首次联系或跟进时最容易引起共鸣的话题',
-        icon: 'lucide:message-circle-heart',
-        tint: 'blue',
-      },
-      {
-        key: 'creditSignals',
-        title: '付款与信用线索',
-        tip: '成立年限、团队规模与公开履约线索',
-        icon: 'lucide:landmark',
-        tint: 'indigo',
-      },
-      {
-        key: 'risks',
-        title: '潜在风险提示',
-        tip: '报价与签约前需要重点核实的事项',
-        icon: 'lucide:triangle-alert',
-        tint: 'red',
-      },
-      {
-        key: 'modelKnowledge',
-        title: 'AI 补充认知（需核实）',
-        tip: '大模型公开知识库补充信息，未经一手网页验证',
-        icon: 'lucide:sparkles',
-        tint: 'purple',
-      },
-    ] as const,
+/** 除风险和破冰外（已提权到首屏与行动区），其余深度洞察维度按需渲染 */
+const extraSections = [
+  {
+    key: 'painPoints' as const,
+    title: '核心痛点推测',
+    tip: '交期、价格、新品开发还是行业认证',
+    icon: 'lucide:flame',
+    tint: 'amber',
+  },
+  {
+    key: 'purchasingSignals' as const,
+    title: '采购意向信号',
+    tip: '对方近期可能向我方采购的品类方向',
+    icon: 'lucide:shopping-bag',
+    tint: 'green',
+  },
+  {
+    key: 'creditSignals' as const,
+    title: '付款与信用线索',
+    tip: '成立年限、团队规模与公开履约线索',
+    icon: 'lucide:landmark',
+    tint: 'indigo',
+  },
+  {
+    key: 'modelKnowledge' as const,
+    title: 'AI 补充认知（需核实）',
+    tip: '大模型公开知识库补充信息，未经一手网页验证',
+    icon: 'lucide:sparkles',
+    tint: 'purple',
+  },
+];
+
+const filledSections = computed(() =>
+  extraSections.filter((s) => (rep.value?.[s.key]?.length ?? 0) > 0),
+);
+const emptySectionTitles = computed(() =>
+  extraSections
+    .filter((s) => !(rep.value?.[s.key]?.length ?? 0))
+    .map((s) => s.title),
 );
 
 function recordTitle(r: ChannelResearchApi.Research) {
@@ -228,12 +317,33 @@ function recordTitle(r: ChannelResearchApi.Research) {
 }
 
 function recordSub(r: ChannelResearchApi.Research) {
-  return r.website || r.facebookUrl || r.linkedinUrl || '企业档案核验';
+  return r.website || r.facebookUrl || r.linkedinUrl || '全网线索核验';
 }
 
 function ensureHref(url?: string) {
   if (!url) return '';
   return /^https?:\/\//i.test(url) ? url : `https://${url}`;
+}
+
+async function copyText(text: string, label = '已复制到剪贴板') {
+  try {
+    await navigator.clipboard.writeText(text);
+    message.success(label);
+  } catch {
+    message.warning('复制失败，请手动选中复制');
+  }
+}
+
+function copyBrief() {
+  if (!rep.value) return;
+  const lines = [
+    `【买家背调】${rep.value.companyName || current.value?.companyName || ''}`,
+    rep.value.summary ? `概况：${rep.value.summary}` : '',
+    rep.value.quoteAdvice ? `报价建议：${rep.value.quoteAdvice}` : '',
+    rep.value.paymentAdvice ? `付款建议：${rep.value.paymentAdvice}` : '',
+    rep.value.risks?.length ? `风险提示：${rep.value.risks.join('；')}` : '',
+  ].filter(Boolean);
+  void copyText(lines.join('\n'), '已复制背调摘要');
 }
 
 async function apply() {
@@ -252,6 +362,7 @@ async function remove() {
   current.value = undefined;
   message.success('背调记录已删除');
   await loadList();
+  if (list.value[0]) await open(list.value[0].id);
 }
 
 watch(
@@ -268,11 +379,11 @@ onMounted(async () => {
   const cid = Number(route.query.customerId);
   const lid = Number(route.query.clueId);
   if (cid) {
-    target.value = 'customer';
-    form.customerId = cid;
+    selectedCustomerId.value = cid;
+    linkType.value = 'customer';
   } else if (lid) {
-    target.value = 'clue';
-    form.clueId = lid;
+    selectedClueId.value = lid;
+    linkType.value = 'clue';
     await searchClues('');
   }
   const rid = Number(route.query.researchId);
@@ -283,173 +394,171 @@ onMounted(async () => {
 
 <template>
   <div class="bgc">
-    <!-- 左栏：发起背调 + 背调记录 -->
-    <aside class="bgc__left">
-      <div class="bgc-card bgc-card--form">
-        <div class="bgc-card__head">
-          <span class="bgc-card__badge">
-            <IconifyIcon icon="lucide:radar" class="size-4" />
+    <!-- 顶部 Spotlight 万能线索输入条 -->
+    <header class="bgc-spot">
+      <div class="bgc-spot__bar">
+        <span class="bgc-spot__icon">
+          <IconifyIcon icon="lucide:radar" class="size-4" />
+        </span>
+
+        <input
+          v-model="rawQuery"
+          type="text"
+          class="bgc-spot__input"
+          placeholder="粘贴任意线索：电话 / WhatsApp、邮箱、官网、公司名、LinkedIn / Facebook 链接，回车即全网反查…"
+          aria-label="输入任意买家线索发起全网背调"
+          @keydown.enter="start()"
+        />
+
+        <!-- 已关联的 CRM 客户/线索胶囊 -->
+        <span v-if="selectedCustomerId || selectedClueId" class="bgc-link-chip">
+          <IconifyIcon icon="lucide:user-check" class="size-3.5" />
+          <span class="max-w-[120px] truncate">
+            {{ selectedCustomerName || selectedClueName || '已关联档案' }}
           </span>
-          <div>
-            <div class="bgc-card__title">发起深度背调</div>
-            <div class="bgc-card__sub">结合官网、联网搜索与往来记录核验</div>
-          </div>
-        </div>
-
-        <div class="bgc-seg">
           <button
             type="button"
-            :class="{ on: target === 'website' }"
-            @click="target = 'website'"
+            class="bgc-link-chip__x"
+            aria-label="取消关联"
+            @click="clearLinkedTarget"
           >
-            官网 / 公司
+            <IconifyIcon icon="lucide:x" class="size-3" />
           </button>
-          <button
-            type="button"
-            :class="{ on: target === 'customer' }"
-            @click="target = 'customer'"
-          >
-            CRM 客户
-          </button>
-          <button
-            type="button"
-            :class="{ on: target === 'clue' }"
-            @click="target = 'clue'"
-          >
-            线索
-          </button>
-        </div>
+        </span>
 
-        <div class="bgc-fields">
-          <div v-if="target === 'customer'" class="bgc-field">
-            <label>选择 CRM 客户</label>
-            <Select
-              v-model:value="form.customerId"
-              show-search
-              option-filter-prop="label"
-              placeholder="搜索并选择客户…"
-              :options="customers.map((c) => ({ value: c.id, label: c.name }))"
-            />
-          </div>
-
-          <div v-if="target === 'clue'" class="bgc-field">
-            <label>选择线索</label>
-            <Select
-              v-model:value="form.clueId"
-              show-search
-              :filter-option="false"
-              placeholder="输入线索名称搜索…"
-              :options="clues.map((c) => ({ value: c.id, label: c.name }))"
-              @search="searchClues"
-              @focus="searchClues('')"
-            />
-          </div>
-
-          <div class="bgc-field">
-            <label>
-              <span>客户官网</span>
-              <small>选填</small>
-            </label>
-            <Input
-              v-model:value="form.website"
-              placeholder="例如：example.com"
-              allow-clear
-            >
-              <template #prefix>
-                <IconifyIcon icon="lucide:globe" class="size-3.5 text-[#8E8E93]" />
-              </template>
-            </Input>
-          </div>
-
-          <div v-if="target === 'website'" class="bgc-field">
-            <label>
-              <span>公司名称</span>
-              <small>官网 / 社媒 / 公司名至少填一项</small>
-            </label>
-            <Input
-              v-model:value="form.companyName"
-              placeholder="例如：Acme Home Appliances Ltd."
-              allow-clear
-            >
-              <template #prefix>
-                <IconifyIcon
-                  icon="lucide:building-2"
-                  class="size-3.5 text-[#8E8E93]"
-                />
-              </template>
-            </Input>
-          </div>
-
-          <button
-            type="button"
-            class="bgc-social-toggle"
-            @click="showSocial = !showSocial"
-          >
-            <span>补充 Facebook / LinkedIn 社交主页</span>
-            <IconifyIcon
-              :icon="showSocial ? 'lucide:chevron-up' : 'lucide:chevron-down'"
-              class="size-3.5"
-            />
-          </button>
-
-          <template v-if="showSocial || form.facebookUrl || form.linkedinUrl">
-            <div class="bgc-field">
-              <label><span>Facebook 主页</span><small>选填</small></label>
-              <Input
-                v-model:value="form.facebookUrl"
-                placeholder="facebook.com/xxx 或 @xxx"
+        <!-- 关联 CRM 客户/线索浮窗 -->
+        <Popover
+          v-model:open="linkPopOpen"
+          trigger="click"
+          placement="bottomRight"
+        >
+          <template #content>
+            <div class="flex w-72 flex-col gap-3 p-1">
+              <div class="bgc-seg">
+                <button
+                  type="button"
+                  :class="{ on: linkType === 'customer' }"
+                  @click="linkType = 'customer'"
+                >
+                  CRM 客户
+                </button>
+                <button
+                  type="button"
+                  :class="{ on: linkType === 'clue' }"
+                  @click="
+                    linkType = 'clue';
+                    searchClues('');
+                  "
+                >
+                  线索
+                </button>
+              </div>
+              <Select
+                v-if="linkType === 'customer'"
+                v-model:value="selectedCustomerId"
                 allow-clear
+                show-search
+                option-filter-prop="label"
+                placeholder="搜索并关联 CRM 客户…"
+                :options="customers.map((c) => ({ value: c.id, label: c.name }))"
+                class="w-full"
+                @change="
+                  () => {
+                    selectedClueId = undefined;
+                    if (selectedCustomerId) linkPopOpen = false;
+                  }
+                "
               />
-            </div>
-            <div class="bgc-field">
-              <label><span>LinkedIn 主页</span><small>选填</small></label>
-              <Input
-                v-model:value="form.linkedinUrl"
-                placeholder="linkedin.com/company/xxx"
+              <Select
+                v-else
+                v-model:value="selectedClueId"
                 allow-clear
+                show-search
+                :filter-option="false"
+                placeholder="输入线索名称搜索…"
+                :options="clues.map((c) => ({ value: c.id, label: c.name }))"
+                class="w-full"
+                @search="searchClues"
+                @change="
+                  () => {
+                    selectedCustomerId = undefined;
+                    if (selectedClueId) linkPopOpen = false;
+                  }
+                "
               />
+              <div class="text-[11.5px] leading-relaxed text-[#636366]">
+                关联后会自动带入该客户的电话、WhatsApp、邮箱、官网与历史聊天记录一并全网核验。
+              </div>
             </div>
           </template>
-        </div>
+          <button
+            type="button"
+            class="bgc-spot__ghost"
+            :class="{ on: Boolean(selectedCustomerId || selectedClueId) }"
+          >
+            <IconifyIcon icon="lucide:users" class="size-3.5" />
+            <span>关联客户</span>
+          </button>
+        </Popover>
 
         <button
           type="button"
-          class="bgc-submit"
+          class="bgc-spot__submit"
           :disabled="creating"
-          @click="start"
+          @click="start()"
         >
           <IconifyIcon
             :icon="creating ? 'lucide:loader-2' : 'lucide:sparkles'"
-            class="size-4"
+            class="size-3.5"
             :class="{ 'animate-spin': creating }"
           />
-          <span>{{ creating ? '正在创建背调任务…' : '开始 AI 深度背调' }}</span>
+          <span>{{ creating ? '启动中…' : '全网背调' }}</span>
         </button>
-
-        <div class="bgc-note">
-          <IconifyIcon icon="lucide:info" class="mt-0.5 size-3.5 shrink-0 text-[#007AFF]" />
-          <span>
-            没有官网的客户仅填 Facebook / LinkedIn 主页也可背调，AI 会分析主页简介与动态并标注社交来源。
-          </span>
-        </div>
       </div>
 
-      <!-- 历史背调列表 -->
-      <div class="bgc-card bgc-card--list">
+      <!-- 实时识别线索胶囊反馈 -->
+      <div v-if="detectedClues.length" class="bgc-spot__clues">
+        <span class="text-[11.5px] text-[#636366]">已识别线索：</span>
+        <span
+          v-for="(c, idx) in detectedClues"
+          :key="idx"
+          class="bgc-clue-pill"
+        >
+          <IconifyIcon :icon="c.icon" class="size-3" />
+          <b>{{ c.label }}</b>
+          <span class="max-w-[200px] truncate">{{ c.value }}</span>
+        </span>
+      </div>
+    </header>
+
+    <!-- 主体双栏：左 244px 纯净历史轨 + 右全宽决策报告 -->
+    <div class="bgc-body">
+      <aside class="bgc__left">
         <div class="bgc-list-head">
-          <span>背调记录</span>
+          <span class="font-semibold text-[#1D1D1F]">历史档案</span>
           <span class="bgc-count">{{ list.length }}</span>
         </div>
 
+        <div class="bgc-history-search">
+          <IconifyIcon icon="lucide:search" class="size-3.5 text-[#636366]" />
+          <input
+            v-model="historyKeyword"
+            type="search"
+            placeholder="筛选历史背调…"
+            aria-label="筛选历史背调"
+          />
+        </div>
+
         <div class="bgc-list-scroll">
-          <div v-if="list.length === 0" class="bgc-empty-mini">
-            <IconifyIcon icon="lucide:inbox" class="size-5 opacity-45" />
-            <span>暂无背调记录</span>
+          <div v-if="filteredList.length === 0" class="bgc-empty-mini">
+            <IconifyIcon icon="lucide:inbox" class="size-5 opacity-50" />
+            <span>{{ historyKeyword ? '没有匹配的记录' : '暂无背调记录' }}</span>
           </div>
 
-          <div
-            v-for="r in list"
+          <button
+            v-for="r in filteredList"
             :key="r.id"
+            type="button"
             class="bgc-item"
             :class="{ on: r.id === current?.id }"
             @click="open(r.id)"
@@ -460,14 +569,14 @@ onMounted(async () => {
             >
               {{ crmInitial(recordTitle(r)) }}
             </span>
-            <div class="min-w-0 flex-1">
-              <div class="flex items-center justify-between gap-2">
+            <div class="min-w-0 flex-1 text-left">
+              <div class="flex items-center justify-between gap-1.5">
                 <span class="bgc-item__title">{{ recordTitle(r) }}</span>
                 <span
                   v-if="r.status === 'running'"
                   class="ap-crm-pill ap-crm-pill--blue"
                 >
-                  进行中
+                  背调中
                 </span>
                 <span
                   v-else-if="r.status === 'failed'"
@@ -478,45 +587,96 @@ onMounted(async () => {
               </div>
               <div class="bgc-item__sub">
                 <span class="truncate">{{ recordSub(r) }}</span>
-                <span>· {{ fmtDateTime(r.createTime, 'MM-DD HH:mm') }}</span>
+                <span>· {{ fmtDateTime(r.createTime, 'MM-DD') }}</span>
               </div>
             </div>
-          </div>
+          </button>
         </div>
-      </div>
-    </aside>
+      </aside>
 
-    <!-- 右栏：背调报告主画布 -->
-    <section class="bgc__right">
-      <Spin
-        :spinning="loading || current?.status === 'running'"
-        :tip="
-          current?.status === 'running'
-            ? 'AI 正在抓取官网、联网检索并生成深度分析报告…'
-            : undefined
-        "
-      >
-        <div v-if="!current" class="bgc-empty-stage">
+      <!-- 右栏：全宽决策报告 -->
+      <section class="bgc__right">
+        <!-- 空态 -->
+        <div v-if="!current && !loading" class="bgc-empty-stage">
           <div class="bgc-empty-stage__orb">
             <IconifyIcon icon="lucide:radar" class="size-7" />
           </div>
-          <h3>全方位洞察海外买家底细</h3>
+          <h3>任意 1 条线索，AI 全网还原买家底细</h3>
           <p>
-            在左侧输入客户官网、公司名或社交主页，AI 将在 30 秒内为您还原买家类型（终端工厂 / 贸易商）、采购规模、痛点切入话术与报价付款建议。
+            只需在顶部粘贴买家电话 / WhatsApp、邮箱、公司名、官网或社交主页，AI 自动联网顺藤摸瓜抓取官网与公开情报，30 秒内输出定性结论、风险警报、报价建议与破冰话术。
           </p>
         </div>
 
-        <div v-else class="bgc-report">
-          <div v-if="current.status === 'failed'" class="bgc-banner is-error">
-            <IconifyIcon icon="lucide:octagon-alert" class="size-4 shrink-0" />
-            <span>背调未能完成：{{ current.reasonDetail || '请检查网址或稍后重试' }}</span>
-          </div>
-          <div v-else-if="current.reasonDetail" class="bgc-banner is-warn">
-            <IconifyIcon icon="lucide:triangle-alert" class="size-4 shrink-0" />
-            <span>{{ current.reasonDetail }}</span>
+        <!-- 正在全网背调 · 三阶段进度卡（不遮挡操作） -->
+        <div v-else-if="current?.status === 'running'" class="bgc-progress-card">
+          <div class="flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <span class="bgc-progress-orb">
+                <IconifyIcon icon="lucide:radar" class="size-5 animate-spin" />
+              </span>
+              <div>
+                <div class="text-[15px] font-bold text-[#1D1D1F]">
+                  正在全网深度背调「{{ recordTitle(current) }}」
+                </div>
+                <div class="mt-0.5 text-[12px] text-[#636366]">
+                  AI 正在串联多维线索、反查企业官网与公开商业情报… 已耗时 {{ elapsedSec }}s
+                </div>
+              </div>
+            </div>
           </div>
 
-          <!-- 报告主头卡 -->
+          <div class="bgc-steps">
+            <div
+              v-for="(label, idx) in [
+                '① 多线索全网定向反查（电话 / 邮箱 / 社媒）',
+                '② 自动发现并抓取企业官网与往来记录',
+                '③ 深度模型研判买家身份、风险与报价策略',
+              ]"
+              :key="label"
+              class="bgc-step"
+              :class="{
+                done: runningStage > idx,
+                active: runningStage === idx,
+              }"
+            >
+              <IconifyIcon
+                :icon="
+                  runningStage > idx
+                    ? 'lucide:check-circle-2'
+                    : runningStage === idx
+                      ? 'lucide:loader-2'
+                      : 'lucide:circle'
+                "
+                class="size-4 shrink-0"
+                :class="{ 'animate-spin': runningStage === idx }"
+              />
+              <span>{{ label }}</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 报告详情 -->
+        <div v-else-if="current" class="bgc-report">
+          <!-- 失败/警告提示条（带一键重试） -->
+          <div v-if="current.status === 'failed'" class="bgc-banner is-error">
+            <IconifyIcon icon="lucide:octagon-alert" class="size-4 shrink-0" />
+            <span class="flex-1">
+              背调未能完成：{{ current.reasonDetail || '请检查线索或稍后重试' }}
+            </span>
+            <button
+              type="button"
+              class="bgc-banner__btn"
+              @click="retryCurrent"
+            >
+              重新背调
+            </button>
+          </div>
+          <div v-else-if="current.reasonDetail" class="bgc-banner is-warn">
+            <IconifyIcon icon="lucide:info" class="size-4 shrink-0" />
+            <span class="flex-1">{{ current.reasonDetail }}</span>
+          </div>
+
+          <!-- ========== 第 1 段：10 秒定性结论卡 ========== -->
           <div v-if="rep" class="bgc-hero">
             <div class="bgc-hero__top">
               <div class="flex min-w-0 items-start gap-3.5">
@@ -536,21 +696,15 @@ onMounted(async () => {
                 </span>
                 <div class="min-w-0">
                   <h2 class="bgc-hero__name">
-                    {{ rep.companyName || current.companyName || '客户深度背调报告' }}
+                    {{ rep.companyName || current.companyName || '买家深度背调报告' }}
                   </h2>
                   <div class="mt-2 flex flex-wrap items-center gap-1.5">
                     <span
                       v-if="rep.buyerKind?.kind"
                       class="ap-crm-pill"
-                      :class="
-                        BUYER_KIND[rep.buyerKind.kind]?.pill ??
-                        'ap-crm-pill--gray'
-                      "
+                      :class="BUYER_KIND[rep.buyerKind.kind]?.pill ?? 'ap-crm-pill--gray'"
                     >
-                      {{
-                        BUYER_KIND[rep.buyerKind.kind]?.label ??
-                        rep.buyerKind.kind
-                      }}
+                      {{ BUYER_KIND[rep.buyerKind.kind]?.label ?? rep.buyerKind.kind }}
                     </span>
                     <span
                       v-if="rep.businessType"
@@ -568,9 +722,7 @@ onMounted(async () => {
                     <span
                       v-if="rep.confidence"
                       class="ap-crm-pill"
-                      :class="
-                        CONFIDENCE[rep.confidence]?.pill ?? 'ap-crm-pill--gray'
-                      "
+                      :class="CONFIDENCE[rep.confidence]?.pill ?? 'ap-crm-pill--gray'"
                     >
                       {{ CONFIDENCE[rep.confidence]?.label }}
                     </span>
@@ -579,6 +731,14 @@ onMounted(async () => {
               </div>
 
               <div class="bgc-hero__actions">
+                <button
+                  type="button"
+                  class="bgc-btn"
+                  @click="copyBrief"
+                >
+                  <IconifyIcon icon="lucide:copy" class="size-3.5" />
+                  <span>复制摘要</span>
+                </button>
                 <button
                   v-if="current.customerId"
                   type="button"
@@ -604,7 +764,7 @@ onMounted(async () => {
                   @click="apply"
                 >
                   <IconifyIcon icon="lucide:check" class="size-3.5" />
-                  <span>补充到客户资料</span>
+                  <span>同步到客户资料</span>
                 </button>
                 <Popconfirm
                   title="确认删除这份背调报告？"
@@ -620,91 +780,82 @@ onMounted(async () => {
               </div>
             </div>
 
+            <!-- 顶置风险警报条（有风险时首屏一眼可见） -->
+            <div v-if="rep.risks?.length" class="bgc-risk-strip">
+              <div class="bgc-risk-strip__head">
+                <IconifyIcon icon="lucide:triangle-alert" class="size-4 shrink-0" />
+                <span>签约与报价前风险提示（{{ rep.risks.length }}）</span>
+              </div>
+              <ul class="bgc-risk-strip__list">
+                <li v-for="(rk, i) in rep.risks" :key="i">{{ rk }}</li>
+              </ul>
+            </div>
+
             <!-- 核心综述 -->
             <div v-if="rep.summary" class="bgc-summary">
               <div class="bgc-summary__tag">
                 <IconifyIcon icon="lucide:sparkles" class="size-3.5" />
-                <span>AI 核心综述</span>
+                <span>10 秒核心研判</span>
               </div>
               <p>{{ rep.summary }}</p>
             </div>
 
-            <!-- 买家定性与最近采购情报 -->
+            <!-- 紧凑画像属性格 -->
             <div class="bgc-kv-grid">
-              <div class="bgc-kv-item bgc-kv-item--span">
-                <div class="bgc-kv-label">买家身份研判（贸易商 vs 终端工厂）</div>
-                <div class="bgc-kv-val">
-                  <b>
-                    {{
-                      rep.buyerKind?.kind
-                        ? (BUYER_KIND[rep.buyerKind.kind]?.label ??
-                          rep.buyerKind.kind)
-                        : '待核实'
-                    }}
-                  </b>
-                  <span v-if="rep.buyerKind?.reason" class="text-[#6E6E73]">
-                    — {{ rep.buyerKind.reason }}
-                  </span>
-                </div>
+              <div v-if="rep.buyerKind?.reason" class="bgc-kv-item bgc-kv-item--span">
+                <div class="bgc-kv-label">身份定性依据</div>
+                <div class="bgc-kv-val">{{ rep.buyerKind.reason }}</div>
               </div>
 
-              <div class="bgc-kv-item bgc-kv-item--span">
+              <div
+                v-if="
+                  rep.purchasing &&
+                  (rep.purchasing.suppliers?.length ||
+                    rep.purchasing.products?.length ||
+                    rep.purchasing.volume)
+                "
+                class="bgc-kv-item bgc-kv-item--span"
+              >
                 <div class="bgc-kv-label">近期采购线索</div>
                 <div class="bgc-kv-val">
-                  <template
-                    v-if="
-                      rep.purchasing &&
-                      (rep.purchasing.suppliers?.length ||
-                        rep.purchasing.products?.length ||
-                        rep.purchasing.volume)
-                    "
-                  >
-                    <div class="flex flex-wrap gap-x-5 gap-y-1">
-                      <span v-if="rep.purchasing.suppliers?.length">
-                        <b>采购来源：</b>{{ rep.purchasing.suppliers.join('、') }}
-                      </span>
-                      <span v-if="rep.purchasing.products?.length">
-                        <b>采购品类：</b>{{ rep.purchasing.products.join('、') }}
-                      </span>
-                      <span v-if="rep.purchasing.volume">
-                        <b>预估采购量：</b>{{ rep.purchasing.volume }}
-                      </span>
-                    </div>
-                    <div
-                      v-if="rep.purchasing.basis"
-                      class="mt-1 text-xs text-[#86868B]"
-                    >
-                      研判依据：{{ rep.purchasing.basis }}
-                    </div>
-                  </template>
-                  <span v-else class="text-[#8E8E93]">暂无公开采购记录</span>
+                  <div class="flex flex-wrap gap-x-5 gap-y-1">
+                    <span v-if="rep.purchasing.suppliers?.length">
+                      <b>采购来源：</b>{{ rep.purchasing.suppliers.join('、') }}
+                    </span>
+                    <span v-if="rep.purchasing.products?.length">
+                      <b>采购品类：</b>{{ rep.purchasing.products.join('、') }}
+                    </span>
+                    <span v-if="rep.purchasing.volume">
+                      <b>预估采购量：</b>{{ rep.purchasing.volume }}
+                    </span>
+                  </div>
+                  <div v-if="rep.purchasing.basis" class="mt-1 text-xs text-[#636366]">
+                    依据：{{ rep.purchasing.basis }}
+                  </div>
                 </div>
               </div>
 
-              <div class="bgc-kv-item">
+              <div v-if="rep.mainProducts?.length" class="bgc-kv-item">
                 <div class="bgc-kv-label">主营产品</div>
-                <div class="bgc-kv-val">
-                  {{ rep.mainProducts?.join('、') || '—' }}
-                </div>
+                <div class="bgc-kv-val">{{ rep.mainProducts.join('、') }}</div>
               </div>
-              <div class="bgc-kv-item">
+              <div v-if="rep.markets?.length" class="bgc-kv-item">
                 <div class="bgc-kv-label">覆盖市场</div>
-                <div class="bgc-kv-val">
-                  {{ rep.markets?.join('、') || '—' }}
-                </div>
+                <div class="bgc-kv-val">{{ rep.markets.join('、') }}</div>
               </div>
-              <div class="bgc-kv-item">
+              <div v-if="rep.scale" class="bgc-kv-item">
                 <div class="bgc-kv-label">企业规模线索</div>
-                <div class="bgc-kv-val">{{ rep.scale || '—' }}</div>
+                <div class="bgc-kv-val">{{ rep.scale }}</div>
               </div>
-              <div class="bgc-kv-item">
+              <div v-if="rep.certifications?.length" class="bgc-kv-item">
                 <div class="bgc-kv-label">行业认证资质</div>
-                <div class="bgc-kv-val">
-                  {{ rep.certifications?.join('、') || '—' }}
-                </div>
+                <div class="bgc-kv-val">{{ rep.certifications.join('、') }}</div>
               </div>
-              <div class="bgc-kv-item">
-                <div class="bgc-kv-label">官网与社媒主页</div>
+              <div
+                v-if="current.website || current.facebookUrl || current.linkedinUrl"
+                class="bgc-kv-item"
+              >
+                <div class="bgc-kv-label">官网与社媒</div>
                 <div class="bgc-kv-val flex flex-wrap gap-2">
                   <a
                     v-if="current.website"
@@ -734,34 +885,20 @@ onMounted(async () => {
                   >
                     <span>LinkedIn ↗</span>
                   </a>
-                  <span
-                    v-if="
-                      !current.website &&
-                      !current.facebookUrl &&
-                      !current.linkedinUrl
-                    "
-                    class="text-[#8E8E93]"
-                  >
-                    —
-                  </span>
                 </div>
               </div>
-              <div class="bgc-kv-item">
+              <div v-if="rep.companyContacts?.length" class="bgc-kv-item">
                 <div class="bgc-kv-label">公开联系方式</div>
-                <div class="bgc-kv-val">
-                  {{ rep.companyContacts?.join('；') || '—' }}
-                </div>
+                <div class="bgc-kv-val">{{ rep.companyContacts.join('；') }}</div>
               </div>
             </div>
           </div>
 
-          <!-- 三列核心商务建议（报价 / 付款 / 推荐产品） -->
+          <!-- ========== 第 2 段：外贸商务行动区（报价 / 付款 / 破冰话术一键复制） ========== -->
           <div
             v-if="
               rep &&
-              (rep.quoteAdvice ||
-                rep.paymentAdvice ||
-                rep.recommendedProducts?.length)
+              (rep.quoteAdvice || rep.paymentAdvice || rep.talkingPoints?.length)
             "
             class="bgc-advice-grid"
           >
@@ -792,25 +929,46 @@ onMounted(async () => {
             <div class="bgc-subcard">
               <div class="bgc-subcard__head">
                 <span class="bgc-subcard__icon is-purple">
-                  <IconifyIcon icon="lucide:package-check" class="size-4" />
+                  <IconifyIcon icon="lucide:message-circle-heart" class="size-4" />
                 </span>
-                <span>推荐主推产品</span>
+                <span>破冰沟通切入点</span>
               </div>
-              <ul v-if="rep.recommendedProducts?.length" class="bgc-bullets">
-                <li v-for="(p, i) in rep.recommendedProducts" :key="i">
-                  <b>{{ p.name }}</b>
-                  <span v-if="p.reason" class="text-[#6E6E73]">
-                    ：{{ p.reason }}
-                  </span>
+              <ul v-if="rep.talkingPoints?.length" class="bgc-talk-list">
+                <li v-for="(tp, i) in rep.talkingPoints" :key="i">
+                  <span class="flex-1">{{ tp }}</span>
+                  <button
+                    type="button"
+                    class="bgc-copy-mini"
+                    title="复制这条切入话术"
+                    @click="copyText(tp, '已复制破冰切入点')"
+                  >
+                    <IconifyIcon icon="lucide:copy" class="size-3" />
+                  </button>
                 </li>
               </ul>
-              <p v-else class="bgc-subcard__empty">知识库暂无直接匹配的产品</p>
+              <p v-else class="bgc-subcard__empty">暂无建议切入话术</p>
             </div>
           </div>
 
-          <!-- 六维深度洞察卡片 -->
-          <div v-if="rep" class="bgc-insight-grid">
-            <div v-for="s in sections" :key="s.key" class="bgc-subcard">
+          <!-- 推荐主推产品（有内容才展示） -->
+          <div v-if="rep?.recommendedProducts?.length" class="bgc-subcard">
+            <div class="bgc-subcard__head">
+              <span class="bgc-subcard__icon is-blue">
+                <IconifyIcon icon="lucide:package-check" class="size-4" />
+              </span>
+              <span>推荐主推我方产品</span>
+            </div>
+            <ul class="bgc-bullets">
+              <li v-for="(p, i) in rep.recommendedProducts" :key="i">
+                <b>{{ p.name }}</b>
+                <span v-if="p.reason" class="text-[#636366]">：{{ p.reason }}</span>
+              </li>
+            </ul>
+          </div>
+
+          <!-- ========== 第 3 段：按需展示深度洞察（不渲染空卡片墙） ========== -->
+          <div v-if="filledSections.length" class="bgc-insight-grid">
+            <div v-for="s in filledSections" :key="s.key" class="bgc-subcard">
               <div class="bgc-subcard__head">
                 <span class="bgc-subcard__icon" :class="`is-${s.tint}`">
                   <IconifyIcon :icon="s.icon" class="size-4" />
@@ -820,11 +978,17 @@ onMounted(async () => {
                   <small>{{ s.tip }}</small>
                 </div>
               </div>
-              <ul v-if="rep[s.key]?.length" class="bgc-bullets">
-                <li v-for="(x, i) in rep[s.key]" :key="i">{{ x }}</li>
+              <ul class="bgc-bullets">
+                <li v-for="(x, i) in rep?.[s.key]" :key="i">{{ x }}</li>
               </ul>
-              <p v-else class="bgc-subcard__empty">暂无明显线索</p>
             </div>
+          </div>
+
+          <div
+            v-if="rep && emptySectionTitles.length"
+            class="px-1 text-[12px] text-[#636366]"
+          >
+            暂未检索到公开线索的维度：{{ emptySectionTitles.join('、') }}
           </div>
 
           <!-- 参考来源溯源 -->
@@ -852,9 +1016,7 @@ onMounted(async () => {
                     <span
                       v-if="src.type"
                       class="ap-crm-pill"
-                      :class="
-                        SOURCE_TYPE[src.type]?.pill ?? 'ap-crm-pill--gray'
-                      "
+                      :class="SOURCE_TYPE[src.type]?.pill ?? 'ap-crm-pill--gray'"
                     >
                       {{ SOURCE_TYPE[src.type]?.label ?? src.type }}
                     </span>
@@ -864,15 +1026,15 @@ onMounted(async () => {
                   </div>
                   <IconifyIcon
                     icon="lucide:arrow-up-right"
-                    class="size-3.5 shrink-0 text-[#8E8E93]"
+                    class="size-3.5 shrink-0 text-[#636366]"
                   />
                 </div>
-                <div class="mt-1 truncate text-[11.5px] text-[#007AFF]">
+                <div class="mt-1 truncate text-[11.5px] text-[#0071E3]">
                   {{ src.url }}
                 </div>
                 <div
                   v-if="src.snippet"
-                  class="mt-1 line-clamp-2 text-xs leading-5 text-[#6E6E73]"
+                  class="mt-1 line-clamp-2 text-xs leading-5 text-[#636366]"
                 >
                   {{ src.snippet }}
                 </div>
@@ -880,90 +1042,202 @@ onMounted(async () => {
             </div>
           </div>
         </div>
-      </Spin>
-    </section>
+      </section>
+    </div>
   </div>
 </template>
 
 <style scoped>
 .bgc {
   display: flex;
-  gap: 16px;
-  height: 100%;
-  padding: 16px 18px;
-}
-
-.bgc__left {
-  display: flex;
-  flex: 0 0 332px;
   flex-direction: column;
   gap: 14px;
+  height: 100%;
   min-height: 0;
+  padding: 14px 18px 16px;
 }
 
-.bgc__right {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  overflow-y: auto;
-}
-
-.bgc-card {
-  background: rgb(255 255 255 / 88%);
-  border-radius: 18px;
-  box-shadow: var(--ap-shadow-rest);
-  backdrop-filter: blur(20px) saturate(165%);
-}
-
-.bgc-card--form {
-  padding: 16px;
-}
-
-.bgc-card--list {
+/* 顶部 Spotlight 万能线索输入条 */
+.bgc-spot {
+  flex: none;
   display: flex;
-  flex: 1;
   flex-direction: column;
-  min-height: 180px;
-  padding: 14px 12px;
-  overflow: hidden;
+  gap: 8px;
 }
 
-.bgc-card__head {
+.bgc-spot__bar {
   display: flex;
-  gap: 10px;
+  gap: 8px;
   align-items: center;
-  margin-bottom: 14px;
+  padding: 6px 8px 6px 12px;
+  background: rgb(255 255 255 / 94%);
+  border: 0.5px solid rgb(60 60 67 / 12%);
+  border-radius: 16px;
+  box-shadow: 0 2px 12px rgb(15 23 42 / 5%);
+  backdrop-filter: blur(20px);
+  transition:
+    border-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 160ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-.bgc-card__badge {
+.bgc-spot__bar:focus-within {
+  border-color: rgb(0 113 227 / 45%);
+  box-shadow:
+    0 0 0 3px rgb(0 113 227 / 14%),
+    0 4px 16px rgb(15 23 42 / 7%);
+}
+
+.bgc-spot__icon {
   display: grid;
   flex: none;
   place-items: center;
-  width: 34px;
+  width: 30px;
+  height: 30px;
+  color: #0071e3;
+  background: rgb(0 113 227 / 10%);
+  border-radius: 9px;
+}
+
+.bgc-spot__input {
+  flex: 1;
+  min-width: 0;
   height: 34px;
-  color: #fff;
-  background: linear-gradient(135deg, #5856d6 0%, #007aff 100%);
-  border-radius: 10px;
-  box-shadow: 0 3px 10px rgb(0 122 255 / 24%);
-}
-
-.bgc-card__title {
-  font-size: 15px;
-  font-weight: 700;
+  font-size: 13.5px;
   color: #1d1d1f;
+  background: transparent;
+  border: 0;
+  outline: none;
 }
 
-.bgc-card__sub {
+.bgc-spot__input::placeholder {
+  color: #636366;
+}
+
+.bgc-link-chip {
+  display: inline-flex;
+  flex: none;
+  gap: 5px;
+  align-items: center;
+  height: 28px;
+  padding: 0 6px 0 9px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #0071e3;
+  background: #e8f2ff;
+  border-radius: 999px;
+}
+
+.bgc-link-chip__x {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  color: #0071e3;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 50%;
+}
+
+.bgc-link-chip__x:hover {
+  background: rgb(0 113 227 / 14%);
+}
+
+.bgc-spot__ghost {
+  display: inline-flex;
+  flex: none;
+  gap: 5px;
+  align-items: center;
+  height: 34px;
+  padding: 0 11px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #3a3a3c;
+  cursor: pointer;
+  background: #f2f2f7;
+  border: 0;
+  border-radius: 10px;
+  transition:
+    background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.bgc-spot__ghost:hover,
+.bgc-spot__ghost.on {
+  color: #0071e3;
+  background: #e8f2ff;
+}
+
+.bgc-spot__ghost:active {
+  transform: scale(0.97);
+}
+
+.bgc-spot__submit {
+  display: inline-flex;
+  flex: none;
+  gap: 6px;
+  align-items: center;
+  height: 34px;
+  padding: 0 15px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #fff;
+  cursor: pointer;
+  background: #0071e3;
+  border: 0;
+  border-radius: 10px;
+  box-shadow: 0 2px 8px rgb(0 113 227 / 26%);
+  transition:
+    background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 140ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 160ms ease;
+}
+
+.bgc-spot__submit:hover:not(:disabled) {
+  background: #0066cc;
+}
+
+.bgc-spot__submit:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.bgc-spot__submit:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.bgc-spot__clues {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  padding: 0 4px;
+  animation: bgcFadeIn 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.bgc-clue-pill {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  padding: 2px 9px;
   font-size: 11.5px;
-  color: #86868b;
+  color: #1d1d1f;
+  background: rgb(255 255 255 / 92%);
+  border: 0.5px solid rgb(0 113 227 / 22%);
+  border-radius: 999px;
+}
+
+.bgc-clue-pill b {
+  font-weight: 600;
+  color: #0071e3;
 }
 
 .bgc-seg {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 2px;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 3px;
   padding: 3px;
-  margin-bottom: 12px;
   background: #f2f3f7;
   border-radius: 10px;
 }
@@ -990,113 +1264,79 @@ onMounted(async () => {
   box-shadow: 0 1px 4px rgb(0 0 0 / 8%);
 }
 
-.bgc-fields {
+/* 主体双栏 */
+.bgc-body {
   display: flex;
+  flex: 1;
+  gap: 14px;
+  min-height: 0;
+}
+
+.bgc__left {
+  display: flex;
+  flex: 0 0 244px;
   flex-direction: column;
   gap: 10px;
-}
-
-.bgc-field {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.bgc-field label {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 12px;
-  font-weight: 600;
-  color: #3a3a3c;
-}
-
-.bgc-field label small {
-  font-size: 11px;
-  font-weight: 400;
-  color: #8e8e93;
-}
-
-.bgc-social-toggle {
-  display: inline-flex;
-  gap: 4px;
-  align-items: center;
-  align-self: flex-start;
-  padding: 2px 0;
-  font-size: 12px;
-  font-weight: 500;
-  color: #007aff;
-  cursor: pointer;
-  background: transparent;
-  border: 0;
-}
-
-.bgc-submit {
-  display: flex;
-  gap: 7px;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  height: 38px;
-  margin-top: 14px;
-  font-size: 13.5px;
-  font-weight: 600;
-  color: #fff;
-  cursor: pointer;
-  background: linear-gradient(135deg, #5856d6 0%, #007aff 100%);
-  border: 0;
-  border-radius: 11px;
-  box-shadow:
-    inset 0 0.5px 0 rgb(255 255 255 / 28%),
-    0 4px 12px rgb(0 122 255 / 24%);
-  transition:
-    transform var(--ap-dur-fast) var(--ap-ease),
-    opacity var(--ap-dur-fast);
-}
-
-.bgc-submit:active:not(:disabled) {
-  transform: scale(0.98);
-}
-
-.bgc-submit:disabled {
-  cursor: not-allowed;
-  opacity: 0.65;
-}
-
-.bgc-note {
-  display: flex;
-  gap: 7px;
-  align-items: flex-start;
-  padding: 9px 11px;
-  margin-top: 10px;
-  font-size: 11.5px;
-  line-height: 1.5;
-  color: #6e6e73;
-  background: #f5f6fa;
-  border-radius: 10px;
+  min-height: 0;
+  padding: 14px 10px 10px;
+  background: rgb(255 255 255 / 88%);
+  border: 0.5px solid rgb(60 60 67 / 9%);
+  border-radius: 18px;
+  box-shadow: var(--ap-shadow-rest);
+  backdrop-filter: blur(20px);
 }
 
 .bgc-list-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 6px 8px;
-  font-size: 12.5px;
-  font-weight: 700;
-  color: #1d1d1f;
+  padding: 0 4px;
+  font-size: 13px;
 }
 
 .bgc-count {
   padding: 1px 7px;
   font-size: 11px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
-  color: #6e6e73;
-  background: #f2f3f7;
+  color: #636366;
+  background: #f2f2f7;
   border-radius: 999px;
 }
 
-.bgc-list-scroll {
+.bgc-history-search {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  height: 32px;
+  padding: 0 9px;
+  background: #f2f3f7;
+  border-radius: 9px;
+}
+
+.bgc-history-search:focus-within {
+  box-shadow: 0 0 0 2px rgb(0 113 227 / 22%);
+}
+
+.bgc-history-search input {
   flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: #1d1d1f;
+  background: transparent;
+  border: 0;
+  outline: none;
+}
+
+.bgc-history-search input::placeholder {
+  color: #636366;
+}
+
+.bgc-list-scroll {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
   min-height: 0;
   overflow-y: auto;
 }
@@ -1106,22 +1346,24 @@ onMounted(async () => {
   flex-direction: column;
   gap: 6px;
   align-items: center;
-  padding: 28px 12px;
+  padding: 36px 8px;
   font-size: 12px;
-  color: #8e8e93;
+  color: #636366;
 }
 
 .bgc-item {
   display: flex;
-  gap: 10px;
+  gap: 9px;
   align-items: center;
-  padding: 8px 10px;
-  margin-bottom: 3px;
+  width: 100%;
+  padding: 9px;
   cursor: pointer;
+  background: transparent;
+  border: 0;
   border-radius: 12px;
   transition:
-    background-color var(--ap-dur-fast),
-    box-shadow var(--ap-dur-fast);
+    background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 160ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .bgc-item:hover:not(.on) {
@@ -1129,15 +1371,13 @@ onMounted(async () => {
 }
 
 .bgc-item.on {
-  background: #fff;
-  box-shadow:
-    0 2px 8px rgb(15 23 42 / 7%),
-    0 0 0 1px rgb(0 122 255 / 22%);
+  background: #f0f6ff;
+  box-shadow: inset 0 0 0 1px rgb(0 113 227 / 22%);
 }
 
 .bgc-item__title {
   overflow: hidden;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
   color: #1d1d1f;
   text-overflow: ellipsis;
@@ -1145,28 +1385,36 @@ onMounted(async () => {
 }
 
 .bgc-item.on .bgc-item__title {
-  color: #007aff;
+  color: #0071e3;
 }
 
 .bgc-item__sub {
   display: flex;
   gap: 4px;
-  align-items: center;
   margin-top: 2px;
   font-size: 11px;
-  color: #8e8e93;
+  color: #636366;
 }
 
-/* 右侧空状态 */
+/* 右栏全宽报告 */
+.bgc__right {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
 .bgc-empty-stage {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  min-height: 440px;
+  min-height: 420px;
   padding: 40px 28px;
   text-align: center;
-  background: rgb(255 255 255 / 82%);
+  background: rgb(255 255 255 / 88%);
+  border: 0.5px solid rgb(60 60 67 / 9%);
   border-radius: 20px;
   box-shadow: var(--ap-shadow-rest);
 }
@@ -1176,44 +1424,95 @@ onMounted(async () => {
   place-items: center;
   width: 58px;
   height: 58px;
-  margin-bottom: 14px;
-  color: #fff;
-  background: linear-gradient(135deg, #5856d6 0%, #007aff 100%);
+  margin-bottom: 16px;
+  color: #0071e3;
+  background: #e8f2ff;
   border-radius: 18px;
-  box-shadow: 0 8px 24px rgb(0 122 255 / 24%);
 }
 
 .bgc-empty-stage h3 {
-  margin: 0;
-  font-size: 19px;
+  margin: 0 0 8px;
+  font-size: 17px;
   font-weight: 700;
   color: #1d1d1f;
 }
 
 .bgc-empty-stage p {
   max-width: 480px;
-  margin: 8px 0 0;
-  font-size: 13.5px;
+  margin: 0;
+  font-size: 13px;
   line-height: 1.65;
-  color: #6e6e73;
+  color: #636366;
 }
 
-/* 报告主体 */
+/* 30 秒内联阶段进度卡 */
+.bgc-progress-card {
+  padding: 22px 24px;
+  background: #fff;
+  border: 0.5px solid rgb(0 113 227 / 18%);
+  border-radius: 20px;
+  box-shadow: var(--ap-shadow-rest);
+  animation: bgcFadeIn 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.bgc-progress-orb {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  color: #0071e3;
+  background: #e8f2ff;
+  border-radius: 12px;
+}
+
+.bgc-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 18px;
+}
+
+.bgc-step {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 10px 13px;
+  font-size: 13px;
+  color: #636366;
+  background: #f7f8fb;
+  border-radius: 11px;
+  transition:
+    background-color 200ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.bgc-step.active {
+  font-weight: 600;
+  color: #0071e3;
+  background: #eef5ff;
+}
+
+.bgc-step.done {
+  color: #1e7e34;
+  background: #eaf9ee;
+}
+
 .bgc-report {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  padding-bottom: 24px;
+  padding-bottom: 16px;
+  animation: bgcFadeIn 200ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .bgc-banner {
   display: flex;
-  gap: 8px;
+  gap: 9px;
   align-items: center;
-  padding: 12px 16px;
-  font-size: 13px;
-  font-weight: 500;
-  border-radius: 14px;
+  padding: 11px 14px;
+  font-size: 12.5px;
+  border-radius: 13px;
 }
 
 .bgc-banner.is-error {
@@ -1222,13 +1521,27 @@ onMounted(async () => {
 }
 
 .bgc-banner.is-warn {
-  color: #b25e00;
+  color: #9a4400;
   background: #fff4e0;
+}
+
+.bgc-banner__btn {
+  flex: none;
+  height: 26px;
+  padding: 0 11px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #fff;
+  cursor: pointer;
+  background: #d70015;
+  border: 0;
+  border-radius: 999px;
 }
 
 .bgc-hero {
   padding: 20px 22px;
   background: #fff;
+  border: 0.5px solid rgb(60 60 67 / 9%);
   border-radius: 20px;
   box-shadow: var(--ap-shadow-rest);
 }
@@ -1236,7 +1549,7 @@ onMounted(async () => {
 .bgc-hero__top {
   display: flex;
   flex-wrap: wrap;
-  gap: 14px;
+  gap: 12px;
   align-items: flex-start;
   justify-content: space-between;
 }
@@ -1244,12 +1557,13 @@ onMounted(async () => {
 .bgc-hero__avatar {
   width: 44px;
   height: 44px;
-  font-size: 18px;
+  font-size: 17px;
+  border-radius: 13px;
 }
 
 .bgc-hero__name {
   margin: 0;
-  font-size: 20px;
+  font-size: 19px;
   font-weight: 700;
   line-height: 1.25;
   color: #1d1d1f;
@@ -1259,7 +1573,7 @@ onMounted(async () => {
 .bgc-hero__actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 7px;
   align-items: center;
 }
 
@@ -1267,22 +1581,23 @@ onMounted(async () => {
   display: inline-flex;
   gap: 5px;
   align-items: center;
-  height: 32px;
+  height: 31px;
   padding: 0 12px;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
-  color: #3a3a3c;
+  color: #1d1d1f;
   cursor: pointer;
-  background: #f2f3f7;
+  background: #f2f2f7;
   border: 0;
   border-radius: 999px;
   transition:
-    background-color var(--ap-dur-fast),
-    transform var(--ap-dur-fast);
+    background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 120ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .bgc-btn:hover {
-  background: #e6e8ef;
+  background: #e5e5ea;
 }
 
 .bgc-btn:active {
@@ -1291,12 +1606,11 @@ onMounted(async () => {
 
 .bgc-btn--primary {
   color: #fff;
-  background: linear-gradient(180deg, #1a88ff 0%, #007aff 100%);
-  box-shadow: 0 2px 8px rgb(0 122 255 / 24%);
+  background: #0071e3;
 }
 
 .bgc-btn--primary:hover {
-  background: linear-gradient(180deg, #2b92ff 0%, #0a84ff 100%);
+  background: #0066cc;
 }
 
 .bgc-btn--danger {
@@ -1305,44 +1619,70 @@ onMounted(async () => {
 }
 
 .bgc-btn--danger:hover {
-  background: #ffdcd9;
+  background: #ffd9d6;
+}
+
+/* 顶置风险警报条 */
+.bgc-risk-strip {
+  padding: 12px 15px;
+  margin-top: 14px;
+  background: #fff5f4;
+  border: 0.5px solid rgb(215 0 21 / 22%);
+  border-radius: 12px;
+}
+
+.bgc-risk-strip__head {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 6px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #d70015;
+}
+
+.bgc-risk-strip__list {
+  padding-left: 18px;
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: #3a3a3c;
 }
 
 .bgc-summary {
-  padding: 14px 16px;
-  margin-top: 16px;
-  background: linear-gradient(135deg, #f5f3ff 0%, #eff6ff 100%);
+  padding: 13px 15px;
+  margin-top: 14px;
+  background: linear-gradient(180deg, #f5f9ff 0%, #f0f6ff 100%);
+  border: 0.5px solid rgb(0 113 227 / 14%);
   border-radius: 14px;
-  box-shadow: inset 0 0 0 0.5px rgb(88 86 214 / 14%);
 }
 
 .bgc-summary__tag {
   display: inline-flex;
   gap: 5px;
   align-items: center;
-  margin-bottom: 6px;
+  margin-bottom: 5px;
   font-size: 11.5px;
   font-weight: 700;
-  color: #5856d6;
+  color: #0071e3;
 }
 
 .bgc-summary p {
   margin: 0;
   font-size: 13.5px;
-  line-height: 1.7;
+  line-height: 1.65;
   color: #1d1d1f;
 }
 
-/* iOS 分组档案键值网格 */
 .bgc-kv-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
   margin-top: 14px;
 }
 
 .bgc-kv-item {
-  padding: 11px 14px;
+  padding: 10px 12px;
   background: #f7f8fb;
   border-radius: 12px;
 }
@@ -1352,13 +1692,13 @@ onMounted(async () => {
 }
 
 .bgc-kv-label {
+  margin-bottom: 3px;
   font-size: 11.5px;
   font-weight: 600;
-  color: #86868b;
+  color: #636366;
 }
 
 .bgc-kv-val {
-  margin-top: 4px;
   font-size: 13px;
   line-height: 1.55;
   color: #1d1d1f;
@@ -1368,84 +1708,86 @@ onMounted(async () => {
   display: inline-flex;
   gap: 4px;
   align-items: center;
-  padding: 2px 9px;
-  font-size: 12px;
-  font-weight: 500;
-  color: #007aff;
-  background: #e8f2ff;
-  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #0071e3;
+  text-decoration: none;
 }
 
-/* 策略三栏与六维洞察 */
-.bgc-advice-grid,
-.bgc-insight-grid {
+.bgc-ext-link:hover {
+  text-decoration: underline;
+}
+
+/* 商务行动三列卡片 */
+.bgc-advice-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
 }
 
+.bgc-insight-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
 .bgc-subcard {
-  padding: 16px 18px;
+  padding: 16px;
   background: #fff;
-  border-radius: 16px;
+  border: 0.5px solid rgb(60 60 67 / 9%);
+  border-radius: 18px;
   box-shadow: var(--ap-shadow-rest);
 }
 
 .bgc-subcard__head {
   display: flex;
-  gap: 10px;
+  gap: 9px;
   align-items: center;
   margin-bottom: 10px;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 700;
   color: #1d1d1f;
 }
 
 .bgc-subcard__head small {
   display: block;
-  margin-top: 1px;
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 400;
-  color: #86868b;
+  color: #636366;
 }
 
 .bgc-subcard__icon {
   display: grid;
   flex: none;
   place-items: center;
-  width: 32px;
-  height: 32px;
+  width: 30px;
+  height: 30px;
   border-radius: 9px;
 }
 
 .bgc-subcard__icon.is-blue {
-  color: #007aff;
+  color: #0071e3;
   background: #e8f2ff;
 }
 
 .bgc-subcard__icon.is-green {
-  color: #1f9d4c;
+  color: #1e7e34;
   background: #eaf9ee;
 }
 
 .bgc-subcard__icon.is-purple {
-  color: #af52de;
-  background: #f5ebfc;
+  color: #6d28d9;
+  background: #f3eefe;
 }
 
 .bgc-subcard__icon.is-amber {
-  color: #d97706;
+  color: #9a4400;
   background: #fff4e0;
 }
 
 .bgc-subcard__icon.is-indigo {
-  color: #5856d6;
+  color: #4f46e5;
   background: #ededfc;
-}
-
-.bgc-subcard__icon.is-red {
-  color: #d70015;
-  background: #ffeceb;
 }
 
 .bgc-subcard__text {
@@ -1459,6 +1801,51 @@ onMounted(async () => {
   margin: 0;
   font-size: 12.5px;
   color: #636366;
+}
+
+/* 破冰话术列表 + 一键复制 */
+.bgc-talk-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.bgc-talk-list li {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 8px 10px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: #1d1d1f;
+  background: #f7f8fb;
+  border-radius: 10px;
+}
+
+.bgc-copy-mini {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  color: #636366;
+  cursor: pointer;
+  background: #fff;
+  border: 0.5px solid rgb(60 60 67 / 12%);
+  border-radius: 7px;
+  transition:
+    color 140ms ease,
+    background-color 140ms ease,
+    border-color 140ms ease;
+}
+
+.bgc-copy-mini:hover {
+  color: #0071e3;
+  background: #e8f2ff;
+  border-color: rgb(0 113 227 / 28%);
 }
 
 .bgc-bullets {
@@ -1514,6 +1901,11 @@ onMounted(async () => {
   box-shadow: inset 0 0 0 1px rgb(0 113 227 / 24%);
 }
 
+.bgc ::selection {
+  color: #1d1d1f;
+  background: rgb(0 113 227 / 16%);
+}
+
 .bgc button:focus-visible {
   outline: 2px solid #0071e3;
   outline-offset: 2px;
@@ -1540,33 +1932,58 @@ onMounted(async () => {
   background: rgb(60 60 67 / 32%);
 }
 
-@media (width <= 1200px) {
+@keyframes bgcFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (width <= 1160px) {
   .bgc-advice-grid,
-  .bgc-insight-grid {
+  .bgc-kv-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
-@media (width <= 960px) {
-  .bgc {
+@media (width <= 860px) {
+  .bgc-body {
     flex-direction: column;
     overflow-y: auto;
   }
 
   .bgc__left {
     flex: none;
-    width: 100%;
+    max-height: 220px;
   }
 
   .bgc__right {
     overflow: visible;
   }
 
-  .bgc-kv-grid,
   .bgc-advice-grid,
   .bgc-insight-grid,
+  .bgc-kv-grid,
   .bgc-sources {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bgc-spot__clues,
+  .bgc-progress-card,
+  .bgc-report {
+    animation: none;
+  }
+
+  .bgc-spot__ghost:active,
+  .bgc-spot__submit:active,
+  .bgc-btn:active {
+    transform: none;
   }
 }
 </style>

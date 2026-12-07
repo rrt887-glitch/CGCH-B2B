@@ -61,6 +61,21 @@ public class ChannelResearchService {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("yyyy-MM-dd");
     private static final int SNIPPET = 240;
+    private static final java.util.regex.Pattern EMAIL_PATTERN =
+            java.util.regex.Pattern.compile("[A-Za-z0-9._%+\\-]+@[A-Za-z0-9.\\-]+\\.[A-Za-z]{2,}");
+    private static final java.util.regex.Pattern URL_PATTERN =
+            java.util.regex.Pattern.compile("(?i)(?:https?://)?(?:www\\.)?[a-z0-9\\-]+(?:\\.[a-z0-9\\-]+)+(?:/[^\\s,，;；]*)?");
+    private static final java.util.regex.Pattern PHONE_PATTERN =
+            java.util.regex.Pattern.compile("(?:\\+?\\d{1,3}[\\s\\-.]?)?(?:\\(?\\d{2,4}\\)?[\\s\\-.]?)?\\d{3,4}[\\s\\-.]?\\d{3,5}");
+    private static final Set<String> NON_OFFICIAL_HOSTS = Set.of(
+            "linkedin.com", "facebook.com", "instagram.com", "twitter.com", "x.com", "youtube.com",
+            "tiktok.com", "wikipedia.org", "alibaba.com", "made-in-china.com", "globalsources.com",
+            "dnb.com", "zoominfo.com", "crunchbase.com", "yellowpages.com", "yelp.com",
+            "panjiva.com", "importyeti.com", "volza.com", "importgenius.com", "kompass.com",
+            "bloomberg.com", "reuters.com", "amazon.com", "ebay.com", "reddit.com", "quora.com"
+    );
+
+    private record ResearchClues(String email, String phone, String rawQuery) {}
 
     private final ExecutorService executor = Executors.newFixedThreadPool(2, r -> {
         Thread t = new Thread(r, "channel-research");
@@ -104,9 +119,15 @@ public class ChannelResearchService {
 
     // ==================== 发起 ====================
 
-    /** 发起背调：官网、客户、线索至少提供一个；后台执行，返回编号 */
+    /** 发起背调（旧签名兼容） */
     public Long create(Long userId, String website, String companyName, String facebookUrl, String linkedinUrl,
             Long customerId, Long clueId) {
+        return create(userId, website, companyName, facebookUrl, linkedinUrl, null, null, null, customerId, clueId);
+    }
+
+    /** 发起背调：支持任意碎片线索（电话/邮箱/官网/公司名/社媒/客户/线索），AI 自动全网反查 */
+    public Long create(Long userId, String website, String companyName, String facebookUrl, String linkedinUrl,
+            String email, String phone, String rawQuery, Long customerId, Long clueId) {
         CrmCustomerDO customer = customerId == null ? null : crmCustomerMapper.selectById(customerId);
         CrmClueDO clue = clueId == null ? null : crmClueMapper.selectById(clueId);
         if (customerId != null && customer == null) {
@@ -115,40 +136,112 @@ public class ChannelResearchService {
         if (clueId != null && clue == null) {
             throw exception(RESEARCH_INVALID, "线索不存在");
         }
+
+        // 从 rawQuery（任意粘贴文本，如电话、邮箱、官网、社媒链接、公司名或邮件签名）中自动提取多维线索
+        String raw = StrUtil.trimToNull(rawQuery);
+        String resolvedEmail = StrUtil.trimToNull(email);
+        String resolvedPhone = StrUtil.trimToNull(phone);
         String site = StrUtil.trimToNull(website);
-        if (site == null && customer != null) {
-            site = StrUtil.blankToDefault(StrUtil.trimToNull(customer.getWebsite()), LeadInference.websiteFromEmail(customer.getEmail()));
+        String fbRaw = StrUtil.trimToNull(facebookUrl);
+        String liRaw = StrUtil.trimToNull(linkedinUrl);
+        String nameRaw = StrUtil.trimToNull(companyName);
+
+        if (raw != null) {
+            String leftover = raw;
+            java.util.regex.Matcher em = EMAIL_PATTERN.matcher(leftover);
+            if (resolvedEmail == null && em.find()) {
+                resolvedEmail = em.group().trim();
+                leftover = leftover.replace(em.group(), " ");
+            }
+            java.util.regex.Matcher um = URL_PATTERN.matcher(leftover);
+            while (um.find()) {
+                String token = um.group().trim();
+                String lower = token.toLowerCase(Locale.ROOT);
+                if (lower.contains("facebook.com") || lower.contains("fb.com")) {
+                    if (fbRaw == null) fbRaw = token;
+                    leftover = leftover.replace(token, " ");
+                } else if (lower.contains("linkedin.com")) {
+                    if (liRaw == null) liRaw = token;
+                    leftover = leftover.replace(token, " ");
+                } else if (!token.contains("@") && looksLikeDomain(token)) {
+                    if (site == null) site = token;
+                    leftover = leftover.replace(token, " ");
+                }
+            }
+            java.util.regex.Matcher pm = PHONE_PATTERN.matcher(leftover);
+            if (resolvedPhone == null && pm.find()) {
+                String candidate = pm.group().trim();
+                String digits = candidate.replaceAll("\\D", "");
+                if (digits.length() >= 7 && digits.length() <= 16) {
+                    resolvedPhone = candidate;
+                    leftover = leftover.replace(candidate, " ");
+                }
+            }
+            String cleaned = leftover.replaceAll("[\\s,，;；|]+", " ").trim();
+            if (nameRaw == null && StrUtil.isNotBlank(cleaned)) {
+                nameRaw = cleaned;
+            }
         }
-        if (site == null && clue != null) {
-            site = StrUtil.blankToDefault(StrUtil.trimToNull(clue.getWebsite()), LeadInference.websiteFromEmail(clue.getEmail()));
+
+        // 从关联的 CRM 客户 / 线索中补充电话、WhatsApp、邮箱与官网
+        if (customer != null) {
+            if (resolvedEmail == null) resolvedEmail = StrUtil.trimToNull(customer.getEmail());
+            if (resolvedPhone == null) {
+                resolvedPhone = firstNonBlank(customer.getWhatsapp(), customer.getMobile(), customer.getTelephone());
+            }
+            if (site == null) {
+                site = StrUtil.blankToDefault(StrUtil.trimToNull(customer.getWebsite()), LeadInference.websiteFromEmail(resolvedEmail));
+            }
         }
-        String fb = socialUrl("facebook", facebookUrl);
-        String li = socialUrl("linkedin", linkedinUrl);
-        if (site == null && fb == null && li == null && customer == null && clue == null && StrUtil.isBlank(companyName)) {
-            throw exception(RESEARCH_INVALID, "请至少填写一项：官网、公司名称、Facebook 主页、LinkedIn 主页，或选择客户 / 线索");
+        if (clue != null) {
+            if (resolvedEmail == null) resolvedEmail = StrUtil.trimToNull(clue.getEmail());
+            if (resolvedPhone == null) {
+                resolvedPhone = firstNonBlank(clue.getMobile(), clue.getTelephone());
+            }
+            if (site == null) {
+                site = StrUtil.blankToDefault(StrUtil.trimToNull(clue.getWebsite()), LeadInference.websiteFromEmail(resolvedEmail));
+            }
+        }
+        // 独立传入企业邮箱时，也自动推断官网
+        if (site == null && resolvedEmail != null) {
+            site = LeadInference.websiteFromEmail(resolvedEmail);
+        }
+
+        String fb = socialUrl("facebook", fbRaw);
+        String li = socialUrl("linkedin", liRaw);
+        if (site == null && fb == null && li == null && customer == null && clue == null
+                && StrUtil.isBlank(nameRaw) && resolvedEmail == null && resolvedPhone == null) {
+            throw exception(RESEARCH_INVALID, "请至少提供一项线索：电话/WhatsApp、邮箱、官网、公司名称、社交主页或选择客户/线索");
         }
         if (site != null) {
             try {
                 site = WebsiteFetcher.normalize(site).toString();
             } catch (WebsiteFetcher.FetchException e) {
-                throw exception(RESEARCH_INVALID, e.getMessage());
+                // 如果只是从原始文本里顺手识别出的域名不规范，不阻断整体全网反查
+                if (StrUtil.isNotBlank(website)) {
+                    throw exception(RESEARCH_INVALID, e.getMessage());
+                }
+                site = null;
             }
         }
-        String name = StrUtil.blankToDefault(StrUtil.trimToNull(companyName),
+        String name = StrUtil.blankToDefault(nameRaw,
                 customer != null ? StrUtil.blankToDefault(customer.getCompanyName(), customer.getName())
-                        : clue != null ? StrUtil.blankToDefault(clue.getCompanyName(), clue.getName()) : null);
-        // 去重：同一对象短时间内已有进行中/已完成记录时，直接返回旧的，避免重复刷记录
-        ChannelResearchDO dup = findRecentDuplicate(site, customerId, clueId);
+                        : clue != null ? StrUtil.blankToDefault(clue.getCompanyName(), clue.getName())
+                        : firstNonBlank(resolvedEmail, resolvedPhone));
+        // 去重：同一对象（有官网或客户/线索时）24 小时内已有记录直接复用
+        ChannelResearchDO dup = (site != null || customerId != null || clueId != null)
+                ? findRecentDuplicate(site, customerId, clueId) : null;
         if (dup != null) {
             return dup.getId();
         }
         ChannelResearchDO r = ChannelResearchDO.builder().companyName(StrUtil.maxLength(name, 200)).website(site).facebookUrl(fb).linkedinUrl(li)
                 .customerId(customerId).clueId(clueId).status(ChannelResearchDO.STATUS_RUNNING).userId(userId).build();
         channelResearchMapper.insert(r);
+        ResearchClues clues = new ResearchClues(resolvedEmail, resolvedPhone, raw);
         Long tenantId = TenantContextHolder.getTenantId();
         executor.submit(() -> {
             try {
-                TenantUtils.execute(tenantId, () -> run(r.getId()));
+                TenantUtils.execute(tenantId, () -> run(r.getId(), clues));
                 // run 内部有兜底，但线程异常/任务被丢弃时状态可能仍停在 running
                 ChannelResearchDO now = channelResearchMapper.selectById(r.getId());
                 if (now != null && ChannelResearchDO.STATUS_RUNNING.equals(now.getStatus())) {
@@ -160,6 +253,25 @@ public class ChannelResearchService {
             }
         });
         return r.getId();
+    }
+
+    private static String firstNonBlank(String... values) {
+        for (String v : values) {
+            if (StrUtil.isNotBlank(v)) return v.trim();
+        }
+        return null;
+    }
+
+    private static boolean looksLikeDomain(String token) {
+        if (StrUtil.isBlank(token) || token.contains("@")) return false;
+        String t = token.toLowerCase(Locale.ROOT);
+        if (t.startsWith("http://") || t.startsWith("https://") || t.startsWith("www.")) return true;
+        int dot = t.lastIndexOf('.');
+        if (dot <= 0 || dot >= t.length() - 2) return false;
+        String tld = t.substring(dot + 1);
+        int slash = tld.indexOf('/');
+        if (slash > 0) tld = tld.substring(0, slash);
+        return tld.matches("[a-z]{2,10}");
     }
 
     /** 找 24 小时内同一官网/客户/线索的记录（running 或 done） */
@@ -213,7 +325,8 @@ public class ChannelResearchService {
                 .customerId(customerId).status(ChannelResearchDO.STATUS_RUNNING).userId(userId).build();
         channelResearchMapper.insert(r);
         try {
-            run(r.getId());
+            String phone = firstNonBlank(c.getWhatsapp(), c.getMobile(), c.getTelephone());
+            run(r.getId(), new ResearchClues(StrUtil.trimToNull(c.getEmail()), phone, null));
         } catch (Exception e) {
             fail(r.getId(), "背调失败：" + e.getMessage());
         }
@@ -237,6 +350,10 @@ public class ChannelResearchService {
     }
 
     private void run(Long id) {
+        run(id, new ResearchClues(null, null, null));
+    }
+
+    private void run(Long id, ResearchClues clues) {
         ChannelResearchDO r = channelResearchMapper.selectById(id);
         ChannelAiConfigDO cfg = channelAiService.getConfig();
         if (StrUtil.hasBlank(cfg.getLlmBaseUrl(), cfg.getLlmApiKey(), cfg.getLlmModel())) {
@@ -247,7 +364,7 @@ public class ChannelResearchService {
             fail(id, "AI 用量余额不足");
             return;
         }
-        // 1. 官网公开页面
+        // 1. 官网公开页面（若已有官网先抓）
         List<WebsiteFetcher.Page> pages = new ArrayList<>();
         String siteNote = null;
         if (r.getWebsite() != null) {
@@ -267,18 +384,41 @@ public class ChannelResearchService {
         }
         // 2. 我方往来记录
         List<String> history = history(r);
-        // 3. 联网搜索公开信息（配置了联网搜索时）：企业概况、采购与进口记录、规模
-        List<WebSearchClient.Hit> hits = search(cfg, r);
-        if (pages.isEmpty() && history.isEmpty() && hits.isEmpty() && StrUtil.isBlank(r.getCompanyName())
-                && StrUtil.isBlank(r.getFacebookUrl()) && StrUtil.isBlank(r.getLinkedinUrl())) {
-            fail(id, StrUtil.blankToDefault(siteNote, "没有可用的资料：官网无法访问，也没有往来记录"));
+        // 3. 第一阶段：多线索全网定向反查（电话 / 邮箱 / 公司名 / 官网 / 社媒）
+        List<WebSearchClient.Hit> hits = search(cfg, r, clues);
+        if (StrUtil.isBlank(cfg.getSearchApiKey())) {
+            String warn = "未配置联网搜索 API Key，本次未执行全网搜索（可在「AI 助手 → 配技能」中开启联网搜索以反查电话、邮箱与海关记录）";
+            siteNote = StrUtil.isBlank(siteNote) ? warn : siteNote + "；" + warn;
+        }
+        // 4. 第二阶段（顺藤摸瓜）：若起初没有官网，从全网搜索结果中自动识别疑似企业官网并二次抓取
+        if (pages.isEmpty() && r.getWebsite() == null && !hits.isEmpty()) {
+            String discovered = discoverOfficialWebsite(hits);
+            if (discovered != null) {
+                try {
+                    pages = fetcher.fetchSiteWithFallback(URI.create(discovered));
+                    if (!pages.isEmpty()) {
+                        URI actual = URI.create(pages.get(0).url());
+                        String root = actual.getScheme() + "://" + actual.getHost() + (actual.getPort() > 0 ? ":" + actual.getPort() : "") + "/";
+                        r.setWebsite(root);
+                        channelResearchMapper.updateById(new ChannelResearchDO().setId(id).setWebsite(root));
+                    }
+                } catch (Exception ignored) {
+                    // 二次抓取失败不阻断，继续用搜索结果生成报告
+                }
+            }
+        }
+        if (pages.isEmpty() && history.isEmpty() && hits.isEmpty()
+                && StrUtil.isBlank(r.getCompanyName()) && StrUtil.isBlank(r.getFacebookUrl())
+                && StrUtil.isBlank(r.getLinkedinUrl()) && StrUtil.isBlank(clues.email())
+                && StrUtil.isBlank(clues.phone())) {
+            fail(id, StrUtil.blankToDefault(siteNote, "没有可用的资料：官网无法访问，也没有往来记录或联网搜索结果"));
             return;
         }
-        // 4. 大模型整理（资料不足时可补充自身掌握的公开知识，单独标注）
+        // 5. 大模型整理（资料不足时可补充自身掌握的公开知识，单独标注）
         try {
             String model = cn.iocoder.yudao.module.channel.service.ai.ChannelAgentSettings.resolveDeepModel(cfg);
             LlmClient.Result res = LlmClient.chat(cfg.getLlmBaseUrl(), cfg.getLlmApiKey(), model, List.of(
-                    LlmClient.Message.system(systemPrompt()), LlmClient.Message.user(userPrompt(r, pages, history, hits, siteNote))), 0.2);
+                    LlmClient.Message.system(systemPrompt()), LlmClient.Message.user(userPrompt(r, clues, pages, history, hits, siteNote))), 0.2);
             JsonNode report = parseReport(res.content());
             channelAiUsageService.consume("research", id, r.getUserId(), res.promptTokens() + res.completionTokens(), "深度背调");
             List<Map<String, String>> sources = new ArrayList<>();
@@ -296,8 +436,8 @@ public class ChannelResearchService {
         }
     }
 
-    /** 联网搜索：按公司名（没有时用官网域名）查概况、采购 / 进口记录、规模，最多 3 次，去重后最多 12 条 */
-    private List<WebSearchClient.Hit> search(ChannelAiConfigDO cfg, ChannelResearchDO r) {
+    /** 多线索全网反查：电话、邮箱、公司名、官网、社媒任意线索均可触发，最多 5 组查询，去重后最多 16 条 */
+    private List<WebSearchClient.Hit> search(ChannelAiConfigDO cfg, ChannelResearchDO r, ResearchClues clues) {
         if (StrUtil.isBlank(cfg.getSearchApiKey())) {
             return List.of();
         }
@@ -309,29 +449,66 @@ public class ChannelResearchService {
                 // 忽略
             }
         }
-        String who = StrUtil.isNotBlank(r.getCompanyName()) ? "\"" + r.getCompanyName() + "\"" : host;
-        if (StrUtil.isBlank(who)) {
-            who = socialHandle(r.getFacebookUrl());
+        List<String> queries = new ArrayList<>();
+        // 1) 邮箱精确反查（含 Gmail 等个人邮箱）
+        if (StrUtil.isNotBlank(clues.email())) {
+            queries.add("\"" + clues.email() + "\"");
         }
-        if (StrUtil.isBlank(who)) {
-            who = socialHandle(r.getLinkedinUrl());
+        // 2) 电话 / WhatsApp 反查（同时覆盖带格式与纯数字）
+        if (StrUtil.isNotBlank(clues.phone())) {
+            String digits = clues.phone().replaceAll("\\D", "");
+            queries.add("\"" + clues.phone() + "\" company OR contact OR whatsapp");
+            if (digits.length() >= 8 && !digits.equals(clues.phone())) {
+                queries.add("\"" + digits + "\" company OR supplier OR buyer");
+            }
         }
-        if (StrUtil.isBlank(who)) {
+        // 3) 公司名 / 官网 / 社媒常规深度检索
+        String company = StrUtil.trimToNull(r.getCompanyName());
+        boolean companyIsContact = company != null && (company.equals(clues.email()) || company.equals(clues.phone()));
+        String who = (company != null && !companyIsContact) ? "\"" + company + "\"" : host;
+        if (StrUtil.isBlank(who)) who = socialHandle(r.getFacebookUrl());
+        if (StrUtil.isBlank(who)) who = socialHandle(r.getLinkedinUrl());
+        if (StrUtil.isNotBlank(who)) {
+            String site = host != null && company != null && !companyIsContact ? " " + host : "";
+            queries.add(who + site + " company profile products");
+            queries.add(who + " importer shipments suppliers import records");
+            queries.add(who + " employees revenue company size");
+        }
+        if (queries.isEmpty()) {
             return List.of();
         }
-        String site = host != null && StrUtil.isNotBlank(r.getCompanyName()) ? " " + host : "";
-        List<String> queries = List.of(who + site + " company profile products",
-                who + " importer shipments suppliers import records",
-                who + " employees revenue company size");
         Map<String, WebSearchClient.Hit> out = new LinkedHashMap<>();
+        int ran = 0;
         for (String q : queries) {
+            if (ran >= 5) break;
+            ran++;
             for (WebSearchClient.Hit h : WebSearchClient.search(cfg.getSearchBaseUrl(), cfg.getSearchApiKey(), q)) {
-                if (out.size() < 12) {
+                if (out.size() < 16) {
                     out.putIfAbsent(StrUtil.blankToDefault(h.url(), h.title()), h);
                 }
             }
         }
         return new ArrayList<>(out.values());
+    }
+
+    /** 从联网搜索结果中挑出最像买家官网的独立域名（排除社媒与 B2B 平台黄页） */
+    private static String discoverOfficialWebsite(List<WebSearchClient.Hit> hits) {
+        for (WebSearchClient.Hit h : hits) {
+            if (StrUtil.isBlank(h.url())) continue;
+            try {
+                URI uri = URI.create(h.url());
+                String host = uri.getHost();
+                if (StrUtil.isBlank(host)) continue;
+                String norm = StrUtil.removePrefix(host.toLowerCase(Locale.ROOT), "www.");
+                boolean skip = NON_OFFICIAL_HOSTS.stream().anyMatch(d -> norm.equals(d) || norm.endsWith("." + d));
+                if (!skip) {
+                    return (StrUtil.blankToDefault(uri.getScheme(), "https")) + "://" + host + "/";
+                }
+            } catch (Exception ignored) {
+                // 跳过非法链接
+            }
+        }
+        return null;
     }
 
     /** 与该客户 / 线索的最近往来（邮件和 WhatsApp 各取最近几条摘要） */
@@ -432,13 +609,29 @@ public class ChannelResearchService {
                 + "modelKnowledge（数组：你自身了解的公开信息，每条注明需核实）, confidence（high/medium/low）。";
     }
 
-    private String userPrompt(ChannelResearchDO r, List<WebsiteFetcher.Page> pages, List<String> history,
+    private String userPrompt(ChannelResearchDO r, ResearchClues clues, List<WebsiteFetcher.Page> pages, List<String> history,
                               List<WebSearchClient.Hit> hits, String siteNote) {
         StringBuilder sb = new StringBuilder();
         sb.append("背调对象：").append(StrUtil.blankToDefault(r.getCompanyName(), "（未知）"))
-                .append("；官网：").append(StrUtil.blankToDefault(r.getWebsite(), "（无）")).append("\n");
+                .append("；官网：").append(StrUtil.blankToDefault(r.getWebsite(), "（无）"));
+        if (StrUtil.isNotBlank(clues.email())) {
+            sb.append("；邮箱：").append(clues.email());
+        }
+        if (StrUtil.isNotBlank(clues.phone())) {
+            sb.append("；电话/WhatsApp：").append(clues.phone());
+        }
+        if (StrUtil.isNotBlank(r.getFacebookUrl())) {
+            sb.append("；Facebook：").append(r.getFacebookUrl());
+        }
+        if (StrUtil.isNotBlank(r.getLinkedinUrl())) {
+            sb.append("；LinkedIn：").append(r.getLinkedinUrl());
+        }
+        sb.append("\n");
+        if (StrUtil.isNotBlank(clues.rawQuery())) {
+            sb.append("业务员提供的原始线索：").append(StrUtil.maxLength(clues.rawQuery(), 300)).append("\n");
+        }
         if (siteNote != null) {
-            sb.append("官网访问情况：").append(siteNote).append("\n");
+            sb.append("官网/联网情况：").append(siteNote).append("\n");
         }
         String ours = channelAiKnowledgeMapper.selectEnabled().stream()
                 .filter(k -> !ChannelAiKnowledgeDO.TYPE_FAQ.equals(k.getType()))
