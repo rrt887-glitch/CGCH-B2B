@@ -83,4 +83,5 @@ CALL cgch_add_index('channel_quick_reply', 'idx_owner', 'owner_user_id', NULL, N
 CALL cgch_add_index('channel_quick_reply', 'idx_category', 'category_id', NULL, NULL); -- 按话术分类筛选
 CALL cgch_add_index('channel_quick_reply_category', 'idx_tenant_sort', 'tenant_id', 'sort', NULL); -- 话术分类排序
 CALL cgch_add_index('crm_customer', 'idx_stage', 'stage', NULL, NULL); -- 按客户阶段筛选、统计
+CALL cgch_add_index('channel_mail_message', 'idx_account_folder_replied', 'account_id', 'folder', 'replied'); -- 未回复计数（账号列表首屏）
 DROP PROCEDURE cgch_add_index;

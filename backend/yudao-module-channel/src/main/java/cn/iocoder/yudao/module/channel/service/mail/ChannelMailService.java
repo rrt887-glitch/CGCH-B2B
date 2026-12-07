@@ -111,7 +111,10 @@ public class ChannelMailService {
     public List<ChannelMailAccountRespVO> listAccounts(Long userId) {
         List<ChannelMailAccountDO> list = accountMapper.selectListByUserId(userId);
         List<ChannelMailAccountRespVO> result = BeanUtils.toBean(list, ChannelMailAccountRespVO.class);
-        result.forEach(r -> r.setUnrepliedCount(messageMapper.selectUnrepliedCount(List.of(r.getId()))));
+        // 一次分组查询拿到所有邮箱的未回复数（原来按账号逐个 COUNT，邮箱多/邮件量大时首屏很慢）
+        java.util.Map<Long, Long> unreplied = messageMapper.selectUnrepliedCounts(
+                list.stream().map(ChannelMailAccountDO::getId).toList());
+        result.forEach(r -> r.setUnrepliedCount(unreplied.getOrDefault(r.getId(), 0L)));
         return result;
     }
 

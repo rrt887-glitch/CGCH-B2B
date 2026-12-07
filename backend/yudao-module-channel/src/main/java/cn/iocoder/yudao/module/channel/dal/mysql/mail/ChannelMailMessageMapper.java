@@ -57,4 +57,29 @@ public interface ChannelMailMessageMapper extends BaseMapperX<ChannelMailMessage
                 .eq(ChannelMailMessageDO::getReplied, false));
     }
 
+    /**
+     * 一次分组查询拿到多个邮箱各自的「未回复」数量，代替按账号逐个 COUNT 的 N+1。
+     * 邮箱数多、邮件量大时，逐个 COUNT 会让首屏（账号列表）慢到十几秒。
+     */
+    default java.util.Map<Long, Long> selectUnrepliedCounts(Collection<Long> accountIds) {
+        java.util.Map<Long, Long> out = new java.util.LinkedHashMap<>();
+        if (accountIds == null || accountIds.isEmpty()) {
+            return out;
+        }
+        for (java.util.Map<String, Object> row : selectMaps(
+                new com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<ChannelMailMessageDO>()
+                        .select("account_id AS accountId", "COUNT(*) AS cnt")
+                        .in("account_id", accountIds)
+                        .eq("folder", ChannelMailMessageDO.FOLDER_INBOX)
+                        .eq("replied", false)
+                        .groupBy("account_id"))) {
+            Object id = row.get("accountId");
+            Object cnt = row.get("cnt");
+            if (id instanceof Number n) {
+                out.put(n.longValue(), cnt == null ? 0L : ((Number) cnt).longValue());
+            }
+        }
+        return out;
+    }
+
 }
