@@ -7,7 +7,7 @@
  */
 import type { ChannelAiApi } from '#/api/channel/ai';
 
-import { computed, onMounted, ref } from 'vue';
+import { computed, h, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 
 import { IconifyIcon } from '@vben/icons';
@@ -127,8 +127,34 @@ function onDuty(v: string) {
 }
 
 function applyTemplate(t: string) {
+  const prev = cfg.value.extraInstructions || '';
   cfg.value.extraInstructions = t;
-  persist({ extraInstructions: t }, '已套用行业模板');
+  const toastKey = `persona-tpl-${Date.now()}`;
+  persist({ extraInstructions: t }, '').then(() => {
+    message.success({
+      key: toastKey,
+      duration: 5,
+      content: h('span', { class: 'inline-flex items-center gap-2' }, [
+        h('span', '已套用行业模板'),
+        prev && prev !== t
+          ? h(
+              'button',
+              {
+                type: 'button',
+                class:
+                  'cursor-pointer border-0 bg-transparent p-0 text-[12px] font-semibold text-[#0071E3] underline',
+                onClick: () => {
+                  message.destroy(toastKey);
+                  cfg.value.extraInstructions = prev;
+                  persist({ extraInstructions: prev }, '已撤销，恢复原角色定位');
+                },
+              },
+              '撤销',
+            )
+          : null,
+      ]),
+    });
+  });
 }
 
 onMounted(async () => {

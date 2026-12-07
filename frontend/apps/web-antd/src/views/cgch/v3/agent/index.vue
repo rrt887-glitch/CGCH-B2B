@@ -393,19 +393,20 @@ function goStep(key: string) {
       :body-style="{ padding: 0, height: '100%' }"
     >
       <TestChat
+        v-if="mobileTestOpen"
         :suggestions="SUGGESTIONS[step.key] ?? SUGGESTIONS.knowledge!"
       />
     </Drawer>
 
-    <!-- 租户自配大模型双档引擎直配抽屉 -->
+    <!-- 大模型引擎配置抽屉 -->
     <Drawer
       v-model:open="modelDrawerOpen"
-      title="租户大模型引擎连接（BYOK 双档分流）"
+      title="大模型引擎配置"
       width="440"
     >
       <div class="flex flex-col gap-4 text-[13px]">
-        <div class="rounded-xl bg-[#F5F7FA] p-3 text-[12px] leading-relaxed text-[#4E5969]">
-          只需填写 <b>1 个服务商 API Key</b>：日常翻译、初筛与输入框润色走<b>极速主模型</b>；官网深度背调、议价策略与经营诊断自动调用<b>深度思考模型</b>，速度更快且节省约 70% Token 账单。
+        <div class="rounded-xl bg-[#F5F5F7] p-3 text-[12px] leading-relaxed text-[#515154]">
+          只需填写 <b>1 个服务商 API Key</b>：日常翻译、初筛与输入框润色走<b>极速主模型</b>；官网深度背调、议价策略与经营诊断自动调用<b>深度思考模型</b>，响应更快且大幅节省调用成本。
         </div>
 
         <div>
@@ -430,7 +431,7 @@ function goStep(key: string) {
           </div>
           <div
             v-if="modelForm.hasApiKey && !editingKey"
-            class="flex h-9 items-center justify-between gap-2 rounded-lg border border-solid border-[#D9D9D9] bg-[#FAFAFA] px-3"
+            class="flex h-9 items-center justify-between gap-2 rounded-xl border border-solid border-black/[0.08] bg-[#F5F5F7] px-3"
           >
             <span class="min-w-0 flex-1 truncate font-mono text-[12.5px] text-[#1D1D1F]">
               {{ savedKeyDisplay }}
@@ -484,14 +485,20 @@ function goStep(key: string) {
 
         <div class="grid grid-cols-2 gap-3">
           <div>
-            <div class="mb-1.5 font-medium text-[#1D1D1F]">⚡ 极速主模型</div>
+            <div class="mb-1.5 flex items-center gap-1.5 font-medium text-[#1D1D1F]">
+              <IconifyIcon icon="lucide:zap" class="size-3.5 text-[#0071E3]" />
+              <span>极速主模型</span>
+            </div>
             <Input v-model:value="modelForm.llmModel" placeholder="deepseek-chat" />
-            <div class="mt-1 text-[11px] text-[#86868B]">秒级翻译、初筛与帮写润色</div>
+            <div class="mt-1 text-[11.5px] text-[#636366]">秒级翻译、初筛与帮写润色</div>
           </div>
           <div>
-            <div class="mb-1.5 font-medium text-[#1D1D1F]">🧠 深度思考模型（可选）</div>
+            <div class="mb-1.5 flex items-center gap-1.5 font-medium text-[#1D1D1F]">
+              <IconifyIcon icon="lucide:brain" class="size-3.5 text-[#5856D6]" />
+              <span>深度思考模型（可选）</span>
+            </div>
             <Input v-model:value="modelForm.deepModel" placeholder="deepseek-reasoner" />
-            <div class="mt-1 text-[11px] text-[#86868B]">留空则默认复用极速主模型</div>
+            <div class="mt-1 text-[11.5px] text-[#636366]">留空则默认复用极速主模型</div>
           </div>
         </div>
 
@@ -545,11 +552,11 @@ function goStep(key: string) {
   width: 34px;
   height: 34px;
   color: #fff;
-  background: linear-gradient(135deg, #af52de 0%, #5856d6 50%, #007aff 100%);
+  background: linear-gradient(135deg, #6d4ce6 0%, #0071e3 100%);
   border-radius: 10px;
   box-shadow:
     inset 0 0.5px 0 rgb(255 255 255 / 35%),
-    0 4px 12px rgb(88 86 214 / 28%);
+    0 4px 12px rgb(0 113 227 / 24%);
 }
 
 .agent__brand-name {
@@ -564,8 +571,8 @@ function goStep(key: string) {
 
 .agent__brand-sub {
   margin-top: 2px;
-  font-size: 11px;
-  color: #86868b;
+  font-size: 11.5px;
+  color: #636366;
 }
 
 .agent__steps {
@@ -591,9 +598,9 @@ function goStep(key: string) {
 
 .agent__group {
   padding: 2px 10px 6px;
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 600;
-  color: #86868b;
+  color: #636366;
   letter-spacing: 0.02em;
 }
 
@@ -609,11 +616,17 @@ function goStep(key: string) {
   background: transparent;
   border: 0;
   border-radius: 12px;
-  transition: background-color var(--ap-dur-fast) linear;
+  transition:
+    background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .agent__step:hover:not(.on) {
   background: rgb(0 0 0 / 3.5%);
+}
+
+.agent__step:active {
+  transform: scale(0.985);
 }
 
 .agent__num {
@@ -624,19 +637,19 @@ function goStep(key: string) {
   height: 24px;
   font-size: 11.5px;
   font-weight: 700;
-  color: #6e6e73;
+  color: #636366;
   background: rgb(0 0 0 / 5.5%);
   border-radius: 8px;
   transition:
-    background-color var(--ap-dur-fast),
-    color var(--ap-dur-fast),
-    box-shadow var(--ap-dur-fast);
+    background-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .agent__step.on .agent__num {
   color: #fff;
-  background: linear-gradient(180deg, #1a88ff 0%, #007aff 100%);
-  box-shadow: 0 3px 8px rgb(0 122 255 / 26%);
+  background: #0071e3;
+  box-shadow: 0 2px 8px rgb(0 113 227 / 26%);
 }
 
 .agent__step-text {
@@ -661,8 +674,8 @@ function goStep(key: string) {
 .agent__step-text small {
   margin-top: 2px;
   overflow: hidden;
-  font-size: 11px;
-  color: #8e8e93;
+  font-size: 11.5px;
+  color: #636366;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -671,13 +684,15 @@ function goStep(key: string) {
   flex: none;
   width: 14px;
   height: 14px;
-  color: #aeaeb2;
+  color: #636366;
   opacity: 0.7;
-  transition: color var(--ap-dur-fast);
+  transition:
+    color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 160ms ease;
 }
 
 .agent__step.on .agent__step-icon {
-  color: #007aff;
+  color: #0071e3;
   opacity: 1;
 }
 
@@ -736,10 +751,48 @@ function goStep(key: string) {
   font-weight: 600;
   color: #fff;
   cursor: pointer;
-  background: linear-gradient(135deg, #af52de 0%, #007aff 100%);
+  background: #0071e3;
   border: 0;
   border-radius: 999px;
-  box-shadow: 0 6px 20px rgb(88 86 214 / 34%);
+  box-shadow: 0 6px 20px rgb(0 113 227 / 32%);
+  transition:
+    background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.agent__fab:hover {
+  background: #0066cc;
+}
+
+.agent__fab:active {
+  transform: scale(0.96);
+}
+
+.agent ::selection {
+  color: #1d1d1f;
+  background: rgb(0 113 227 / 16%);
+}
+
+.agent button:focus-visible {
+  outline: 2px solid #0071e3;
+  outline-offset: 2px;
+}
+
+.agent__main::-webkit-scrollbar {
+  width: 6px;
+}
+
+.agent__main::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.agent__main::-webkit-scrollbar-thumb {
+  background: rgb(60 60 67 / 18%);
+  border-radius: 999px;
+}
+
+.agent__main::-webkit-scrollbar-thumb:hover {
+  background: rgb(60 60 67 / 32%);
 }
 
 .agent__test {
@@ -797,6 +850,17 @@ function goStep(key: string) {
 
   .agent__main {
     padding: 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent__view {
+    animation: none;
+  }
+
+  .agent__step:active,
+  .agent__fab:active {
+    transform: none;
   }
 }
 </style>
