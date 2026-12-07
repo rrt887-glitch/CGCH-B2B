@@ -8,6 +8,7 @@ import type { ChannelMailApi } from '#/api/channel/mail';
 import type { AiPolishScene, ChannelAiApi } from '#/api/channel/ai';
 import type { MailTemplateApi } from '#/api/channel/mail-template';
 import { getMailTemplates } from '#/api/channel/mail-template';
+import { ApSkeleton } from '#/components/apple';
 import AiHealthBanner, {
   refreshTenantAiHealth,
   useTenantAiStatus,
@@ -627,9 +628,33 @@ function mailAvatarBg(m: ChannelMailApi.Message) {
   return MAIL_AVATAR_GRADIENTS[h % MAIL_AVATAR_GRADIENTS.length];
 }
 
+/** 冷启动首屏：账号与列表并行加载，15 秒没完成就让用户重试（而不是一直转圈） */
+const initTimedOut = ref(false);
+let initTimer: ReturnType<typeof setTimeout> | undefined;
+
+async function initMailPage() {
+  initTimedOut.value = false;
+  if (initTimer) clearTimeout(initTimer);
+  initTimer = setTimeout(() => {
+    if (accountsLoading.value || listLoading.value) {
+      initTimedOut.value = true;
+    }
+  }, 15_000);
+  try {
+    await Promise.all([loadAccounts(), loadList()]);
+  } finally {
+    if (initTimer) {
+      clearTimeout(initTimer);
+      initTimer = undefined;
+    }
+    if (!accountsLoading.value && !listLoading.value) {
+      initTimedOut.value = false;
+    }
+  }
+}
+
 onMounted(async () => {
-  await loadAccounts();
-  await loadList();
+  await initMailPage();
   // 支持从 CRM 追单话术一键带入写新邮件
   try {
     const rawPrefill = sessionStorage.getItem('cgch_ai_mail_prefill');
@@ -660,12 +685,31 @@ onMounted(async () => {
   <Page auto-content-height :class="{ 'mail-design': embedded }">
     <!-- 账号列表未加载完之前不能判定“没有绑定邮箱”，否则已绑定邮箱的账号会先闪一下空态 -->
     <div
-      v-if="accountsLoading"
-      class="flex h-full items-center justify-center rounded bg-white"
+      v-if="initTimedOut"
+      class="flex h-full flex-col items-center justify-center gap-3 rounded bg-white"
+      role="alert"
+    >
+      <Empty description="邮箱加载超时，可能是网络较慢或后端繁忙">
+        <div class="flex flex-col items-center gap-2">
+          <Button type="primary" shape="round" @click="initMailPage">
+            重新加载
+          </Button>
+          <span class="text-xs text-[#86868B]">
+            也可以稍后刷新页面；已收到的邮件不会丢失
+          </span>
+        </div>
+      </Empty>
+    </div>
+    <div
+      v-else-if="accountsLoading || (listLoading && !accounts.length)"
+      class="mail-boot-loading rounded bg-white p-5"
       aria-busy="true"
       aria-live="polite"
     >
-      <Spin tip="正在加载邮箱…" />
+      <div class="mb-2 text-[12.5px] text-[#86868B]">
+        {{ accountsLoading ? '正在连接邮箱…' : '正在加载邮件列表…' }}
+      </div>
+      <ApSkeleton variant="list" :rows="8" />
     </div>
     <div
       v-else-if="accounts.length === 0"
