@@ -46,6 +46,7 @@ const loading = ref(true);
 const loadFailed = ref(false);
 let fileLoadVersion = 0;
 const uploading = ref(0);
+const draggingFile = ref(false);
 const keyword = ref('');
 const kind = ref('');
 const page = reactive({ no: 1, size: 20 });
@@ -106,6 +107,14 @@ async function loadFiles() {
     if (version === fileLoadVersion) loadFailed.value = true;
   } finally {
     if (version === fileLoadVersion) loading.value = false;
+  }
+}
+
+function onDropFiles(e: DragEvent) {
+  draggingFile.value = false;
+  const dropped = [...(e.dataTransfer?.files ?? [])];
+  for (const f of dropped) {
+    void beforeUpload(f);
   }
 }
 
@@ -355,22 +364,27 @@ onMounted(() => {
           <Button size="small" @click="loadFiles">重试</Button>
         </div>
 
-        <!-- 空状态上传引导卡 -->
-        <div
+        <!-- 空状态上传引导卡（支持点击或真实拖拽上传） -->
+        <button
           v-if="!loading && paged.length === 0 && !keyword.trim() && !kind"
+          type="button"
           class="kb__dropzone"
+          :class="{ 'is-dragging': draggingFile }"
           @click="pickFiles"
+          @dragover.prevent="draggingFile = true"
+          @dragleave.prevent="draggingFile = false"
+          @drop.prevent="onDropFiles"
         >
           <div class="kb__drop-orb">
             <IconifyIcon icon="lucide:cloud-upload" class="size-6" />
           </div>
           <div class="text-[14.5px] font-semibold text-[#1D1D1F]">
-            点击上传产品目录、报价表或 FAQ 文档
+            点击或直接拖拽产品目录、报价表或 FAQ 文档到此
           </div>
-          <div class="mt-1 text-xs text-[#86868B]">
+          <div class="mt-1 text-xs text-[#636366]">
             支持 PDF、Word、Excel、CSV、PPT、Markdown、TXT（单文件不超过 20MB，上传后自动切片学习）
           </div>
-        </div>
+        </button>
 
         <template v-else>
           <Table
@@ -779,11 +793,17 @@ onMounted(() => {
   font-weight: 600;
   color: #fff;
   cursor: pointer;
-  background: linear-gradient(180deg, #1a88ff 0%, #007aff 100%);
+  background: #0071e3;
   border: 0;
   border-radius: 999px;
-  box-shadow: 0 2px 8px rgb(0 122 255 / 24%);
-  transition: transform var(--ap-dur-fast) var(--ap-ease);
+  box-shadow: 0 2px 8px rgb(0 113 227 / 24%);
+  transition:
+    background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.kb__upload-btn:hover:not(:disabled) {
+  background: #0066cc;
 }
 
 .kb__upload-btn:active:not(:disabled) {
@@ -806,6 +826,7 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   align-items: center;
+  width: 100%;
   padding: 40px 24px;
   text-align: center;
   cursor: pointer;
@@ -813,7 +834,14 @@ onMounted(() => {
   border: 1.5px dashed #d1d5db;
   border-radius: 16px;
   transition:
-    border-color var(--ap-dur-fast),
+    border-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.kb__dropzone.is-dragging {
+  background: #eef5ff;
+  border-color: #0071e3;
+}
     background-color var(--ap-dur-fast);
 }
 

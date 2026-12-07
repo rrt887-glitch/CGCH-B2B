@@ -13,6 +13,7 @@ import { IconifyIcon } from '@vben/icons';
 
 import { Button, Drawer, Input, InputPassword, message, Select, Tooltip } from 'ant-design-vue';
 
+import { getKnowledgeFiles } from '#/api/channel/agent';
 import {
   getAiConfig,
   revealAiApiKey,
@@ -41,43 +42,39 @@ const lazy = (loader: () => Promise<any>) =>
     }),
   );
 
-const STEPS = [
+const CORE_STEPS = [
   {
     key: 'knowledge',
-    label: '知识库',
-    sub: '企业资料与文档',
+    label: '喂资料',
+    sub: '产品目录与公司简介',
     icon: 'lucide:book-open',
     view: lazy(() => import('./knowledge.vue')),
   },
   {
-    key: 'persona',
-    label: '角色人设',
-    sub: '名称、性格与职责',
+    key: 'setup',
+    label: '定人设与能力',
+    sub: '一键选岗位、开接待',
     icon: 'lucide:sparkles',
-    view: lazy(() => import('./persona.vue')),
+    view: lazy(() => import('./setup.vue')),
   },
   {
-    key: 'skills',
-    label: '配技能',
-    sub: '接待、背调与建档',
-    icon: 'lucide:cpu',
-    view: lazy(() => import('./skills.vue')),
-  },
-  {
-    key: 'scripts',
-    label: '教话术',
-    sub: '学习真人与案例库',
-    icon: 'lucide:message-square-quote',
-    view: lazy(() => import('./scripts.vue')),
-  },
-  {
-    key: 'handoff',
-    label: '转人工',
-    sub: '触发条件与黑名单',
-    icon: 'lucide:user-round-check',
-    view: lazy(() => import('./handoff.vue')),
+    key: 'safety',
+    label: '设安全底线',
+    sub: '转人工与真人接管',
+    icon: 'lucide:shield-check',
+    view: lazy(() => import('./safety.vue')),
   },
 ];
+
+const ADVANCED_STEP = {
+  key: 'advanced',
+  label: '高级设置',
+  sub: '教话术 / 详细技能 / 工作时间',
+  icon: 'lucide:sliders-horizontal',
+  view: lazy(() => import('./advanced.vue')),
+};
+
+const ALL_STEPS = [...CORE_STEPS, ADVANCED_STEP];
 
 const SUGGESTIONS: Record<string, string[]> = {
   knowledge: [
@@ -85,30 +82,33 @@ const SUGGESTIONS: Record<string, string[]> = {
     'Could you send me a product catalog first?',
     'Which countries do you mainly export to?',
   ],
-  persona: [
-    'Where do your product materials come from?',
-    'Is there a discount if I order 100 units?',
-    'Do your products support customization?',
-  ],
-  skills: [
+  setup: [
+    'Hi, I am interested in your products. What is your MOQ?',
     'Can you send me the latest catalog PDF?',
-    'What is the estimated FOB price for 500 pcs?',
     'We need OEM packaging with our logo.',
   ],
-  scripts: [
-    'Hi, I am interested in your products.',
-    'What is your MOQ?',
-    'Can you share the price list?',
-  ],
-  handoff: [
+  safety: [
     'I want to talk to a real person.',
     'Please send me a sample.',
     'I am very disappointed with the last order.',
   ],
+  advanced: [
+    'Hi, can you share the price list for 500 pcs?',
+    'What is your lead time for custom orders?',
+    'Can we discuss payment terms?',
+  ],
 };
 
+function resolveTabKey(raw?: unknown) {
+  const k = String(raw || '');
+  if (k === 'persona') return 'setup';
+  if (k === 'handoff') return 'safety';
+  if (k === 'skills' || k === 'scripts') return 'advanced';
+  return ALL_STEPS.some((s) => s.key === k) ? k : 'knowledge';
+}
+
 const step = computed(
-  () => STEPS.find((s) => s.key === route.query.tab) ?? STEPS[0]!,
+  () => ALL_STEPS.find((s) => s.key === resolveTabKey(route.query.tab)) ?? CORE_STEPS[0]!,
 );
 const activeStepKey = computed(() => step.value.key);
 const stepsRef = ref<HTMLElement>();
@@ -116,6 +116,14 @@ const { style: indicatorStyle } = useSlidingIndicator(
   stepsRef,
   activeStepKey,
   '.on',
+);
+
+const knowledgeCount = ref(0);
+const readyCount = computed(
+  () =>
+    (hasModelKey.value && Boolean(currentModel.value) ? 1 : 0) +
+    (knowledgeCount.value > 0 ? 1 : 0) +
+    (sharedAgentName.value.trim() ? 1 : 0),
 );
 
 const PROVIDERS = [
@@ -272,7 +280,14 @@ async function handleSaveModel() {
 }
 
 onMounted(async () => {
-  await loadModelConfig();
+  await Promise.all([
+    loadModelConfig(),
+    getKnowledgeFiles()
+      .then((list) => {
+        knowledgeCount.value = list.length;
+      })
+      .catch(() => {}),
+  ]);
   if (route.query.openModel === '1') {
     modelDrawerOpen.value = true;
   }
@@ -302,7 +317,7 @@ function goStep(key: string) {
           <div class="agent__brand-name" :title="sharedAgentName">
             {{ sharedAgentName }}
           </div>
-          <div class="agent__brand-sub">AI 数字员工 · 5 步训练</div>
+          <div class="agent__brand-sub">AI 数字员工 · 3 步快速上岗</div>
         </div>
       </div>
 
@@ -312,9 +327,9 @@ function goStep(key: string) {
           :style="indicatorStyle"
           aria-hidden="true"
         ></div>
-        <div class="agent__group">训练步骤</div>
+        <div class="agent__group">3 步快速上岗</div>
         <button
-          v-for="(s, i) in STEPS"
+          v-for="(s, i) in CORE_STEPS"
           :key="s.key"
           type="button"
           class="agent__step"
@@ -327,6 +342,22 @@ function goStep(key: string) {
             <small>{{ s.sub }}</small>
           </span>
           <IconifyIcon :icon="s.icon" class="agent__step-icon" />
+        </button>
+
+        <div class="agent__group mt-3">进阶调优（可选）</div>
+        <button
+          type="button"
+          class="agent__step"
+          :class="{ on: step.key === ADVANCED_STEP.key }"
+          @click="goStep(ADVANCED_STEP.key)"
+        >
+          <span class="agent__num">
+            <IconifyIcon icon="lucide:settings-2" class="size-3.5" />
+          </span>
+          <span class="agent__step-text">
+            <b>{{ ADVANCED_STEP.label }}</b>
+            <small>{{ ADVANCED_STEP.sub }}</small>
+          </span>
         </button>
       </div>
 
@@ -363,6 +394,55 @@ function goStep(key: string) {
     <section class="agent__main">
       <div class="mx-auto max-w-[860px]">
         <AiHealthBanner inline-config @open-config="openModelDrawer" />
+
+        <!-- 顶部 AI 上岗就绪度条 -->
+        <div class="agent__ready-bar">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-[12px] font-bold text-[#1D1D1F]">
+              上岗就绪度 {{ readyCount }}/3
+            </span>
+            <button
+              type="button"
+              class="agent__ready-chip"
+              :class="{ ok: hasModelKey && currentModel }"
+              @click="openModelDrawer"
+            >
+              <IconifyIcon
+                :icon="hasModelKey && currentModel ? 'lucide:check-circle-2' : 'lucide:circle-alert'"
+                class="size-3.5"
+              />
+              <span>{{ hasModelKey && currentModel ? '引擎已连接' : '待配大模型' }}</span>
+            </button>
+            <button
+              type="button"
+              class="agent__ready-chip"
+              :class="{ ok: knowledgeCount > 0 }"
+              @click="goStep('knowledge')"
+            >
+              <IconifyIcon
+                :icon="knowledgeCount > 0 ? 'lucide:check-circle-2' : 'lucide:circle'"
+                class="size-3.5"
+              />
+              <span>{{ knowledgeCount > 0 ? `已传 ${knowledgeCount} 份资料` : '待传产品资料' }}</span>
+            </button>
+            <button
+              type="button"
+              class="agent__ready-chip ok"
+              @click="goStep('setup')"
+            >
+              <IconifyIcon icon="lucide:check-circle-2" class="size-3.5" />
+              <span class="max-w-[120px] truncate">{{ sharedAgentName }}</span>
+            </button>
+          </div>
+          <button
+            v-if="readyCount === 3"
+            type="button"
+            class="agent__go-live"
+            @click="router.push('/v3/conversation')"
+          >
+            <span>去会话开启全AI托管 ›</span>
+          </button>
+        </div>
       </div>
       <div :key="step.key" class="agent__view">
         <component :is="step.view" />
@@ -735,6 +815,57 @@ function goStep(key: string) {
   max-width: 860px;
   margin: 0 auto;
   animation: ap-fade-up 200ms var(--ap-ease-out) both;
+}
+
+.agent__ready-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 13px;
+  margin-bottom: 14px;
+  background: rgb(255 255 255 / 88%);
+  border: 0.5px solid rgb(60 60 67 / 9%);
+  border-radius: 14px;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 3%);
+}
+
+.agent__ready-chip {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  height: 24px;
+  padding: 0 9px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #9a4400;
+  cursor: pointer;
+  background: #fff4e0;
+  border: 0;
+  border-radius: 999px;
+  transition:
+    background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.agent__ready-chip.ok {
+  color: #1e7e34;
+  background: #eaf9ee;
+}
+
+.agent__go-live {
+  padding: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: #0071e3;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+}
+
+.agent__go-live:hover {
+  text-decoration: underline;
 }
 
 .agent__fab {
