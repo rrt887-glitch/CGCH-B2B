@@ -673,6 +673,10 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   if (timer) clearTimeout(timer);
   if (clockTimer) clearInterval(clockTimer);
+  if (liveDownTimer) {
+    clearTimeout(liveDownTimer);
+    liveDownTimer = undefined;
+  }
   stopRealtime?.();
 });
 

@@ -118,8 +118,11 @@ async function loadAccounts() {
   }
 }
 
+const listError = ref('');
+
 async function loadList() {
   listLoading.value = true;
+  listError.value = '';
   try {
     const res = await getMailPage({
       pageNo: pageNo.value,
@@ -130,6 +133,11 @@ async function loadList() {
     });
     list.value = res.list;
     total.value = res.total;
+  } catch (error: any) {
+    // 加载失败要和「文件夹为空」区分开，否则用户会以为邮件没了
+    list.value = [];
+    total.value = 0;
+    listError.value = error?.message || '邮件列表加载失败';
   } finally {
     listLoading.value = false;
   }
@@ -630,10 +638,12 @@ function mailAvatarBg(m: ChannelMailApi.Message) {
 
 /** 冷启动首屏：账号与列表并行加载，15 秒没完成就让用户重试（而不是一直转圈） */
 const initTimedOut = ref(false);
+const initError = ref('');
 let initTimer: ReturnType<typeof setTimeout> | undefined;
 
 async function initMailPage() {
   initTimedOut.value = false;
+  initError.value = '';
   if (initTimer) clearTimeout(initTimer);
   initTimer = setTimeout(() => {
     if (accountsLoading.value || listLoading.value) {
@@ -642,6 +652,9 @@ async function initMailPage() {
   }, 15_000);
   try {
     await Promise.all([loadAccounts(), loadList()]);
+  } catch (error: any) {
+    // 网络 / 后端异常：给明确的失败提示和重试，不能显示成「还没有绑定邮箱」
+    initError.value = error?.message || '邮箱加载失败，请检查网络后重试';
   } finally {
     if (initTimer) {
       clearTimeout(initTimer);
@@ -698,6 +711,17 @@ onMounted(async () => {
             也可以稍后刷新页面；已收到的邮件不会丢失
           </span>
         </div>
+      </Empty>
+    </div>
+    <div
+      v-else-if="initError"
+      class="flex h-full flex-col items-center justify-center gap-3 rounded bg-white"
+      role="alert"
+    >
+      <Empty :description="`邮箱加载失败：${initError}`">
+        <Button type="primary" shape="round" @click="initMailPage">
+          重新加载
+        </Button>
       </Empty>
     </div>
     <div
@@ -876,11 +900,21 @@ onMounted(async () => {
                 {{
                   listLoading
                     ? '正在加载邮件…'
-                    : keyword.trim()
-                      ? `没有找到与“${keyword.trim()}”匹配的邮件`
-                      : '这个文件夹里还没有邮件'
+                    : listError
+                      ? `邮件列表加载失败：${listError}`
+                      : keyword.trim()
+                        ? `没有找到与“${keyword.trim()}”匹配的邮件`
+                        : '这个文件夹里还没有邮件'
                 }}
               </div>
+              <button
+                v-if="!listLoading && listError"
+                type="button"
+                class="cursor-pointer border-0 bg-transparent text-[12.5px] font-medium text-[#0071E3] underline"
+                @click="loadList"
+              >
+                重试
+              </button>
             </div>
             <div
               v-for="item in list"

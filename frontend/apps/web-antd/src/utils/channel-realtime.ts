@@ -40,9 +40,14 @@ function wsUrl(token: string) {
   return `${proto}://${location.host}/infra/ws?token=${encodeURIComponent(token)}`;
 }
 
-function cleanup() {
+/** 停掉当前心跳定时器（换 socket 前必须停，否则旧定时器会一直空转） */
+function stopHeartbeat() {
   if (heartbeat) clearInterval(heartbeat);
   heartbeat = undefined;
+}
+
+function cleanup() {
+  stopHeartbeat();
   setConnected(false);
 }
 
@@ -68,6 +73,7 @@ function connect() {
   if (ws && ws.readyState === WebSocket.CONNECTING) return;
   let socket: WebSocket;
   try {
+    stopHeartbeat();
     socket = new WebSocket(wsUrl(token));
     ws = socket;
   } catch {
@@ -137,6 +143,7 @@ export function reconnectChannelRealtimeNow() {
   }
   if (ws && ws.readyState === WebSocket.CONNECTING) return;
   ws = undefined;
+  stopHeartbeat();
   connect();
 }
 
