@@ -842,12 +842,10 @@ onMounted(() => {
   background: #eef5ff;
   border-color: #0071e3;
 }
-    background-color var(--ap-dur-fast);
-}
 
 .kb__dropzone:hover {
   background: #f2f7ff;
-  border-color: #007aff;
+  border-color: #0071e3;
 }
 
 .kb__drop-orb {
