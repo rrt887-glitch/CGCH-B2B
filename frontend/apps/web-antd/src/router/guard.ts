@@ -100,8 +100,16 @@ function setupAccessGuard(router: Router) {
       return true;
     }
 
-    // 加载字典数据（不阻塞加载）
-    dictStore.setDictCacheByApi(getSimpleDictDataList);
+    // 加载字典数据（不阻塞加载）：字典缓存已持久化在 localStorage，
+    // 只有「没有缓存」或「缓存超过 24 小时」时才重新全量拉取，避免每次刷新都拉 1700+ 条 / 177KB
+    const DICT_CACHE_TTL = 24 * 60 * 60 * 1000;
+    const DICT_CACHE_KEY = 'cgch-dict-cached-at';
+    const dictCachedAt = Number(localStorage.getItem(DICT_CACHE_KEY) || 0);
+    const dictCacheEmpty = Object.keys(dictStore.dictCache || {}).length === 0;
+    if (dictCacheEmpty || Date.now() - dictCachedAt > DICT_CACHE_TTL) {
+      localStorage.setItem(DICT_CACHE_KEY, String(Date.now()));
+      dictStore.setDictCacheByApi(getSimpleDictDataList);
+    }
 
     // 生成路由表
     // 当前登录用户拥有的角色标识列表

@@ -84,4 +84,6 @@ CALL cgch_add_index('channel_quick_reply', 'idx_category', 'category_id', NULL, 
 CALL cgch_add_index('channel_quick_reply_category', 'idx_tenant_sort', 'tenant_id', 'sort', NULL); -- 话术分类排序
 CALL cgch_add_index('crm_customer', 'idx_stage', 'stage', NULL, NULL); -- 按客户阶段筛选、统计
 CALL cgch_add_index('channel_mail_message', 'idx_account_folder_replied', 'account_id', 'folder', 'replied'); -- 未回复计数（账号列表首屏）
+CALL cgch_add_index('channel_research', 'idx_status_create', 'status', 'create_time', NULL); -- 卡死背调清理（running + 超时）
+CALL cgch_add_index('crm_customer', 'idx_pool_scan', 'lock_status', 'deal_status', 'owner_time'); -- 公海自动回收扫描
 DROP PROCEDURE cgch_add_index;

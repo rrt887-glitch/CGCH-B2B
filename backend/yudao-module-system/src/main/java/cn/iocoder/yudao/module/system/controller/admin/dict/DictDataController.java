@@ -73,11 +73,13 @@ public class DictDataController {
     }
 
     @GetMapping(value = {"/list-all-simple", "simple-list"})
-    @Operation(summary = "获得全部字典数据列表", description = "一般用于管理后台缓存字典数据在本地")
+    @Operation(summary = "获得全部字典数据列表", description = "传 dictType 时只返回该类型（首屏按需加载，避免全量 1700+ 条）；不传时返回全部，用于本地缓存")
     // 无需添加权限认证，因为前端全局都需要
-    public CommonResult<List<DictDataSimpleRespVO>> getSimpleDictDataList() {
+    public CommonResult<List<DictDataSimpleRespVO>> getSimpleDictDataList(
+            @RequestParam(value = "dictType", required = false) String dictType) {
+        String filterType = dictType == null || dictType.isBlank() ? null : dictType;
         List<DictDataDO> list = dictDataService.getDictDataList(
-                CommonStatusEnum.ENABLE.getStatus(), null);
+                CommonStatusEnum.ENABLE.getStatus(), filterType);
         return success(BeanUtils.toBean(list, DictDataSimpleRespVO.class));
     }
 
