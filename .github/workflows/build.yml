@@ -2137,7 +2137,11 @@ jobs:
           assert len(rs3) == 1 and rs3[0]['status'] == 'done' and it3['insight']['researchId'] == rs3[0]['id'], (rs3, it3)
           assert it3['insight']['painPoint'] and it3['insight']['products'] == ['HD-300 lightweight hair dryer'], it3['insight']
           qs3 = [x['query'] for x in json.load(urllib.request.urlopen('http://127.0.0.1:18080/_search'))[n_s0:]]
-          assert len(qs3) == 3 and all('Bluewave Home Appliances Ltd' in q for q in qs3) and any('import' in q for q in qs3), qs3
+          # 新版两阶段全网反查：邮箱精确反查 + 公司名/官网常规深挖（共 3-5 条）
+          assert 3 <= len(qs3) <= 5, qs3
+          assert any('buyer@bluewave.example' in q for q in qs3), qs3
+          assert any('import' in q for q in qs3), qs3
+          assert all(('Bluewave Home Appliances Ltd' in q) or ('buyer@bluewave.example' in q) for q in qs3), qs3
           r3 = call('GET', f"/channel/research/get?id={rs3[0]['id']}")
           assert any(x.get('type') == 'search' for x in r3['sources']) and any(x.get('type') == 'website' for x in r3['sources']), r3['sources']
           llm3 = json.load(urllib.request.urlopen('http://127.0.0.1:18080/_llm'))
