@@ -79,10 +79,9 @@ import {
 } from '#/views/cgch/v3/crm/components/shared';
 import { normalizePhoneKeyword } from '#/utils/phone-keyword';
 import { countryName } from '#/views/cgch/crm/shared/countries';
-import { saveCustomerDealBoard } from '#/views/cgch/v3/crm/workbench/crm-actions';
+import { buildSafeCustomerPayload, saveCustomerDealBoard } from '#/views/cgch/v3/crm/workbench/crm-actions';
 import type { CurrencyCode } from '#/views/cgch/v3/crm/workbench/deal-meta';
 import {
-  buildSafeCustomerPayload,
   countryFlag,
   countryFromPhoneDigits,
   CURRENCIES,

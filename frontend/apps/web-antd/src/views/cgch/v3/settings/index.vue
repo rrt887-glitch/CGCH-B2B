@@ -2,21 +2,31 @@
 /** 设置：macOS 系统设置风格分组二级侧栏 */
 import type { HubGroup } from '../components/types';
 
+import { watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
+
 import SideHub from '../components/side-hub.vue';
 
 defineOptions({ name: 'CgchV3Settings' });
 
+const route = useRoute();
+const router = useRouter();
+
+// 兼容旧链接：原「设置 → AI 接待设置」已完整并入「AI 助手」
+watch(
+  () => route.query.tab,
+  (tab) => {
+    if (tab === 'ai') {
+      router.replace({ path: '/v3/agent', query: { tab: 'setup' } });
+    }
+  },
+  { immediate: true },
+);
+
 const groups: HubGroup[] = [
   {
-    label: 'AI 与团队',
+    label: '团队与分流',
     items: [
-      {
-        key: 'ai',
-        label: 'AI 接待设置',
-        icon: 'lucide:sparkles',
-        load: () => import('#/views/cgch/agent/profile/index.vue'),
-        codes: ['channel:ai:config'],
-      },
       {
         key: 'members',
         label: '成员',

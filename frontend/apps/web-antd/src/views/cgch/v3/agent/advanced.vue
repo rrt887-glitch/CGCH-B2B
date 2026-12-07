@@ -41,6 +41,12 @@ const SUBS = [
     icon: 'lucide:sliders-horizontal',
     view: lazy(() => import('./handoff.vue')),
   },
+  {
+    key: 'logs',
+    label: 'AI 回复日志',
+    icon: 'lucide:history',
+    view: lazy(() => import('./logs.vue')),
+  },
 ];
 
 const currentSub = computed(
