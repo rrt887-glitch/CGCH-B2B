@@ -462,6 +462,26 @@ onMounted(async () => {
           />
         </div>
 
+        <div
+          v-if="autoResearchAndCrm && !settings?.webSearch?.hasKey"
+          class="st-sw-row st-sw-row--warn"
+        >
+          <span class="st-sw-icon is-amber">
+            <IconifyIcon icon="lucide:globe" class="size-4" />
+          </span>
+          <div class="min-w-0 flex-1">
+            <b>尚未配置联网搜索密钥（Tavily）</b>
+            <p>配置后即可全网反查买家电话、邮箱与 403 反爬官网</p>
+          </div>
+          <button
+            type="button"
+            class="st-mini-btn"
+            @click="router.replace({ query: { tab: 'setup', openModel: '1' } })"
+          >
+            去配置 ›
+          </button>
+        </div>
+
         <div v-if="cfg.leadAutoCreate" class="st-sw-row st-sw-row--sub">
           <span class="st-sw-icon is-blue">
             <IconifyIcon icon="lucide:sparkles" class="size-4" />
@@ -796,6 +816,12 @@ onMounted(async () => {
 .st-sw-row--sub {
   margin-left: 18px;
   background: #f5f9ff;
+}
+
+.st-sw-row--warn {
+  margin-left: 18px;
+  background: #fffaf0;
+  border: 0.5px solid rgb(255 149 0 / 24%);
 }
 
 .st-sw-row {
