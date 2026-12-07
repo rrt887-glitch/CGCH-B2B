@@ -1537,8 +1537,6 @@ const editLearnCandidate = ref<{
 }>();
 const learningFaq = ref(false);
 
-const imSummarizing = ref(false);
-const imSummaryCard = ref('');
 const aiBoardExtracting = ref(false);
 const scheduledMsgIds = reactive<Record<number, boolean>>({});
 const schedulingMsgId = ref<number>();
@@ -1558,7 +1556,6 @@ watch(
     text.value = draft?.text ?? '';
     noteText.value = draft?.note ?? '';
     inputTranslation.value = draft?.translation ?? '';
-    imSummaryCard.value = '';
     originalAiDraftText.value = '';
     pendingAttachments.value = [];
     attachmentErrors.value = {};
@@ -1620,24 +1617,6 @@ async function runImPolish(scene: AiPolishScene) {
     throw e;
   } finally {
     aiLoading.value = false;
-  }
-}
-
-async function summarizeChatNow() {
-  if (!current.value) return;
-  imSummarizing.value = true;
-  try {
-    const res = await assistSummarize({
-      channel: 'whatsapp',
-      refId: current.value.id,
-      customerId: current.value.customerId,
-    });
-    imSummaryCard.value = res?.handoffNote || '暂无更多要点';
-  } catch (e) {
-    refreshTenantAiHealth(true);
-    throw e;
-  } finally {
-    imSummarizing.value = false;
   }
 }
 
@@ -2501,7 +2480,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                     :loading="batchAiSaving"
                     aria-label="全部对话 AI 托管总开关"
                   />
-                  <span>全量 AI</span>
+                  <span>全AI托管</span>
                 </label>
               </Tooltip>
             </Popover>
@@ -3012,17 +2991,6 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
               >
 
               <button
-                v-if="aiHealth.configured && messages.length >= 4"
-                type="button"
-                class="im-pill-action im-pill-action--soft"
-                :disabled="imSummarizing"
-                title="AI 提炼 3 行前情与卡点摘要"
-                @click="summarizeChatNow"
-              >
-                {{ imSummarizing ? '提炼中…' : '✦ 前情' }}
-              </button>
-
-              <button
                 v-if="!readOnly"
                 type="button"
                 class="im-pill-action im-pill-action--soft"
@@ -3120,27 +3088,6 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
             重试
           </button>
         </div>
-            <div
-              v-if="imSummaryCard"
-              class="mb-4 rounded-2xl border border-solid border-[#8B5CF6]/25 bg-white p-3.5 text-[13px] shadow-sm"
-            >
-              <div class="mb-1.5 flex items-center justify-between text-xs font-semibold text-[#7C3AED]">
-                <span class="inline-flex items-center gap-1">
-                  <IconifyIcon icon="lucide:sparkles" class="size-3.5" />
-                  AI 前情与交接要点
-                </span>
-                <button
-                  type="button"
-                  class="cursor-pointer border-0 bg-transparent text-xs font-normal text-[#86868B] hover:text-[#1D1D1F]"
-                  @click="imSummaryCard = ''"
-                >
-                  收起
-                </button>
-              </div>
-              <div class="whitespace-pre-wrap leading-relaxed text-[#1D1D1F]">
-                {{ imSummaryCard }}
-              </div>
-            </div>
             <Spin :spinning="chatLoading">
               <template v-for="it in timeline" :key="it.key">
                 <div
