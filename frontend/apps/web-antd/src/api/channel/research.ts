@@ -51,6 +51,9 @@ export namespace ChannelResearchApi {
     companyName?: string;
     facebookUrl?: string;
     linkedinUrl?: string;
+    email?: string;
+    phone?: string;
+    rawQuery?: string;
     customerId?: number;
     clueId?: number;
   }

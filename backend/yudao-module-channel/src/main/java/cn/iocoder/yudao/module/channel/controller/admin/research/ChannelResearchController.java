@@ -34,12 +34,20 @@ public class ChannelResearchController {
     private ChannelResearchService channelResearchService;
 
     @PostMapping("/create")
-    @Operation(summary = "发起背调（官网、客户、线索至少一个），后台执行，返回编号")
+    @Operation(summary = "发起背调（支持官网、公司名、邮箱、电话/WhatsApp、社媒主页、任意碎片线索或客户/线索），后台执行，返回编号")
     @PreAuthorize("@ss.hasPermission('channel:research')")
     public CommonResult<Long> create(@RequestBody Map<String, Object> req) {
-        return success(channelResearchService.create(getLoginUserId(), (String) req.get("website"), (String) req.get("companyName"),
-                (String) req.get("facebookUrl"), (String) req.get("linkedinUrl"),
-                toLong(req.get("customerId")), toLong(req.get("clueId"))));
+        return success(channelResearchService.create(
+                getLoginUserId(),
+                (String) req.get("website"),
+                (String) req.get("companyName"),
+                (String) req.get("facebookUrl"),
+                (String) req.get("linkedinUrl"),
+                (String) req.get("email"),
+                (String) req.get("phone"),
+                (String) req.get("rawQuery"),
+                toLong(req.get("customerId")),
+                toLong(req.get("clueId"))));
     }
 
     @GetMapping("/page")

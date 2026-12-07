@@ -140,12 +140,13 @@ async function openChat(id?: number) {
 }
 
 function scrollDown() {
-  nextTick(() =>
+  nextTick(() => {
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     listRef.value?.scrollTo({
       top: listRef.value.scrollHeight,
-      behavior: 'smooth',
-    }),
-  );
+      behavior: reduced ? 'auto' : 'smooth',
+    });
+  });
 }
 
 async function send(text?: string) {
@@ -179,6 +180,7 @@ async function send(text?: string) {
     await loadChats();
   } catch (error: any) {
     msgs.value.pop();
+    if (!text) input.value = q;
     const reason =
       error?.response?.data?.msg ||
       error?.msg ||
@@ -585,11 +587,15 @@ onMounted(() => {
   border-radius: 9px;
 }
 
+.cc__search:focus-within {
+  box-shadow: 0 0 0 2px rgb(0 113 227 / 24%);
+}
+
 .cc__search-icon {
   flex: none;
   width: 13.5px;
   height: 13.5px;
-  color: #8e8e93;
+  color: #636366;
 }
 
 .cc__search-input {
@@ -621,14 +627,14 @@ onMounted(() => {
   padding: 12px 6px 6px;
   font-size: 11.5px;
   font-weight: 600;
-  color: #86868b;
+  color: #636366;
 }
 
 .cc__count {
   padding: 0 6px;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
-  color: #6e6e73;
+  color: #636366;
   background: rgb(0 0 0 / 5%);
   border-radius: 999px;
 }
@@ -647,7 +653,7 @@ onMounted(() => {
   align-items: center;
   padding: 36px 12px;
   font-size: 12.5px;
-  color: #8e8e93;
+  color: #636366;
   text-align: center;
 }
 
@@ -656,7 +662,7 @@ onMounted(() => {
   place-items: center;
   width: 34px;
   height: 34px;
-  color: #8e8e93;
+  color: #636366;
   background: #f2f3f7;
   border-radius: 10px;
 }
@@ -670,8 +676,8 @@ onMounted(() => {
   cursor: pointer;
   border-radius: 11px;
   transition:
-    background-color var(--ap-dur-fast),
-    box-shadow var(--ap-dur-fast);
+    background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 160ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .cc__chat-item:hover:not(.on) {
@@ -682,7 +688,7 @@ onMounted(() => {
   background: #fff;
   box-shadow:
     0 2px 8px rgb(15 23 42 / 7%),
-    0 0 0 0.5px rgb(0 122 255 / 18%);
+    0 0 0 0.5px rgb(0 113 227 / 22%);
 }
 
 .cc__chat-dot {
@@ -694,8 +700,8 @@ onMounted(() => {
 }
 
 .cc__chat-item.on .cc__chat-dot {
-  background: #007aff;
-  box-shadow: 0 0 0 3px rgb(0 122 255 / 16%);
+  background: #0071e3;
+  box-shadow: 0 0 0 3px rgb(0 113 227 / 16%);
 }
 
 .cc__chat-title {
@@ -709,13 +715,13 @@ onMounted(() => {
 
 .cc__chat-item.on .cc__chat-title {
   font-weight: 600;
-  color: #007aff;
+  color: #0071e3;
 }
 
 .cc__chat-time {
   margin-top: 2px;
-  font-size: 11px;
-  color: #8e8e93;
+  font-size: 11.5px;
+  color: #636366;
 }
 
 .cc__chat-del {
@@ -724,20 +730,27 @@ onMounted(() => {
   place-items: center;
   width: 24px;
   height: 24px;
-  color: #8e8e93;
+  color: #636366;
   cursor: pointer;
   background: transparent;
   border: 0;
   border-radius: 7px;
   opacity: 0;
   transition:
-    opacity var(--ap-dur-fast),
-    background-color var(--ap-dur-fast),
-    color var(--ap-dur-fast);
+    opacity 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 150ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-.cc__chat-item:hover .cc__chat-del {
+.cc__chat-item:hover .cc__chat-del,
+.cc__chat-item:focus-within .cc__chat-del {
   opacity: 1;
+}
+
+@media (hover: none) {
+  .cc__chat-del {
+    opacity: 1;
+  }
 }
 
 .cc__chat-del:hover {
@@ -982,7 +995,7 @@ onMounted(() => {
   display: flex;
   gap: 10px;
   align-items: flex-start;
-  animation: ap-bubble-in 260ms var(--ap-spring) both;
+  animation: ccBubbleIn 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .cc__row.is-user {
@@ -997,9 +1010,9 @@ onMounted(() => {
   height: 30px;
   margin-top: 2px;
   color: #fff;
-  background: linear-gradient(135deg, #af52de 0%, #5856d6 55%, #007aff 100%);
+  background: linear-gradient(135deg, #6d4ce6 0%, #0071e3 100%);
   border-radius: 10px;
-  box-shadow: 0 3px 8px rgb(88 86 214 / 22%);
+  box-shadow: 0 3px 8px rgb(0 113 227 / 22%);
 }
 
 .cc__user-avatar {
@@ -1045,9 +1058,15 @@ onMounted(() => {
 
 .is-user .cc__bubble {
   color: #fff;
-  background: linear-gradient(180deg, #1686ff 0%, #007aff 100%);
+  background: #0071e3;
   border-radius: 18px 18px 4px 18px;
-  box-shadow: 0 3px 10px rgb(0 122 255 / 22%);
+  box-shadow: 0 2px 8px rgb(0 113 227 / 22%);
+}
+
+.is-user .cc__bubble::selection,
+.is-user .cc__bubble ::selection {
+  color: #003a70;
+  background: #d6ecff;
 }
 
 .is-ai .cc__bubble {
@@ -1070,7 +1089,7 @@ onMounted(() => {
   margin-top: 6px;
   font-size: 12px;
   font-weight: 600;
-  color: #007aff;
+  color: #0071e3;
   cursor: pointer;
   background: #fff;
   border: 0;
@@ -1144,7 +1163,7 @@ onMounted(() => {
 
 .cc__composer:focus-within {
   box-shadow:
-    0 0 0 3px rgb(0 122 255 / 16%),
+    0 0 0 3px rgb(0 113 227 / 18%),
     0 6px 22px rgb(15 23 42 / 9%);
 }
 
@@ -1165,7 +1184,7 @@ onMounted(() => {
 }
 
 .cc__textarea::placeholder {
-  color: #8e8e93;
+  color: #636366;
 }
 
 .cc__send {
@@ -1176,17 +1195,18 @@ onMounted(() => {
   height: 34px;
   color: #fff;
   cursor: pointer;
-  background: linear-gradient(180deg, #1a88ff 0%, #007aff 100%);
+  background: #0071e3;
   border: 0;
   border-radius: 50%;
-  box-shadow: 0 2px 8px rgb(0 122 255 / 26%);
+  box-shadow: 0 2px 8px rgb(0 113 227 / 26%);
   transition:
-    transform var(--ap-dur-fast) var(--ap-ease),
-    opacity var(--ap-dur-fast);
+    background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 140ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 160ms ease;
 }
 
 .cc__send:hover:not(:disabled) {
-  transform: scale(1.04);
+  background: #0066cc;
 }
 
 .cc__send:active:not(:disabled) {
@@ -1260,6 +1280,38 @@ onMounted(() => {
   color: #1d1d1f;
 }
 
+@keyframes ccBubbleIn {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.cc__history::-webkit-scrollbar,
+.cc__scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.cc__history::-webkit-scrollbar-track,
+.cc__scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.cc__history::-webkit-scrollbar-thumb,
+.cc__scroll::-webkit-scrollbar-thumb {
+  background: rgb(60 60 67 / 18%);
+  border-radius: 999px;
+}
+
+.cc__history::-webkit-scrollbar-thumb:hover,
+.cc__scroll::-webkit-scrollbar-thumb:hover {
+  background: rgb(60 60 67 / 32%);
+}
+
 @media (width <= 960px) {
   .cc__side {
     display: none;
@@ -1271,6 +1323,17 @@ onMounted(() => {
 
   .cc__grid {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cc__row,
+  .cc__dots i {
+    animation: none;
+  }
+
+  .cc__send:active:not(:disabled) {
+    transform: none;
   }
 }
 </style>

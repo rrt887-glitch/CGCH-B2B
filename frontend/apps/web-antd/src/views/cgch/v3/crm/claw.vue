@@ -131,8 +131,10 @@ function go(key: string) {
         </button>
       </div>
 
-      <div :key="active.key" class="sm__pane">
-        <component :is="active.view" />
+      <div class="sm__pane">
+        <KeepAlive>
+          <component :is="active.view" :key="active.key" />
+        </KeepAlive>
       </div>
     </section>
   </div>
@@ -171,11 +173,11 @@ function go(key: string) {
   width: 34px;
   height: 34px;
   color: #fff;
-  background: linear-gradient(135deg, #af52de 0%, #5856d6 50%, #007aff 100%);
+  background: linear-gradient(135deg, #6d4ce6 0%, #0071e3 100%);
   border-radius: 10px;
   box-shadow:
     inset 0 0.5px 0 rgb(255 255 255 / 35%),
-    0 4px 12px rgb(88 86 214 / 28%);
+    0 4px 12px rgb(0 113 227 / 24%);
 }
 
 .sm__title {
@@ -188,8 +190,8 @@ function go(key: string) {
 
 .sm__subtitle {
   margin-top: 2px;
-  font-size: 11px;
-  color: #86868b;
+  font-size: 11.5px;
+  color: #636366;
 }
 
 .sm__menu {
@@ -215,9 +217,9 @@ function go(key: string) {
 
 .sm__group-label {
   padding: 2px 10px 6px;
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 600;
-  color: #86868b;
+  color: #636366;
   letter-spacing: 0.02em;
 }
 
@@ -233,11 +235,17 @@ function go(key: string) {
   background: transparent;
   border: 0;
   border-radius: 12px;
-  transition: background-color var(--ap-dur-fast) linear;
+  transition:
+    background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .sm__item:hover:not(.on) {
   background: rgb(0 0 0 / 3.5%);
+}
+
+.sm__item:active {
+  transform: scale(0.985);
 }
 
 .sm__icon {
@@ -248,42 +256,42 @@ function go(key: string) {
   height: 30px;
   border-radius: 9px;
   transition:
-    transform var(--ap-dur-fast) var(--ap-ease),
-    background-color var(--ap-dur-fast),
-    color var(--ap-dur-fast);
+    transform 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 160ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .sm__icon.is-purple {
-  color: #7c3aed;
+  color: #6d28d9;
   background: rgb(124 58 237 / 11%);
 }
 
 .sm__icon.is-blue {
-  color: #007aff;
-  background: rgb(0 122 255 / 11%);
+  color: #0071e3;
+  background: rgb(0 113 227 / 11%);
 }
 
 .sm__icon.is-green {
-  color: #1f9d4c;
+  color: #1e7e34;
   background: rgb(52 199 89 / 13%);
 }
 
 .sm__item.on .sm__icon.is-purple {
   color: #fff;
-  background: linear-gradient(135deg, #af52de 0%, #5856d6 100%);
-  box-shadow: 0 3px 8px rgb(124 58 237 / 28%);
+  background: linear-gradient(135deg, #7c3aed 0%, #5856d6 100%);
+  box-shadow: 0 3px 8px rgb(124 58 237 / 24%);
 }
 
 .sm__item.on .sm__icon.is-blue {
   color: #fff;
-  background: linear-gradient(180deg, #3395ff 0%, #007aff 100%);
-  box-shadow: 0 3px 8px rgb(0 122 255 / 26%);
+  background: #0071e3;
+  box-shadow: 0 3px 8px rgb(0 113 227 / 24%);
 }
 
 .sm__item.on .sm__icon.is-green {
   color: #fff;
-  background: linear-gradient(180deg, #34c759 0%, #24a844 100%);
-  box-shadow: 0 3px 8px rgb(52 199 89 / 26%);
+  background: #248a3d;
+  box-shadow: 0 3px 8px rgb(36 138 61 / 24%);
 }
 
 .sm__text {
@@ -307,8 +315,8 @@ function go(key: string) {
 .sm__text small {
   margin-top: 2px;
   overflow: hidden;
-  font-size: 11px;
-  color: #8e8e93;
+  font-size: 11.5px;
+  color: #636366;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -384,10 +392,10 @@ function go(key: string) {
     gap: 6px;
     align-items: center;
     justify-content: center;
-    height: 34px;
+    height: 44px;
     font-size: 13px;
     font-weight: 500;
-    color: #6e6e73;
+    color: #636366;
     cursor: pointer;
     background: rgb(0 0 0 / 4%);
     border: 0;
@@ -399,6 +407,43 @@ function go(key: string) {
     color: #1d1d1f;
     background: #fff;
     box-shadow: 0 1px 4px rgb(0 0 0 / 10%);
+  }
+}
+
+.sm ::selection {
+  color: #1d1d1f;
+  background: rgb(0 113 227 / 16%);
+}
+
+.sm button:focus-visible {
+  outline: 2px solid #0071e3;
+  outline-offset: 2px;
+}
+
+.sm__pane::-webkit-scrollbar {
+  width: 6px;
+}
+
+.sm__pane::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.sm__pane::-webkit-scrollbar-thumb {
+  background: rgb(60 60 67 / 18%);
+  border-radius: 999px;
+}
+
+.sm__pane::-webkit-scrollbar-thumb:hover {
+  background: rgb(60 60 67 / 32%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sm__pane {
+    animation: none;
+  }
+
+  .sm__item:active {
+    transform: none;
   }
 }
 </style>

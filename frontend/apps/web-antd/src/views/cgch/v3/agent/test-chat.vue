@@ -3,7 +3,7 @@
  * AI 助手右侧实时对话模拟器（iMessage / Apple Intelligence 风格）：
  * 顶栏名称与人设实时联动、胶囊渠道切换、紫蓝 AI 气泡、转人工/违禁词/附件语义提示条、底部胶囊输入框。
  */
-import { nextTick, ref, watch } from 'vue';
+import { computed, nextTick, reactive, ref } from 'vue';
 
 import { IconifyIcon } from '@vben/icons';
 
@@ -23,7 +23,11 @@ interface Msg {
 }
 
 const channel = ref<'mail' | 'whatsapp'>('whatsapp');
-const msgs = ref<Msg[]>([]);
+const msgsByChannel = reactive<Record<'mail' | 'whatsapp', Msg[]>>({
+  whatsapp: [],
+  mail: [],
+});
+const msgs = computed(() => msgsByChannel[channel.value]);
 const text = ref('');
 const sending = ref(false);
 const box = ref<HTMLElement>();
@@ -34,31 +38,34 @@ getAiConfig()
   })
   .catch(() => {});
 
-watch(channel, () => (msgs.value = []));
+function clearMsgs() {
+  msgsByChannel[channel.value] = [];
+}
 
 async function send(q?: string) {
   const content = (q ?? text.value).trim();
   if (!content || sending.value) return;
-  msgs.value.push({ role: 'user', content });
+  const targetChannel = channel.value;
+  msgsByChannel[targetChannel].push({ role: 'user', content });
   text.value = '';
   sending.value = true;
   await scroll();
   try {
     const r = await testAgentReply(
-      channel.value,
-      msgs.value
+      targetChannel,
+      msgsByChannel[targetChannel]
         .filter((m) => m.content)
         .map((m) => ({ role: m.role, content: m.content })),
     );
     if (r.handoff) {
-      msgs.value.push({
+      msgsByChannel[targetChannel].push({
         role: 'assistant',
         content: '',
         note: '命中转人工规则 · 该会话将交由真人销售接手',
         noteKind: 'handoff',
       });
     } else {
-      msgs.value.push({
+      msgsByChannel[targetChannel].push({
         role: 'assistant',
         content: r.content,
         note: r.forbidden
@@ -74,7 +81,8 @@ async function send(q?: string) {
       });
     }
   } catch (error: any) {
-    msgs.value.pop();
+    msgsByChannel[targetChannel].pop();
+    if (!q) text.value = content;
     if (error?.message) message.error(error.message);
   } finally {
     sending.value = false;
@@ -91,7 +99,12 @@ function onKeydown(e: KeyboardEvent) {
 
 async function scroll() {
   await nextTick();
-  if (box.value) box.value.scrollTop = box.value.scrollHeight;
+  if (!box.value) return;
+  const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  box.value.scrollTo({
+    top: box.value.scrollHeight,
+    behavior: reduced ? 'auto' : 'smooth',
+  });
 }
 </script>
 
@@ -134,7 +147,7 @@ async function scroll() {
             class="tc__reset"
             :disabled="!msgs.length"
             aria-label="清除聊天"
-            @click="msgs = []"
+            @click="clearMsgs"
           >
             <IconifyIcon icon="lucide:rotate-ccw" class="size-3.5" />
           </button>
@@ -144,7 +157,7 @@ async function scroll() {
 
     <!-- 对话区 -->
     <div ref="box" class="tc__body">
-      <div class="tc__welcome">
+      <div v-if="msgs.length === 0" class="tc__welcome">
         <div class="tc__welcome-head">
           <span class="tc__live"></span>
           <span>
@@ -207,8 +220,11 @@ async function scroll() {
         </div>
       </div>
 
-      <div v-if="sending" class="tc__typing">
-        <span></span><span></span><span></span>
+      <div v-if="sending" class="tc__typing" role="status" aria-live="polite">
+        <span aria-hidden="true"></span>
+        <span aria-hidden="true"></span>
+        <span aria-hidden="true"></span>
+        <span class="sr-only">正在生成回复…</span>
       </div>
     </div>
 
@@ -268,10 +284,9 @@ async function scroll() {
   place-items: center;
   width: 28px;
   height: 28px;
-  color: #fff;
-  background: linear-gradient(135deg, #af52de 0%, #5856d6 50%, #007aff 100%);
+  color: #0071e3;
+  background: rgb(0 113 227 / 10%);
   border-radius: 9px;
-  box-shadow: 0 3px 8px rgb(88 86 214 / 24%);
 }
 
 .tc__name {
@@ -286,8 +301,8 @@ async function scroll() {
 
 .tc__sub {
   margin-top: 1px;
-  font-size: 10.5px;
-  color: #8e8e93;
+  font-size: 11.5px;
+  color: #636366;
 }
 
 .tc__controls {
@@ -309,12 +324,15 @@ async function scroll() {
   padding: 0 9px;
   font-size: 11.5px;
   font-weight: 500;
-  color: #6e6e73;
+  color: #636366;
   cursor: pointer;
   background: transparent;
   border: 0;
   border-radius: 6px;
-  transition: all var(--ap-dur-fast);
+  transition:
+    background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 160ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .tc__seg button.on {
@@ -396,9 +414,9 @@ async function scroll() {
 }
 
 .tc__prompts-label {
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 600;
-  color: #8e8e93;
+  color: #636366;
 }
 
 .tc__prompt {
@@ -417,13 +435,13 @@ async function scroll() {
   border: 0;
   border-radius: 10px;
   transition:
-    background-color var(--ap-dur-fast),
-    color var(--ap-dur-fast),
-    transform var(--ap-dur-fast) var(--ap-ease);
+    background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .tc__prompt:hover:not(:disabled) {
-  color: #007aff;
+  color: #0071e3;
   background: #e8f2ff;
 }
 
@@ -440,7 +458,7 @@ async function scroll() {
 
 .tc__row {
   display: flex;
-  animation: ap-bubble-in 280ms var(--ap-spring) both;
+  animation: tcBubbleIn 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .tc__row.is-user {
@@ -460,9 +478,15 @@ async function scroll() {
 
 .is-user .tc__bubble {
   color: #fff;
-  background: linear-gradient(180deg, #1686ff 0%, #007aff 100%);
+  background: #0071e3;
   border-radius: 16px 16px 4px 16px;
-  box-shadow: 0 2px 8px rgb(0 122 255 / 20%);
+  box-shadow: 0 2px 8px rgb(0 113 227 / 22%);
+}
+
+.is-user .tc__bubble::selection,
+.is-user .tc__bubble ::selection {
+  color: #003a70;
+  background: #d6ecff;
 }
 
 .is-ai .tc__bubble {
@@ -503,7 +527,7 @@ async function scroll() {
 }
 
 .tc__note.is-files {
-  color: #007aff;
+  color: #0071e3;
   background: #e8f2ff;
 }
 
@@ -517,12 +541,12 @@ async function scroll() {
   box-shadow: var(--ap-shadow-rest);
 }
 
-.tc__typing span {
+.tc__typing span:not(.sr-only) {
   width: 6px;
   height: 6px;
-  background: #aeaeb2;
+  background: #8e8e93;
   border-radius: 50%;
-  animation: tc-bounce 1.2s ease-in-out infinite;
+  animation: tc-typing-dot 1.2s ease-in-out infinite;
 }
 
 .tc__typing span:nth-child(2) {
@@ -533,7 +557,18 @@ async function scroll() {
   animation-delay: 0.3s;
 }
 
-@keyframes tc-bounce {
+@keyframes tcBubbleIn {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes tc-typing-dot {
   0%,
   80%,
   100% {
@@ -587,7 +622,7 @@ async function scroll() {
 }
 
 .tc__input::placeholder {
-  color: #8e8e93;
+  color: #636366;
 }
 
 .tc__send {
@@ -598,12 +633,17 @@ async function scroll() {
   height: 30px;
   color: #fff;
   cursor: pointer;
-  background: linear-gradient(180deg, #1a88ff 0%, #007aff 100%);
+  background: #0071e3;
   border: 0;
   border-radius: 50%;
   transition:
-    transform var(--ap-dur-fast) var(--ap-ease),
-    opacity var(--ap-dur-fast);
+    background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 140ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 160ms ease;
+}
+
+.tc__send:hover:not(:disabled) {
+  background: #0066cc;
 }
 
 .tc__send:active:not(:disabled) {
@@ -614,5 +654,39 @@ async function scroll() {
   cursor: not-allowed;
   background: #d1d1d6;
   opacity: 0.55;
+}
+
+.tc button:focus-visible {
+  outline: 2px solid #0071e3;
+  outline-offset: 2px;
+}
+
+.tc__body::-webkit-scrollbar {
+  width: 6px;
+}
+
+.tc__body::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.tc__body::-webkit-scrollbar-thumb {
+  background: rgb(60 60 67 / 18%);
+  border-radius: 999px;
+}
+
+.tc__body::-webkit-scrollbar-thumb:hover {
+  background: rgb(60 60 67 / 32%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tc__row,
+  .tc__typing span:not(.sr-only) {
+    animation: none;
+  }
+
+  .tc__prompt:active:not(:disabled),
+  .tc__send:active:not(:disabled) {
+    transform: none;
+  }
 }
 </style>
