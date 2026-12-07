@@ -657,12 +657,20 @@ onMounted(async () => {
 
         <!-- 报告详情 -->
         <div v-else-if="current" class="bgc-report">
-          <!-- 失败/警告提示条（带一键重试） -->
+          <!-- 失败/警告提示条（带一键重试 + 一键去配联网搜索） -->
           <div v-if="current.status === 'failed'" class="bgc-banner is-error">
             <IconifyIcon icon="lucide:octagon-alert" class="size-4 shrink-0" />
             <span class="flex-1">
               背调未能完成：{{ current.reasonDetail || '请检查线索或稍后重试' }}
             </span>
+            <button
+              v-if="current.reasonDetail?.includes('联网搜索')"
+              type="button"
+              class="bgc-banner__btn bgc-banner__btn--blue"
+              @click="router.push({ path: '/v3/agent', query: { openModel: '1' } })"
+            >
+              去配联网搜索 ›
+            </button>
             <button
               type="button"
               class="bgc-banner__btn"
@@ -674,6 +682,14 @@ onMounted(async () => {
           <div v-else-if="current.reasonDetail" class="bgc-banner is-warn">
             <IconifyIcon icon="lucide:info" class="size-4 shrink-0" />
             <span class="flex-1">{{ current.reasonDetail }}</span>
+            <button
+              v-if="current.reasonDetail?.includes('联网搜索')"
+              type="button"
+              class="bgc-banner__btn bgc-banner__btn--blue"
+              @click="router.push({ path: '/v3/agent', query: { openModel: '1' } })"
+            >
+              去配联网搜索 ›
+            </button>
           </div>
 
           <!-- ========== 第 1 段：10 秒定性结论卡 ========== -->
@@ -1536,6 +1552,10 @@ onMounted(async () => {
   background: #d70015;
   border: 0;
   border-radius: 999px;
+}
+
+.bgc-banner__btn--blue {
+  background: #0071e3;
 }
 
 .bgc-hero {

@@ -110,6 +110,11 @@ async function toggleWebQuote(v: boolean) {
   if (v && !settings.value?.webSearch?.hasKey) openSearch();
 }
 
+async function toggleAutoResearch(v: boolean) {
+  await patch({ autoResearch: v });
+  if (v && !settings.value?.webSearch?.hasKey) openSearch();
+}
+
 async function saveSearch() {
   const hasKey =
     !!settings.value?.webSearch?.hasKey || !!searchForm.value.apiKey.trim();
@@ -432,8 +437,30 @@ onMounted(async () => {
             <Switch
               :checked="skills.autoResearch"
               aria-label="新线索进线后自动执行深度背调"
-              @change="(v: any) => patch({ autoResearch: !!v })"
+              @change="(v: any) => toggleAutoResearch(!!v)"
             />
+          </div>
+
+          <div class="sk-subbox mt-2.5 flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2 text-xs">
+              <span
+                class="ap-crm-pill"
+                :class="settings?.webSearch?.hasKey ? 'ap-crm-pill--green' : 'ap-crm-pill--amber'"
+              >
+                {{ settings?.webSearch?.hasKey ? '联网搜索已配置' : '未配置联网搜索 Key' }}
+              </span>
+              <span class="text-[#636366]">
+                {{
+                  settings?.webSearch?.hasKey
+                    ? '支持全网反查电话、邮箱、反爬官网与海关进口记录'
+                    : '未配置 Tavily Key 时无法全网反查电话/邮箱或绕过 403 反爬官网'
+                }}
+              </span>
+            </div>
+            <button type="button" class="sk-edit-pill" @click="openSearch">
+              <IconifyIcon icon="lucide:key-round" class="size-3" />
+              <span>{{ settings?.webSearch?.hasKey ? '更换密钥' : '配置联网搜索' }}</span>
+            </button>
           </div>
         </div>
       </template>

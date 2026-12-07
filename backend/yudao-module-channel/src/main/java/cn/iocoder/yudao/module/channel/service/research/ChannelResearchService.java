@@ -387,7 +387,7 @@ public class ChannelResearchService {
         // 3. 第一阶段：多线索全网定向反查（电话 / 邮箱 / 公司名 / 官网 / 社媒）
         List<WebSearchClient.Hit> hits = search(cfg, r, clues);
         if (StrUtil.isBlank(cfg.getSearchApiKey())) {
-            String warn = "未配置联网搜索 API Key，本次未执行全网搜索（可在「AI 助手 → 配技能」中开启联网搜索以反查电话、邮箱与海关记录）";
+            String warn = "未配置联网搜索 API Key，本次未执行全网搜索（可在「AI 助手 → 左下角引擎配置」填入 Tavily Key 以反查电话、邮箱与反爬官网）";
             siteNote = StrUtil.isBlank(siteNote) ? warn : siteNote + "；" + warn;
         }
         // 4. 第二阶段（顺藤摸瓜）：若起初没有官网，从全网搜索结果中自动识别疑似企业官网并二次抓取
@@ -408,9 +408,9 @@ public class ChannelResearchService {
             }
         }
         if (pages.isEmpty() && history.isEmpty() && hits.isEmpty()
-                && StrUtil.isBlank(r.getCompanyName()) && StrUtil.isBlank(r.getFacebookUrl())
-                && StrUtil.isBlank(r.getLinkedinUrl()) && StrUtil.isBlank(clues.email())
-                && StrUtil.isBlank(clues.phone())) {
+                && StrUtil.isBlank(r.getCompanyName()) && StrUtil.isBlank(r.getWebsite())
+                && StrUtil.isBlank(r.getFacebookUrl()) && StrUtil.isBlank(r.getLinkedinUrl())
+                && StrUtil.isBlank(clues.email()) && StrUtil.isBlank(clues.phone())) {
             fail(id, StrUtil.blankToDefault(siteNote, "没有可用的资料：官网无法访问，也没有往来记录或联网搜索结果"));
             return;
         }

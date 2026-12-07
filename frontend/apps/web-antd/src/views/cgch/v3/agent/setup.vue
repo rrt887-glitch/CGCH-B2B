@@ -172,11 +172,24 @@ async function saveName() {
   if (v && v !== cfg.value.agentName) await persistCfg({ agentName: v });
 }
 
+const MODES = [
+  { value: 'off', label: '关闭' },
+  { value: 'draft', label: '只起草' },
+  { value: 'auto', label: '自动回复' },
+] as const;
+
 let dutyTimer: ReturnType<typeof setTimeout> | undefined;
 function onDutyInput(v: string) {
   cfg.value.extraInstructions = v;
   if (dutyTimer) clearTimeout(dutyTimer);
   dutyTimer = setTimeout(() => persistCfg({ extraInstructions: v }, ''), 700);
+}
+
+let sigTimer: ReturnType<typeof setTimeout> | undefined;
+function onSignatureInput(v: string) {
+  cfg.value.mailSignature = v;
+  if (sigTimer) clearTimeout(sigTimer);
+  sigTimer = setTimeout(() => persistCfg({ mailSignature: v }, ''), 700);
 }
 
 const autoResearchAndCrm = computed(
@@ -326,17 +339,69 @@ onMounted(async () => {
             @update:value="onDutyInput"
           />
         </div>
+
+        <div class="st-row st-row--col">
+          <div class="st-row__label">
+            <b>邮件回复落款签名（选填）</b>
+            <small>AI 代写或自动回复外贸邮件时自动附在末尾</small>
+          </div>
+          <Textarea
+            :value="cfg.mailSignature"
+            :rows="2"
+            :maxlength="500"
+            placeholder="例如：Best regards,&#10;Alex · Export Sales Manager"
+            @update:value="onSignatureInput"
+          />
+        </div>
       </div>
     </section>
 
-    <!-- 卡片 3：4 个核心大白话能力开关 -->
+    <!-- 卡片 3：渠道接待模式 + 4 个核心大白话能力开关 -->
     <section class="st-card">
       <div class="st-card__head">
-        <b>核心接待能力（开启即生效）</b>
-        <small>新手只需勾选这 4 项即可流畅接待海外买家</small>
+        <b>渠道接待模式与核心能力（开启即生效）</b>
+        <small>新手建议先选「只起草」观察效果，放心后再切「自动回复」</small>
       </div>
 
-      <div class="st-switches">
+      <div class="st-mode-grid">
+        <div class="st-mode-row">
+          <div>
+            <b>WhatsApp / 即时会话</b>
+            <small>收到买家消息时的 AI 响应方式</small>
+          </div>
+          <div class="st-seg">
+            <button
+              v-for="m in MODES"
+              :key="m.value"
+              type="button"
+              :class="{ on: (cfg.waMode || 'off') === m.value }"
+              @click="persistCfg({ waMode: m.value })"
+            >
+              {{ m.label }}
+            </button>
+          </div>
+        </div>
+
+        <div class="st-mode-row">
+          <div>
+            <b>外贸邮件</b>
+            <small>收到询盘邮件时的 AI 响应方式</small>
+          </div>
+          <div class="st-seg">
+            <button
+              v-for="m in MODES"
+              :key="m.value"
+              type="button"
+              :class="{ on: (cfg.mailMode || 'off') === m.value }"
+              @click="persistCfg({ mailMode: m.value })"
+            >
+              {{ m.label }}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="st-switches mt-3">
         <div class="st-sw-row">
           <span class="st-sw-icon is-blue">
             <IconifyIcon icon="lucide:file-text" class="size-4" />
@@ -394,6 +459,40 @@ onMounted(async () => {
             :checked="autoResearchAndCrm"
             :disabled="!skills"
             @change="(v: any) => toggleAutoResearchAndCrm(Boolean(v))"
+          />
+        </div>
+
+        <div
+          v-if="autoResearchAndCrm && !settings?.webSearch?.hasKey"
+          class="st-sw-row st-sw-row--warn"
+        >
+          <span class="st-sw-icon is-amber">
+            <IconifyIcon icon="lucide:globe" class="size-4" />
+          </span>
+          <div class="min-w-0 flex-1">
+            <b>尚未配置联网搜索密钥（Tavily）</b>
+            <p>配置后即可全网反查买家电话、邮箱与 403 反爬官网</p>
+          </div>
+          <button
+            type="button"
+            class="st-mini-btn"
+            @click="router.replace({ query: { tab: 'setup', openModel: '1' } })"
+          >
+            去配置 ›
+          </button>
+        </div>
+
+        <div v-if="cfg.leadAutoCreate" class="st-sw-row st-sw-row--sub">
+          <span class="st-sw-icon is-blue">
+            <IconifyIcon icon="lucide:sparkles" class="size-4" />
+          </span>
+          <div class="min-w-0 flex-1">
+            <b>AI 自动提取公司、国家与采购需求</b>
+            <p>关闭时仅按邮箱域名和电话区号识别国家，开启后自动从询盘正文提取产品与数量</p>
+          </div>
+          <Switch
+            :checked="Boolean(cfg.leadAiExtract)"
+            @change="(v: any) => persistCfg({ leadAiExtract: Boolean(v) })"
           />
         </div>
       </div>
@@ -648,10 +747,81 @@ onMounted(async () => {
   border-color: #0071e3;
 }
 
+.st-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.st-mode-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  background: #f7f8fb;
+  border-radius: 13px;
+}
+
+.st-mode-row b {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  color: #1d1d1f;
+}
+
+.st-mode-row small {
+  display: block;
+  margin-top: 1px;
+  font-size: 11.5px;
+  color: #636366;
+}
+
+.st-seg {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 2px;
+  padding: 2.5px;
+  background: rgb(118 118 128 / 11%);
+  border-radius: 9px;
+}
+
+.st-seg button {
+  height: 28px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #636366;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  transition:
+    background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.st-seg button.on {
+  font-weight: 600;
+  color: #1d1d1f;
+  background: #fff;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 8%);
+}
+
 .st-switches {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.st-sw-row--sub {
+  margin-left: 18px;
+  background: #f5f9ff;
+}
+
+.st-sw-row--warn {
+  margin-left: 18px;
+  background: #fffaf0;
+  border: 0.5px solid rgb(255 149 0 / 24%);
 }
 
 .st-sw-row {
@@ -733,7 +903,8 @@ onMounted(async () => {
 }
 
 @media (width <= 860px) {
-  .st-presets {
+  .st-presets,
+  .st-mode-grid {
     grid-template-columns: 1fr;
   }
 }
