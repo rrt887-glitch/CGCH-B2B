@@ -5,7 +5,7 @@
  */
 import { fmtDateTime } from '#/utils/datetime';
 import type { ChannelWaApi } from '#/api/channel/whatsapp';
-import { createCustomer, getCustomerPage, updateCustomerStage } from '#/api/crm/customer';
+import { createCustomer, getCustomerPage, updateCustomer, updateCustomerStage } from '#/api/crm/customer';
 import { getCluePage, transformClue } from '#/api/crm/clue';
 import type { AiPolishScene, ChannelAiApi } from '#/api/channel/ai';
 import { loadTranslatePrefs, translateTexts } from '#/api/channel/translate';
@@ -82,6 +82,7 @@ import { countryName } from '#/views/cgch/crm/shared/countries';
 import { saveCustomerDealBoard } from '#/views/cgch/v3/crm/workbench/crm-actions';
 import type { CurrencyCode } from '#/views/cgch/v3/crm/workbench/deal-meta';
 import {
+  buildSafeCustomerPayload,
   countryFlag,
   countryFromPhoneDigits,
   CURRENCIES,
@@ -881,6 +882,36 @@ function openTagEdit(v: boolean) {
     groupDraft.value = customerGroup.value;
   }
 }
+const levelSaving = ref(false);
+const CUSTOMER_LEVELS = [
+  { value: 1, label: 'A' },
+  { value: 2, label: 'B' },
+  { value: 3, label: 'C' },
+  { value: 4, label: 'D' },
+];
+async function setCustomerLevel(lvl: number) {
+  if (!customer.value?.id || levelSaving.value || readOnly.value) return;
+  const next = customer.value.level === lvl ? undefined : lvl;
+  const prev = customer.value.level;
+  levelSaving.value = true;
+  customer.value.level = next;
+  if (current.value) current.value.customerLevel = next;
+  const row = conversations.value.find((c) => c.id === current.value?.id);
+  if (row) row.customerLevel = next;
+  try {
+    await updateCustomer(
+      buildSafeCustomerPayload(customer.value, { level: next }) as any,
+    );
+    message.success(next ? `已标记为 ${levelLabel(next)}` : '已清除客户等级');
+  } catch {
+    customer.value.level = prev;
+    if (current.value) current.value.customerLevel = prev;
+    if (row) row.customerLevel = prev;
+  } finally {
+    levelSaving.value = false;
+  }
+}
+
 async function saveTags() {
   const id = current.value?.customerId;
   if (!id) return;
@@ -4144,6 +4175,23 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
               </span>
             </div>
             <div class="im-info-row">
+              <span class="im-info-label">客户等级</span>
+              <div class="inline-flex items-center gap-1" role="group" aria-label="标记客户等级">
+                <button
+                  v-for="lv in CUSTOMER_LEVELS"
+                  :key="lv.value"
+                  type="button"
+                  class="im-level-pill"
+                  :class="{ on: customer?.level === lv.value }"
+                  :disabled="levelSaving || readOnly"
+                  :title="customer?.level === lv.value ? `点击取消 ${lv.label} 类标记` : `标记为 ${lv.label} 类客户`"
+                  @click="setCustomerLevel(lv.value)"
+                >
+                  {{ lv.label }}
+                </button>
+              </div>
+            </div>
+            <div class="im-info-row">
               <span class="im-info-label">客户负责人</span>
               <span class="truncate text-[13px] font-medium text-[#1D1D1F]">
                 {{ customer?.ownerUserName || '-' }}
@@ -5512,6 +5560,42 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
   flex: none;
   font-size: 12.5px;
   color: #636366;
+}
+.im-level-pill {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #636366;
+  cursor: pointer;
+  background: #fff;
+  border: 0.5px solid rgb(60 60 67 / 14%);
+  border-radius: 6px;
+  transition:
+    background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 120ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.im-level-pill:hover:not(:disabled):not(.on) {
+  color: #0071e3;
+  border-color: rgb(0 113 227 / 35%);
+  background: #eef5ff;
+}
+.im-level-pill.on {
+  color: #fff;
+  background: #0071e3;
+  border-color: #0071e3;
+}
+.im-level-pill:active:not(:disabled) {
+  transform: scale(0.94);
+}
+.im-level-pill:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
 }
 .im-summary-card {
   padding: 11px 13px;
