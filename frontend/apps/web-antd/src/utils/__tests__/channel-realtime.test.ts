@@ -58,6 +58,25 @@ describe('channel-realtime 连接状态', () => {
     stop();
   });
 
+  it('旧连接的 close 晚于新连接到达时，不能把新连接误报成断开（页面重挂载场景）', async () => {
+    const states: boolean[] = [];
+    const mod = await import('../channel-realtime');
+    const stop1 = mod.onChannelRealtime(() => {}, (v) => states.push(v));
+    const oldSocket = FakeWebSocket.instances.at(-1)!;
+
+    // 模拟页面重挂载：先退订（旧连接开始关闭），立刻重新订阅
+    stop1();
+    const stop2 = mod.onChannelRealtime(() => {}, (v) => states.push(v));
+    const newSocket = FakeWebSocket.instances.at(-1)!;
+    newSocket.open();
+    expect(states.at(-1)).toBe(true);
+
+    // 旧连接的 close 事件这时才姗姗来迟
+    oldSocket.emit('close', { code: 1006, reason: 'stale' });
+    expect(states.at(-1)).toBe(true);
+    stop2();
+  });
+
   it('已有 OPEN 连接时手动重连只同步状态，不新建连接（避免断线提示常驻）', async () => {
     const states: boolean[] = [];
     const mod = await import('../channel-realtime');

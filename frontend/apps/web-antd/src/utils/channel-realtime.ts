@@ -66,26 +66,34 @@ function connect() {
     return;
   }
   if (ws && ws.readyState === WebSocket.CONNECTING) return;
+  let socket: WebSocket;
   try {
-    ws = new WebSocket(wsUrl(token));
+    socket = new WebSocket(wsUrl(token));
+    ws = socket;
   } catch {
     scheduleReconnect();
     return;
   }
-  ws.addEventListener('open', () => {
+  // 所有回调都先确认「这个 socket 还是当前那一个」。
+  // 否则页面重挂载时：旧 socket 的 close 会晚于新 socket 的 open 到达，
+  // 把新连接的状态清成断开、把 ws 引用清空，界面就会误报「实时连接已断开」。
+  socket.addEventListener('open', () => {
+    if (ws !== socket) return;
     attempts = 0;
     missedPongs = 0;
     setConnected(true);
     heartbeat = setInterval(() => {
+      if (ws !== socket) return;
       if (missedPongs >= 3) {
-        ws?.close();
+        socket.close();
         return;
       }
       missedPongs++;
-      ws?.send('ping');
+      socket.send('ping');
     }, 30_000);
   });
-  ws.addEventListener('message', (ev) => {
+  socket.addEventListener('message', (ev) => {
+    if (ws !== socket) return;
     const text = String(ev.data);
     if (text === 'pong') {
       missedPongs = 0;
@@ -100,7 +108,8 @@ function connect() {
       // 不是我们的消息，忽略
     }
   });
-  ws.addEventListener('close', (ev) => {
+  socket.addEventListener('close', (ev) => {
+    if (ws !== socket) return; // 已被新连接取代，忽略旧连接的关闭事件
     // 1006 通常是握手被拒（token 失效 / 反向代理没升级），记录下来便于排查
     console.warn(
       `[channel-realtime] WebSocket 已断开 code=${ev.code} reason=${ev.reason || '-'}`,
@@ -109,7 +118,9 @@ function connect() {
     ws = undefined;
     scheduleReconnect();
   });
-  ws.addEventListener('error', () => ws?.close());
+  socket.addEventListener('error', () => {
+    if (ws === socket) socket.close();
+  });
 }
 
 /** 立即重连（跳过指数退避）：供断线提示条的「立即重连」按钮、网络恢复时使用 */
