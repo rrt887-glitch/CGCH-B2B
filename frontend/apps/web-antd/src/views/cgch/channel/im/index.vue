@@ -67,7 +67,10 @@ import {
   markQuickReplyUsed,
 } from '#/api/channel/quick-reply';
 import type { QuickReplyApi } from '#/api/channel/quick-reply';
-import { onChannelRealtime } from '#/utils/channel-realtime';
+import {
+  onChannelRealtime,
+  reconnectChannelRealtimeNow,
+} from '#/utils/channel-realtime';
 import { requestClient } from '#/api/request';
 import {
   levelLabel,
@@ -569,6 +572,28 @@ function convLocationClock(c?: ChannelWaApi.Conversation) {
   };
 }
 
+/** 断线提示：连续断开 5 秒才显示，避免首次连接 / 瞬时抖动闪一下 */
+const liveBannerVisible = ref(false);
+let liveDownTimer: ReturnType<typeof setTimeout> | undefined;
+watch(live, (connected) => {
+  if (liveDownTimer) {
+    clearTimeout(liveDownTimer);
+    liveDownTimer = undefined;
+  }
+  if (connected) {
+    liveBannerVisible.value = false;
+    return;
+  }
+  liveDownTimer = setTimeout(() => {
+    liveBannerVisible.value = !live.value;
+  }, 5000);
+});
+
+/** 手动立即重连（不等指数退避） */
+function reconnectNow() {
+  reconnectChannelRealtimeNow();
+}
+
 const currentLocationClock = computed(() =>
   current.value ? convLocationClock(current.value) : undefined,
 );
@@ -577,6 +602,12 @@ onMounted(async () => {
   clockTimer = setInterval(() => {
     clockNow.value = Date.now();
   }, 60_000);
+
+  // 实时订阅/轮询必须在最前面：后面任何一次 await 抛错都不能把订阅整段跳过，
+  // 否则 live 永远是 false（提示条常驻）且轮询兜底也不会启动
+  stopRealtime = onChannelRealtime(onRealtime, (v) => (live.value = v));
+  schedulePoll();
+
   void loadCrmCountryHints();
   try {
     [accounts.value, users.value] = await Promise.all([
@@ -614,8 +645,6 @@ onMounted(async () => {
   } catch {
     // ignore
   }
-  stopRealtime = onChannelRealtime(onRealtime, (v) => (live.value = v));
-  schedulePoll();
 });
 onBeforeUnmount(() => {
   if (timer) clearTimeout(timer);
@@ -2336,13 +2365,16 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
     <div v-else class="im-panes relative flex h-full gap-3">
       <!-- 实时连接状态：断线时整页可见，重连后自动消失（不依赖是否选中了某个会话） -->
       <div
-        v-if="!live"
+        v-if="liveBannerVisible"
         class="im-live-banner"
         role="status"
         aria-live="polite"
       >
         <span class="im-live-banner__dot"></span>
         <span>实时连接已断开，正在重连…（期间每 10 秒自动刷新）</span>
+        <button type="button" class="im-live-banner__retry" @click="reconnectNow">
+          立即重连
+        </button>
       </div>
 
       <!-- 会话列表 -->
@@ -4818,6 +4850,22 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
   box-shadow: 0 4px 14px rgb(0 0 0 / 8%);
   transform: translateX(-50%);
   animation: ap-fade-up 200ms var(--ap-ease-out) both;
+}
+
+.im-live-banner__retry {
+  padding: 2px 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #8a5200;
+  pointer-events: auto;
+  cursor: pointer;
+  background: rgb(255 255 255 / 70%);
+  border: 0.5px solid rgb(255 149 0 / 45%);
+  border-radius: 999px;
+}
+
+.im-live-banner__retry:hover {
+  background: #fff;
 }
 
 .im-live-banner__dot {

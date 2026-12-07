@@ -59,7 +59,13 @@ function scheduleReconnect() {
 function connect() {
   const token = useAccessStore().accessToken;
   if (!token || typeof WebSocket === 'undefined') return;
-  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+  // 已有连接时把状态同步回来：页面切换 / 重挂载后可能出现「socket 是开着的、connected 还是 false」，
+  // 不同步的话断线提示条会常驻
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    setConnected(true);
+    return;
+  }
+  if (ws && ws.readyState === WebSocket.CONNECTING) return;
   try {
     ws = new WebSocket(wsUrl(token));
   } catch {
@@ -94,7 +100,11 @@ function connect() {
       // 不是我们的消息，忽略
     }
   });
-  ws.addEventListener('close', () => {
+  ws.addEventListener('close', (ev) => {
+    // 1006 通常是握手被拒（token 失效 / 反向代理没升级），记录下来便于排查
+    console.warn(
+      `[channel-realtime] WebSocket 已断开 code=${ev.code} reason=${ev.reason || '-'}`,
+    );
     cleanup();
     ws = undefined;
     scheduleReconnect();
@@ -102,7 +112,35 @@ function connect() {
   ws.addEventListener('error', () => ws?.close());
 }
 
+/** 立即重连（跳过指数退避）：供断线提示条的「立即重连」按钮、网络恢复时使用 */
+export function reconnectChannelRealtimeNow() {
+  if (typeof WebSocket === 'undefined' || listeners.size === 0) return;
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = undefined;
+  }
+  attempts = 0;
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    setConnected(true);
+    return;
+  }
+  if (ws && ws.readyState === WebSocket.CONNECTING) return;
+  ws = undefined;
+  connect();
+}
+
 /** 订阅新消息推送；返回取消订阅的函数。最后一个订阅取消时断开连接 */
+function retryWhenBack() {
+  if (typeof document !== 'undefined' && document.hidden) return;
+  if (connected || listeners.size === 0) return;
+  reconnectChannelRealtimeNow();
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', retryWhenBack);
+  document.addEventListener('visibilitychange', retryWhenBack);
+}
+
 export function onChannelRealtime(listener: Listener, onState?: StateListener): () => void {
   listeners.add(listener);
   if (onState) {
