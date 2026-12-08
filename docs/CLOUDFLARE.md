@@ -73,12 +73,42 @@ Cloudflare 代理后，Let's Encrypt 的自动续期会失败（验证请求到�
 Cloudflare → DNS → 把 `@` 与 `www` 两条 A 记录的**橙色云点成灰色云（DNS only）**，1 分钟内回到直连。
 若需完全回滚，再把阿里云的 NS 改回 `dns19/dns20.hichina.com`。
 
-## 七、待办：源站证书（2027-01-20 前完成）
+## 七、源站证书（2026-12-08 已完成）
 
-现有源站 Let's Encrypt 证书到期日 **2027-01-20**；Cloudflare 代理后自动续期会失败，
-必须在到期前换成 Cloudflare Origin Certificate（15 年有效）。
+Cloudflare 代理后 Let's Encrypt 的自动续期会失败（验证请求到不了源站），原计划在 2027-01-20 到期前
+更换，实际已于 **2026-12-08 当天完成**。
 
-### 1. 生成证书（浏览器）
+### 安装结果
+
+| 项目 | 值 |
+|---|---|
+| 证书类型 | Cloudflare Origin Certificate（RSA 2048） |
+| 签发者 | CloudFlare Origin SSL Certificate Authority |
+| 证书主体 | CN = CloudFlare Origin Certificate |
+| 有效期 | 2026-12-08 → **2041-12-04**（15 年，无需续期） |
+| 覆盖域名 | `hig.global`、`*.hig.global` |
+| 存放路径 | `/opt/cgch/certs/origin.pem`、`/opt/cgch/certs/origin.key`（key 权限 600） |
+| Caddy 配置 | `/opt/cgch/site-extra.caddy` 内容为 `tls /certs/origin.pem /certs/origin.key` |
+| 挂载方式 | `/opt/cgch/docker-compose.override.yml` 挂载 `site-extra.caddy` 与 `certs` 目录 |
+
+### 验证结果
+
+- 源站直连证书：issuer = CloudFlare Origin SSL Certificate Authority，valid_to = 2041-12-04
+- 通过 Cloudflare 访问：HTTP 200、`cf-ray` 正常，无 525/526
+- Caddy 日志：`certificates are already loaded`（自动 ACME 已跳过），
+  仅有一条 `no OCSP stapling ... no URL to issuing certificate` warning，对 Origin 证书属正常
+
+### 回滚
+
+```bash
+cd /opt/cgch
+rm -f site-extra.caddy docker-compose.override.yml
+docker compose up -d --force-recreate web
+```
+
+回到 Let's Encrypt 证书（有效期至 2027-01-20）。
+
+### 重新生成证书（如需）
 
 Cloudflare → SSL/TLS → Origin Server → Create Certificate：
 
@@ -88,34 +118,4 @@ Cloudflare → SSL/TLS → Origin Server → Create Certificate：
 有效期：15 年
 ```
 
-把「证书」存为 `origin.pem`、「私钥」存为 `origin.key`。
-
-### 2. 上传并启用（服务器执行）
-
-```bash
-scp origin.pem origin.key root@47.82.154.204:/opt/cgch/certs/
-
-cd /opt/cgch
-cat > site-extra.caddy <<'EOF'
-tls /certs/origin.pem /certs/origin.key
-EOF
-
-cat > docker-compose.override.yml <<'EOF'
-services:
-  web:
-    volumes:
-      - ./site-extra.caddy:/etc/caddy/site-extra.caddy:ro
-      - ./certs:/certs:ro
-EOF
-
-docker compose up -d web
-
-# 验证（应显示 Cloudflare Origin）
-echo | openssl s_client -connect 47.82.154.204:443 -servername hig.global 2>/dev/null \
-  | openssl x509 -noout -issuer -subject
-```
-
-### 3. 注意
-
-- 切换前确认 NS 已完全生效（旧 DNS 缓存可能仍直连源站，这些用户会看到不受信任证书）
-- 切换后 Cloudflare 继续使用 Full (strict)，无需改面板设置
+保存 PEM 证书与私钥后重复上面的上传与挂载步骤；注意 Cloudflare 私钥只在创建时显示一次。
