@@ -16,14 +16,16 @@ import { IconifyIcon } from '@vben/icons';
 import { Input, message, Select, Switch, Textarea } from 'ant-design-vue';
 
 import { getKnowledgeFiles } from '#/api/channel/agent';
-import {
-  bootstrapWebsiteKnowledge,
-  getAiConfig,
-  saveAiConfig,
-  saveKnowledge,
-} from '#/api/channel/ai';
+import { getAiConfig, saveAiConfig } from '#/api/channel/ai';
 
-import { clone, sharedAgentName, useAgentSettings } from './use-settings';
+import {
+  clone,
+  refreshAgentReadiness,
+  sharedAgentName,
+  sharedReadiness,
+  triggerOpenModelConfig,
+  useAgentSettings,
+} from './use-settings';
 
 const router = useRouter();
 const { settings, load, save } = useAgentSettings();
@@ -34,28 +36,6 @@ const editingName = ref(false);
 const nameDraft = ref('');
 const knowledgeFileCount = ref(0);
 const previewPresetKey = ref<string | null>(null);
-const insertingTemplateKey = ref<string | null>(null);
-const websiteUrl = ref('');
-const bootstrappingSite = ref(false);
-
-async function runWebsiteBootstrap() {
-  const url = websiteUrl.value.trim();
-  if (!url) {
-    message.warning('请输入公司官网或阿里国际站/独立站链接');
-    return;
-  }
-  bootstrappingSite.value = true;
-  try {
-    const res = await bootstrapWebsiteKnowledge(url);
-    knowledgeFileCount.value += res.created || 0;
-    message.success(
-      `已抓取 ${res.pages} 个页面，自动生成 ${res.created} 份基础资料并写入知识库`,
-    );
-    websiteUrl.value = '';
-  } finally {
-    bootstrappingSite.value = false;
-  }
-}
 
 const skills = computed(() => settings.value?.skills);
 
@@ -217,22 +197,6 @@ const maturityPercent = computed(() => {
   return Math.min(100, score);
 });
 
-async function insertFeedTemplate(item: { key: string; tplTitle?: string; tplContent?: string }) {
-  if (!item.tplTitle || !item.tplContent) return;
-  insertingTemplateKey.value = item.key;
-  try {
-    await saveKnowledge({
-      type: 'company',
-      title: item.tplTitle,
-      content: item.tplContent,
-      enabled: true,
-    });
-    message.success('已一键写入知识库草稿，可随时去「① 喂资料 → 文字条目」补充具体数字');
-  } finally {
-    insertingTemplateKey.value = null;
-  }
-}
-
 const PERSONALITIES = [
   { value: 'professional', label: '专业严谨' },
   { value: 'concise', label: '高效简洁' },
@@ -373,6 +337,8 @@ onMounted(async () => {
   cfg.value = c;
   knowledgeFileCount.value = files.length;
   if (c.agentName) sharedAgentName.value = c.agentName;
+  sharedReadiness.activeRoleTitle = activePresetObj.value.title;
+  void refreshAgentReadiness();
 });
 </script>
 
@@ -380,9 +346,9 @@ onMounted(async () => {
   <div class="st">
     <header class="st__head">
       <div>
-        <h2 class="st__title">定人设与能力</h2>
+        <h2 class="st__title">第 1 步 · 选岗位定人设</h2>
         <p class="st__sub">
-          选一个外贸岗位预设即可开箱即用，所有开关实时自动保存，随时在右侧对话测试
+          先选一个贴合业务的外贸岗位包，系统自动配好接待 SOP、性格与核心能力，所有改动实时保存
         </p>
       </div>
       <span class="st__autosave">
@@ -390,6 +356,34 @@ onMounted(async () => {
         <span>{{ saving ? '保存中…' : '自动保存已开启' }}</span>
       </span>
     </header>
+
+    <!-- 未接入大模型引擎时，第 1 步顶部直接引导一步接入 -->
+    <section
+      v-if="sharedReadiness.loaded && !sharedReadiness.hasModel"
+      class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-solid border-[#F59E0B]/35 bg-[#FFFBEB] px-4 py-3"
+    >
+      <div class="flex min-w-0 items-center gap-2.5">
+        <span class="grid size-8 shrink-0 place-items-center rounded-xl bg-[#FEF3C7] text-[#B45309]">
+          <IconifyIcon icon="lucide:cpu" class="size-4" />
+        </span>
+        <div class="min-w-0">
+          <div class="text-[13px] font-bold text-[#92400E]">
+            上岗前请先接入大模型引擎（DeepSeek / 通义千问 / OpenAI 等）
+          </div>
+          <div class="text-[11.5px] text-[#B45309]">
+            接入 API Key 后，即可使用官网一键建库、右侧模拟测试与正式自动接待
+          </div>
+        </div>
+      </div>
+      <button
+        type="button"
+        class="st-mini-btn shrink-0"
+        @click="triggerOpenModelConfig()"
+      >
+        <IconifyIcon icon="lucide:key-round" class="size-3.5" />
+        <span>立即接入大模型 ›</span>
+      </button>
+    </section>
 
     <!-- 卡片 1：深度外贸岗位一键配置包 + 专属资料喂养清单 -->
     <section class="st-card">
@@ -461,75 +455,18 @@ onMounted(async () => {
         </div>
       </Transition>
 
-      <!-- 当前岗位专属「资料喂养清单」 -->
-      <div class="st-feed-box">
-        <div class="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-          <span class="inline-flex items-center gap-1.5 text-[12.5px] font-bold text-[#1D1D1F]">
-            <IconifyIcon icon="lucide:list-checks" class="size-4 text-[#0071E3]" />
-            <span>让「{{ activePresetObj.title }}」更成熟 · 建议补充这些资料</span>
-          </span>
-          <span class="text-[11.5px] text-[#636366]">
-            已上传 {{ knowledgeFileCount }} 份文件
-          </span>
-        </div>
-
-        <!-- 30 秒官网一键建库 -->
-        <div class="st-site-bar">
-          <IconifyIcon icon="lucide:globe" class="size-4 shrink-0 text-[#0071E3]" />
-          <Input
-            v-model:value="websiteUrl"
-            :bordered="false"
-            size="small"
-            class="min-w-[160px] flex-1 !px-1 text-[12.5px]"
-            placeholder="贴入公司官网 / 独立站链接（如 https://yourfactory.com），30 秒自动建库"
-            :disabled="bootstrappingSite"
-            @press-enter="runWebsiteBootstrap"
-          />
-          <button
-            type="button"
-            class="st-mini-btn shrink-0"
-            :disabled="bootstrappingSite || !websiteUrl.trim()"
-            @click="runWebsiteBootstrap"
-          >
-            <IconifyIcon
-              :icon="bootstrappingSite ? 'lucide:loader-2' : 'lucide:sparkles'"
-              class="size-3.5"
-              :class="{ 'animate-spin': bootstrappingSite }"
-            />
-            <span>{{ bootstrappingSite ? '抓取提炼中…' : '官网一键建库' }}</span>
-          </button>
-        </div>
-        <div class="st-feed-list">
-          <div
-            v-for="item in activePresetObj.feedChecklist"
-            :key="item.key"
-            class="st-feed-row"
-          >
-            <div class="min-w-0 flex-1">
-              <div class="text-[12.5px] font-semibold text-[#1D1D1F]">
-                {{ item.label }}
-              </div>
-              <div class="text-[11.5px] text-[#636366]">{{ item.hint }}</div>
-            </div>
-            <button
-              v-if="item.action === 'knowledge'"
-              type="button"
-              class="st-mini-btn st-mini-btn--ghost shrink-0"
-              @click="router.replace({ query: { tab: 'knowledge' } })"
-            >
-              去上传 ›
-            </button>
-            <button
-              v-else
-              type="button"
-              class="st-mini-btn shrink-0"
-              :disabled="insertingTemplateKey === item.key"
-              @click="insertFeedTemplate(item)"
-            >
-              {{ insertingTemplateKey === item.key ? '写入中…' : '一键填模板' }}
-            </button>
-          </div>
-        </div>
+      <!-- 岗位选好后的顺滑引导 -->
+      <div class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#F7F8FB] px-3.5 py-2.5 text-[12px] text-[#636366]">
+        <span>
+          已选「<b class="text-[#1D1D1F]">{{ activePresetObj.title }}</b>」· 接下来到第 2 步贴官网或传产品资料，就能让它真正懂你的业务
+        </span>
+        <button
+          type="button"
+          class="st-mini-btn st-mini-btn--ghost shrink-0"
+          @click="router.replace({ query: { tab: 'knowledge' } })"
+        >
+          <span>去第 2 步喂资料 ›</span>
+        </button>
       </div>
     </section>
 
@@ -785,6 +722,21 @@ onMounted(async () => {
         </button>
       </div>
     </section>
+
+    <!-- 底部向导流转 -->
+    <div class="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-white px-4 py-3 shadow-[0_1px_2px_rgba(0,0,0,0.03)] ring-1 ring-black/[0.05]">
+      <span class="text-[12.5px] text-[#636366]">
+        第 1 步已选好岗位与人设，下一步去喂入你的企业与产品资料
+      </span>
+      <button
+        type="button"
+        class="st-mini-btn shrink-0"
+        @click="router.replace({ query: { tab: 'knowledge' } })"
+      >
+        <span>下一步：喂企业资料</span>
+        <IconifyIcon icon="lucide:arrow-right" class="size-3.5" />
+      </button>
+    </div>
   </div>
 </template>
 
