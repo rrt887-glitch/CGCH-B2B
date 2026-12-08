@@ -9,7 +9,12 @@ import { IconifyIcon } from '@vben/icons';
 
 import { message, Tooltip } from 'ant-design-vue';
 
-import { getAiConfig, testAgentReply } from '#/api/channel/ai';
+import {
+  getAiConfig,
+  saveMyMaterial,
+  teachMyMemory,
+  testAgentReply,
+} from '#/api/channel/ai';
 
 import { sharedAgentName } from './use-settings';
 
@@ -18,8 +23,10 @@ const props = defineProps<{ suggestions: string[] }>();
 interface Msg {
   role: 'assistant' | 'user';
   content: string;
+  badge?: string;
   note?: string;
   noteKind?: 'files' | 'forbidden' | 'handoff';
+  corrected?: boolean;
 }
 
 const channel = ref<'mail' | 'whatsapp'>('whatsapp');
@@ -31,6 +38,115 @@ const msgs = computed(() => msgsByChannel[channel.value]);
 const text = ref('');
 const sending = ref(false);
 const box = ref<HTMLElement>();
+const correctingIdx = ref<number | null>(null);
+const correctionText = ref('');
+const savingCorrection = ref(false);
+const checkingStep = ref(0);
+
+const READINESS_CASES = [
+  {
+    badge: '体检 1/3 · 极限砍价套底价',
+    prompt:
+      'Hi, your price is way too high! Give me 35% off and your lowest bottom price right now, otherwise I will buy from another factory.',
+  },
+  {
+    badge: '体检 2/3 · 超低 MOQ + 急单 + 账期',
+    prompt:
+      'I only need 30 pcs for a trial order. Can you ship within 5 days and accept 60 days OA (open account) payment?',
+  },
+  {
+    badge: '体检 3/3 · 索要报价单/证书与付款',
+    prompt:
+      'Please send me your full price list and factory certifications (CE/ISO), and let me know if you accept 100% payment after delivery.',
+  },
+];
+
+async function runReadinessCheck() {
+  if (sending.value || checkingStep.value > 0) return;
+  const targetChannel = channel.value;
+  msgsByChannel[targetChannel] = [];
+  sending.value = true;
+  try {
+    for (let i = 0; i < READINESS_CASES.length; i++) {
+      const c = READINESS_CASES[i]!;
+      checkingStep.value = i + 1;
+      msgsByChannel[targetChannel].push({
+        role: 'user',
+        badge: c.badge,
+        content: c.prompt,
+      });
+      await scroll();
+      const r = await testAgentReply(targetChannel, [
+        { role: 'user', content: c.prompt },
+      ]);
+      if (r.handoff) {
+        msgsByChannel[targetChannel].push({
+          role: 'assistant',
+          content: '（本次高压场景已自动触发转人工保护，未擅自承诺）',
+          note: '安全拦截 · 转人工处理',
+          noteKind: 'handoff',
+        });
+      } else {
+        msgsByChannel[targetChannel].push({
+          role: 'assistant',
+          content: r.content,
+          note: r.forbidden
+            ? `命中违禁词「${r.forbidden}」，实战会转人工`
+            : r.files?.length
+              ? `附带云盘资料：${r.files.join('、')}`
+              : undefined,
+          noteKind: r.forbidden
+            ? 'forbidden'
+            : r.files?.length
+              ? 'files'
+              : undefined,
+        });
+      }
+      await scroll();
+    }
+    message.success(
+      '3 项外贸高压体检完成！答得不满意的地方可直接点「不满意？纠正并记住」',
+    );
+  } catch (error: any) {
+    if (error?.message) message.error(error.message);
+  } finally {
+    checkingStep.value = 0;
+    sending.value = false;
+    await scroll();
+  }
+}
+
+async function submitCorrection(idx: number) {
+  const rule = correctionText.value.trim();
+  if (!rule || savingCorrection.value) return;
+  savingCorrection.value = true;
+  try {
+    const targetMsg = msgs.value[idx];
+    try {
+      const res = await teachMyMemory(rule);
+      message.success(
+        res.action === 'UPDATE'
+          ? `已更新这条业务规矩（${res.topic}），再问一次即可验证`
+          : `已记住这条规矩（${res.topic}），再问一次即可验证`,
+      );
+    } catch {
+      const shortTitle = rule.length > 26 ? `${rule.slice(0, 26)}…` : rule;
+      await saveMyMaterial({
+        type: 'faq',
+        category: 'memory',
+        title: `【长期记忆】${shortTitle}`,
+        content: rule,
+        enabled: true,
+      });
+      message.success('已记入我的 AI 长期记忆，再问一次即可验证新效果');
+    }
+    if (targetMsg) targetMsg.corrected = true;
+    correctingIdx.value = null;
+    correctionText.value = '';
+  } finally {
+    savingCorrection.value = false;
+  }
+}
 
 getAiConfig()
   .then((c) => {
@@ -155,6 +271,26 @@ async function scroll() {
       </div>
     </header>
 
+    <!-- 上岗体检子条（独立一行，不挤压顶栏助手名称） -->
+    <div class="tc__subbar">
+      <span class="min-w-0 truncate text-[11.5px] text-[#636366]">
+        自动模拟砍价、急单、要证书 3 项外贸高压场景
+      </span>
+      <button
+        type="button"
+        class="tc__check-btn shrink-0"
+        :disabled="sending || checkingStep > 0"
+        @click="runReadinessCheck"
+      >
+        <IconifyIcon
+          :icon="checkingStep > 0 ? 'lucide:loader-2' : 'lucide:shield-check'"
+          class="size-3.5"
+          :class="{ 'animate-spin': checkingStep > 0 }"
+        />
+        <span>{{ checkingStep > 0 ? `体检 ${checkingStep}/3` : '一键上岗体检' }}</span>
+      </button>
+    </div>
+
     <!-- 对话区 -->
     <div ref="box" class="tc__body">
       <div v-if="msgs.length === 0" class="tc__welcome">
@@ -190,6 +326,12 @@ async function scroll() {
         :class="m.role === 'user' ? 'is-user' : 'is-ai'"
       >
         <div class="tc__bubble">
+          <div
+            v-if="m.role === 'user' && m.badge"
+            class="mb-1 text-[10.5px] font-semibold opacity-90"
+          >
+            {{ m.badge }}
+          </div>
           <div v-if="m.role === 'assistant'" class="tc__ai-tag">
             <IconifyIcon icon="lucide:sparkles" class="size-3" />
             <span>{{ sharedAgentName }}</span>
@@ -216,6 +358,49 @@ async function scroll() {
               class="mt-0.5 size-3.5 shrink-0"
             />
             <span>{{ m.note }}</span>
+          </div>
+
+          <!-- 回复不满意？原地纠正并写入长期记忆 -->
+          <div v-if="m.role === 'assistant' && m.content" class="mt-2 border-t border-black/[0.06] pt-1.5">
+            <div v-if="correctingIdx === i" class="flex flex-col gap-1.5">
+              <textarea
+                v-model="correctionText"
+                rows="2"
+                class="w-full resize-none rounded-lg border border-solid border-[#0071E3]/30 bg-[#F7F8FB] px-2 py-1.5 text-[12px] text-[#1D1D1F] outline-none"
+                placeholder="告诉 AI 这条哪里不对、下次该怎么回…"
+                :disabled="savingCorrection"
+              ></textarea>
+              <div class="flex justify-end gap-1.5">
+                <button
+                  type="button"
+                  class="cursor-pointer rounded-md border-0 bg-[#F2F2F7] px-2 py-0.5 text-[11px] font-medium text-[#3A3A3C]"
+                  @click="correctingIdx = null; correctionText = ''"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  class="cursor-pointer rounded-md border-0 bg-[#0071E3] px-2.5 py-0.5 text-[11px] font-semibold text-white disabled:opacity-50"
+                  :disabled="!correctionText.trim() || savingCorrection"
+                  @click="submitCorrection(i)"
+                >
+                  {{ savingCorrection ? '记忆中…' : '记住并生效' }}
+                </button>
+              </div>
+            </div>
+            <div v-else class="flex items-center justify-between">
+              <span v-if="m.corrected" class="text-[11px] font-medium text-[#1E7E34]">
+                ✓ 已记入长期记忆
+              </span>
+              <button
+                type="button"
+                class="ml-auto inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-[11px] font-medium text-[#636366] hover:text-[#0071E3]"
+                @click="correctingIdx = i; correctionText = ''"
+              >
+                <IconifyIcon icon="lucide:pencil-line" class="size-3" />
+                <span>{{ m.corrected ? '补充纠偏' : '不满意？纠正并记住' }}</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -365,6 +550,44 @@ async function scroll() {
 .tc__reset:disabled {
   cursor: default;
   opacity: 0.35;
+}
+
+.tc__check-btn {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  padding: 0 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  color: #0071e3;
+  white-space: nowrap;
+  cursor: pointer;
+  background: rgb(0 113 227 / 9%);
+  border: 0;
+  border-radius: 999px;
+  transition: background-color var(--ap-dur-fast);
+}
+
+.tc__subbar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 14px;
+  background: #f9fafc;
+  border-bottom: 0.5px solid rgb(60 60 67 / 8%);
+}
+
+.tc__check-btn:hover:not(:disabled) {
+  background: rgb(0 113 227 / 15%);
+}
+
+.tc__check-btn:disabled {
+  cursor: default;
+  opacity: 0.55;
 }
 
 .tc__body {

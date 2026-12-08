@@ -17,6 +17,8 @@ import {
   DRAFT_REASON,
   draftWhatsApp,
   getPendingDraft,
+  saveMyMaterial,
+  teachMyMemory,
 } from '#/api/channel/ai';
 import AiHealthBanner, {
   refreshTenantAiHealth,
@@ -1574,6 +1576,53 @@ const editLearnCandidate = ref<{
 }>();
 const learningFaq = ref(false);
 
+// 实战收件箱 AI 回复一键纠偏并记入长期记忆
+const correctModalOpen = ref(false);
+const correctTargetMsg = ref<{ content: string; id: number }>();
+const correctRuleText = ref('');
+const correctSaving = ref(false);
+const correctedMsgIds = reactive<Record<number, boolean>>({});
+
+function openCorrectModal(msg: { id: number; textBody?: string }) {
+  correctTargetMsg.value = { id: msg.id, content: (msg.textBody || '').trim() };
+  correctRuleText.value = '';
+  correctModalOpen.value = true;
+}
+
+async function submitCorrectMemory() {
+  const target = correctTargetMsg.value;
+  const rule = correctRuleText.value.trim();
+  if (!target || !rule || correctSaving.value) return;
+  correctSaving.value = true;
+  try {
+    const snippet = target.content.slice(0, 60).replaceAll('\n', ' ');
+    const fullContent = snippet
+      ? `实战纠偏规则：${rule}（原 AI 回复片段：${snippet}${target.content.length > 60 ? '…' : ''}）`
+      : rule;
+    try {
+      const res = await teachMyMemory(fullContent);
+      message.success(
+        res.action === 'UPDATE'
+          ? `已更新这条业务规矩（${res.topic}），后续在你的会话中自动遵守`
+          : `已记住这条规矩（${res.topic}），后续在你的会话中自动遵守`,
+      );
+    } catch {
+      await saveMyMaterial({
+        type: 'faq',
+        category: 'memory',
+        title: `【长期记忆】${rule.slice(0, 24)}`,
+        content: fullContent,
+        enabled: true,
+      });
+      message.success('已记入我的 AI 长期记忆，后续在你的会话中自动遵守');
+    }
+    correctedMsgIds[target.id] = true;
+    correctModalOpen.value = false;
+  } finally {
+    correctSaving.value = false;
+  }
+}
+
 const aiBoardExtracting = ref(false);
 const scheduledMsgIds = reactive<Record<number, boolean>>({});
 const schedulingMsgId = ref<number>();
@@ -2998,7 +3047,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                 :title="
                   live
                     ? '实时推送已连接，新消息会立即出现'
-                    : '实时推送未连接，正在自动重连；期间每 10 秒刷新兜底'
+                    : '消息连接恢复中，将自动刷新最新消息'
                 "
               >
                 <span
@@ -3320,6 +3369,19 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                   >
                     <span v-if="it.m.aiGenerated" class="font-medium text-[#7C5CE6]"
                       >AI 自动回复 ·</span
+                    >
+                    <button
+                      v-if="it.m.aiGenerated && !readOnly && it.m.textBody && !correctedMsgIds[it.m.id]"
+                      type="button"
+                      class="cursor-pointer border-0 bg-transparent p-0 text-[11px] font-medium text-[#0071E3] hover:underline"
+                      @click="openCorrectModal(it.m)"
+                    >
+                      纠偏并记住 ·
+                    </button>
+                    <span
+                      v-else-if="it.m.aiGenerated && correctedMsgIds[it.m.id]"
+                      class="font-medium text-[#15803D]"
+                      >✓ 已记入长期记忆 ·</span
                     >
                     <span
                       >{{ md(it.m.messageTime) }}
@@ -4873,6 +4935,44 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
           </div>
         </div>
       </Spin>
+    </Modal>
+
+    <Modal
+      v-model:open="correctModalOpen"
+      title="纠正 AI 回复并记入长期记忆"
+      :confirm-loading="correctSaving"
+      ok-text="记住并生效"
+      cancel-text="取消"
+      @ok="submitCorrectMemory"
+    >
+      <div class="space-y-3 pt-1">
+        <div
+          v-if="correctTargetMsg?.content"
+          class="rounded-xl bg-[#F5F5F7] px-3 py-2 text-[12px] leading-relaxed text-[#636366]"
+        >
+          <div class="mb-1 text-[11px] font-medium text-[#86868B]">
+            原 AI 自动回复：
+          </div>
+          <div class="line-clamp-3 whitespace-pre-wrap">
+            {{ correctTargetMsg.content }}
+          </div>
+        </div>
+        <div>
+          <div class="mb-1.5 text-[12.5px] font-medium text-[#1D1D1F]">
+            告诉 AI 下次遇到类似情况该怎么答：
+          </div>
+          <Input.TextArea
+            v-model:value="correctRuleText"
+            :rows="3"
+            placeholder="例如：不要直接给底价，客户未报采购数量前先礼貌询问数量与目的港，再转我确认。"
+            :maxlength="240"
+            show-count
+          />
+          <div class="mt-1 text-[11.5px] text-[#636366]">
+            保存后会自动生效，回复外语客户时也会严格遵守。
+          </div>
+        </div>
+      </div>
     </Modal>
   </Page>
 </template>

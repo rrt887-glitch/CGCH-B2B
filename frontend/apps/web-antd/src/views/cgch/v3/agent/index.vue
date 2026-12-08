@@ -13,7 +13,7 @@ import { IconifyIcon } from '@vben/icons';
 
 import { AutoComplete, Button, Drawer, Input, InputPassword, message, Modal, Select, Tooltip } from 'ant-design-vue';
 
-import { getAgentSettings, getKnowledgeFiles, saveAgentSettings } from '#/api/channel/agent';
+import { getAgentSettings, saveAgentSettings } from '#/api/channel/agent';
 import {
   getAiConfig,
   revealAiApiKey,
@@ -25,7 +25,12 @@ import AiHealthBanner, { refreshTenantAiHealth } from '#/components/apple/AiHeal
 import { useSlidingIndicator } from '#/utils/motion';
 
 import TestChat from './test-chat.vue';
-import { sharedAgentName } from './use-settings';
+import {
+  openModelConfigSignal,
+  refreshAgentReadiness,
+  sharedAgentName,
+  sharedReadiness,
+} from './use-settings';
 
 defineOptions({ name: 'CgchV3Agent' });
 
@@ -44,37 +49,46 @@ const lazy = (loader: () => Promise<any>) =>
 
 const CORE_STEPS = [
   {
-    key: 'knowledge',
-    label: '喂资料',
-    sub: '产品目录与公司简介',
-    icon: 'lucide:book-open',
-    view: lazy(() => import('./knowledge.vue')),
-  },
-  {
     key: 'setup',
-    label: '定人设与能力',
-    sub: '一键选岗位、开接待',
+    label: '选岗位定人设',
+    sub: '选外贸角色、接入引擎',
     icon: 'lucide:sparkles',
     view: lazy(() => import('./setup.vue')),
   },
   {
+    key: 'knowledge',
+    label: '喂企业资料',
+    sub: '官网一键建库或传目录',
+    icon: 'lucide:book-open',
+    view: lazy(() => import('./knowledge.vue')),
+  },
+  {
     key: 'safety',
-    label: '设安全底线',
-    sub: '转人工与真人接管',
+    label: '设底线并上岗',
+    sub: '转人工红线与上岗开关',
     icon: 'lucide:shield-check',
     view: lazy(() => import('./safety.vue')),
   },
 ];
 
-const ADVANCED_STEP = {
-  key: 'advanced',
-  label: '高级设置',
-  sub: '教话术 / 详细技能 / 工作时间',
-  icon: 'lucide:sliders-horizontal',
-  view: lazy(() => import('./advanced.vue')),
-};
+const POST_LAUNCH_STEPS = [
+  {
+    key: 'memory',
+    label: '调教与记忆',
+    sub: '对话纠偏、越用越懂你',
+    icon: 'lucide:brain',
+    view: lazy(() => import('./memory.vue')),
+  },
+  {
+    key: 'advanced',
+    label: '高级设置',
+    sub: '详细技能 / 话术 / 工作时间',
+    icon: 'lucide:sliders-horizontal',
+    view: lazy(() => import('./advanced.vue')),
+  },
+];
 
-const ALL_STEPS = [...CORE_STEPS, ADVANCED_STEP];
+const ALL_STEPS = [...CORE_STEPS, ...POST_LAUNCH_STEPS];
 
 const SUGGESTIONS: Record<string, string[]> = {
   knowledge: [
@@ -92,6 +106,11 @@ const SUGGESTIONS: Record<string, string[]> = {
     'Please send me a sample.',
     'I am very disappointed with the last order.',
   ],
+  memory: [
+    'Can you give me a 20% discount for 50 pcs?',
+    'Can you ship within 5 days to Germany?',
+    'What payment terms do you accept?',
+  ],
   advanced: [
     'Hi, can you share the price list for 500 pcs?',
     'What is your lead time for custom orders?',
@@ -104,7 +123,7 @@ function resolveTabKey(raw?: unknown) {
   if (k === 'persona') return 'setup';
   if (k === 'handoff') return 'safety';
   if (k === 'skills' || k === 'scripts') return 'advanced';
-  return ALL_STEPS.some((s) => s.key === k) ? k : 'knowledge';
+  return ALL_STEPS.some((s) => s.key === k) ? k : 'setup';
 }
 
 const step = computed(
@@ -118,13 +137,23 @@ const { style: indicatorStyle } = useSlidingIndicator(
   '.on',
 );
 
-const knowledgeCount = ref(0);
+const knowledgeCount = computed(() => sharedReadiness.knowledgeCount);
+const isLive = computed(
+  () => sharedReadiness.waMode !== 'off' || sharedReadiness.mailMode !== 'off',
+);
 const readyCount = computed(
   () =>
     (hasModelKey.value && Boolean(currentModel.value) ? 1 : 0) +
     (knowledgeCount.value > 0 ? 1 : 0) +
     (sharedAgentName.value.trim() ? 1 : 0),
 );
+function isStepDone(key: string) {
+  if (key === 'setup')
+    return hasModelKey.value && Boolean(currentModel.value) && Boolean(sharedAgentName.value.trim());
+  if (key === 'knowledge') return knowledgeCount.value > 0;
+  if (key === 'safety') return readyCount.value === 3 && isLive.value;
+  return false;
+}
 
 const PROVIDERS = [
   {
@@ -196,7 +225,7 @@ const PROVIDERS = [
       { value: 'deepseek-r1-250120', label: 'deepseek-r1（火山托管深度思考）' },
       { value: '', label: '留空（复用极速主模型）' },
     ],
-    embedModels: [{ value: '', label: '留空（或填入接入点 Endpoint ID）' }],
+    embedModels: [{ value: '', label: '留空（或填入接入点 ID）' }],
   },
   {
     label: '智谱 GLM',
@@ -448,7 +477,7 @@ async function handleSaveModel() {
       }).catch(() => {});
     }
     message.success('大模型与联网搜索配置已保存并立即生效');
-    await loadModelConfig();
+    await Promise.all([loadModelConfig(), refreshAgentReadiness()]);
     refreshTenantAiHealth(true);
     modelDrawerOpen.value = false;
   } finally {
@@ -457,17 +486,14 @@ async function handleSaveModel() {
 }
 
 onMounted(async () => {
-  await Promise.all([
-    loadModelConfig(),
-    getKnowledgeFiles()
-      .then((list) => {
-        knowledgeCount.value = list.length;
-      })
-      .catch(() => {}),
-  ]);
+  await Promise.all([loadModelConfig(), refreshAgentReadiness()]);
   if (route.query.openModel === '1') {
     modelDrawerOpen.value = true;
   }
+});
+
+watch(openModelConfigSignal, () => {
+  openModelDrawer();
 });
 
 watch(
@@ -494,7 +520,7 @@ function goStep(key: string) {
           <div class="agent__brand-name" :title="sharedAgentName">
             {{ sharedAgentName }}
           </div>
-          <div class="agent__brand-sub">AI 数字员工 · 3 步快速上岗</div>
+          <div class="agent__brand-sub">AI 数字员工 · 3 步配置上岗</div>
         </div>
       </div>
 
@@ -504,7 +530,7 @@ function goStep(key: string) {
           :style="indicatorStyle"
           aria-hidden="true"
         ></div>
-        <div class="agent__group">3 步快速上岗</div>
+        <div class="agent__group">上岗必配 · 3 步</div>
         <button
           v-for="(s, i) in CORE_STEPS"
           :key="s.key"
@@ -513,7 +539,19 @@ function goStep(key: string) {
           :class="{ on: s.key === step.key }"
           @click="goStep(s.key)"
         >
-          <span class="agent__num">{{ i + 1 }}</span>
+          <span
+            class="agent__num"
+            :class="{
+              '!bg-[#EAF9EE] !text-[#1E7E34]': isStepDone(s.key) && s.key !== step.key,
+            }"
+          >
+            <IconifyIcon
+              v-if="isStepDone(s.key)"
+              icon="lucide:check"
+              class="size-3.5"
+            />
+            <template v-else>{{ i + 1 }}</template>
+          </span>
           <span class="agent__step-text">
             <b>{{ s.label }}</b>
             <small>{{ s.sub }}</small>
@@ -521,19 +559,21 @@ function goStep(key: string) {
           <IconifyIcon :icon="s.icon" class="agent__step-icon" />
         </button>
 
-        <div class="agent__group mt-3">进阶调优（可选）</div>
+        <div class="agent__group mt-3">上岗后调优</div>
         <button
+          v-for="s in POST_LAUNCH_STEPS"
+          :key="s.key"
           type="button"
           class="agent__step"
-          :class="{ on: step.key === ADVANCED_STEP.key }"
-          @click="goStep(ADVANCED_STEP.key)"
+          :class="{ on: step.key === s.key }"
+          @click="goStep(s.key)"
         >
           <span class="agent__num">
-            <IconifyIcon icon="lucide:settings-2" class="size-3.5" />
+            <IconifyIcon :icon="s.icon" class="size-3.5" />
           </span>
           <span class="agent__step-text">
-            <b>{{ ADVANCED_STEP.label }}</b>
-            <small>{{ ADVANCED_STEP.sub }}</small>
+            <b>{{ s.label }}</b>
+            <small>{{ s.sub }}</small>
           </span>
         </button>
       </div>
@@ -542,7 +582,7 @@ function goStep(key: string) {
         <button
           type="button"
           class="mb-2 flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-solid border-black/[0.07] bg-white/80 px-3 py-2 text-left text-[12px] transition hover:border-[#0071E3]/40 hover:bg-white"
-          title="查看或更换租户接入的大模型与双档引擎"
+          title="查看或更换 AI 模型设置"
           @click="openModelDrawer"
         >
           <span class="min-w-0 truncate">
@@ -560,10 +600,6 @@ function goStep(key: string) {
           </span>
           <span class="shrink-0 text-[11px] font-medium text-[#0071E3]">引擎 ›</span>
         </button>
-        <div class="agent__live-pill">
-          <span class="agent__live-dot"></span>
-          <span>改动实时生效 · 右侧随时测试</span>
-        </div>
       </div>
     </aside>
 
@@ -572,11 +608,43 @@ function goStep(key: string) {
       <div class="mx-auto max-w-[860px]">
         <AiHealthBanner inline-config @open-config="openModelDrawer" />
 
-        <!-- 顶部 AI 上岗就绪度条 -->
-        <div class="agent__ready-bar">
+        <!-- 顶部 AI 上岗状态条：已正式上岗后自动收起为一行极简运行状态 -->
+        <div v-if="readyCount === 3 && isLive" class="agent__ready-bar">
           <div class="flex flex-wrap items-center gap-2">
-            <span class="text-[12px] font-bold text-[#1D1D1F]">
-              上岗就绪度 {{ readyCount }}/3
+            <span class="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[#1E7E34]">
+              <span class="inline-block size-2 rounded-full bg-[#34C759]"></span>
+              <span>AI 已正式上岗运行中</span>
+            </span>
+            <span class="text-[11.5px] text-[#636366]">
+              WhatsApp：{{
+                sharedReadiness.waMode === 'auto'
+                  ? '自动回复'
+                  : sharedReadiness.waMode === 'draft'
+                    ? '起草待审'
+                    : '关闭'
+              }}
+              · 邮件：{{
+                sharedReadiness.mailMode === 'auto'
+                  ? '自动回复'
+                  : sharedReadiness.mailMode === 'draft'
+                    ? '起草待审'
+                    : '关闭'
+              }}
+            </span>
+          </div>
+          <button
+            type="button"
+            class="agent__go-live"
+            @click="router.push('/v3/conversation')"
+          >
+            <span>去会话查看接待 ›</span>
+          </button>
+        </div>
+
+        <div v-else class="agent__ready-bar">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-[12px] font-bold text-[#1D1D1F] tabular-nums">
+              上岗必检 {{ readyCount }}/3
             </span>
             <button
               type="button"
@@ -600,7 +668,7 @@ function goStep(key: string) {
                 :icon="knowledgeCount > 0 ? 'lucide:check-circle-2' : 'lucide:circle'"
                 class="size-3.5"
               />
-              <span>{{ knowledgeCount > 0 ? `已传 ${knowledgeCount} 份资料` : '待传产品资料' }}</span>
+              <span>{{ knowledgeCount > 0 ? `已喂 ${knowledgeCount} 份资料` : '待喂企业资料' }}</span>
             </button>
             <button
               type="button"
@@ -612,18 +680,19 @@ function goStep(key: string) {
             </button>
           </div>
           <button
-            v-if="readyCount === 3"
             type="button"
             class="agent__go-live"
-            @click="router.push('/v3/conversation')"
+            @click="goStep(readyCount === 3 ? 'safety' : !hasModelKey || !currentModel ? 'setup' : 'knowledge')"
           >
-            <span>去会话开启全AI托管 ›</span>
+            <span>{{ readyCount === 3 ? '去第 3 步开启上岗 ›' : '去补齐必检项 ›' }}</span>
           </button>
         </div>
       </div>
-      <div :key="step.key" class="agent__view">
-        <component :is="step.view" />
-      </div>
+      <Transition name="agent-stage" mode="out-in">
+        <div :key="step.key" class="agent__view">
+          <component :is="step.view" />
+        </div>
+      </Transition>
 
       <!-- 窄屏悬浮模拟测试按钮 -->
       <button
@@ -770,7 +839,7 @@ function goStep(key: string) {
         </div>
 
         <div>
-          <div class="mb-1.5 font-medium text-[#1D1D1F]">向量模型（知识库语义检索，可留空）</div>
+          <div class="mb-1.5 font-medium text-[#1D1D1F]">知识库增强检索模型（可留空）</div>
           <AutoComplete
             v-model:value="modelForm.embeddingModel"
             class="w-full"
@@ -807,7 +876,7 @@ function goStep(key: string) {
             autocomplete="new-password"
           />
           <div class="mt-1.5 text-[11.5px] leading-relaxed text-[#636366]">
-            开启后，深度背调遇到官网 403 反爬、或仅提供电话/邮箱时，AI 将自动全网反查企业背景与海关记录。
+            开启后，深度背调遇到无法直接访问的官网、或仅提供电话/邮箱时，AI 将自动全网反查企业背景与海关记录。
           </div>
         </div>
 
@@ -884,6 +953,40 @@ function goStep(key: string) {
   display: flex;
   height: 100%;
   min-height: 0;
+}
+
+.agent ::selection {
+  color: #1d1d1f;
+  background: rgb(0 113 227 / 16%);
+}
+
+.agent :focus-visible {
+  outline: 2px solid rgb(0 113 227 / 45%);
+  outline-offset: 2px;
+}
+
+.agent-stage-enter-active,
+.agent-stage-leave-active {
+  transition:
+    opacity 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.agent-stage-enter-from {
+  opacity: 0;
+  transform: translateY(6px);
+}
+
+.agent-stage-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-stage-enter-active,
+  .agent-stage-leave-active {
+    transition: none;
+  }
 }
 
 .agent__rail {

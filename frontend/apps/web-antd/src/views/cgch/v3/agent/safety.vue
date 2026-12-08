@@ -13,14 +13,57 @@ import { useRouter } from 'vue-router';
 
 import { IconifyIcon } from '@vben/icons';
 
-import { InputNumber, Switch } from 'ant-design-vue';
+import { InputNumber, message, Switch } from 'ant-design-vue';
 
-import { clone, useAgentSettings } from './use-settings';
+import { getAiConfig, saveAiConfig } from '#/api/channel/ai';
+
+import {
+  clone,
+  refreshAgentReadiness,
+  sharedAgentName,
+  sharedReadiness,
+  triggerOpenModelConfig,
+  useAgentSettings,
+} from './use-settings';
 
 const router = useRouter();
 const { settings, load, save } = useAgentSettings();
 const h = ref<AgentApi.Handoff>();
 const pauseHours = ref(12);
+const modeSaving = ref(false);
+
+const RECEPTION_MODES = [
+  { value: 'off' as const, label: '关闭' },
+  { value: 'draft' as const, label: '只起草（推荐新手）' },
+  { value: 'auto' as const, label: '自动回复' },
+];
+
+const canGoLive = computed(
+  () => sharedReadiness.hasModel && sharedReadiness.knowledgeCount > 0,
+);
+
+async function setChannelMode(
+  channel: 'mailMode' | 'waMode',
+  mode: 'auto' | 'draft' | 'off',
+) {
+  if (mode !== 'off' && !canGoLive.value) {
+    message.warning('请先完成上岗必检项（接入大模型并喂入至少 1 份资料）后再开启上岗');
+    return;
+  }
+  if (modeSaving.value) return;
+  modeSaving.value = true;
+  try {
+    const currentCfg = await getAiConfig().catch(() => ({}));
+    await saveAiConfig({ ...currentCfg, [channel]: mode });
+    sharedReadiness[channel] = mode;
+    const chName = channel === 'waMode' ? 'WhatsApp' : '外贸邮件';
+    const modeName =
+      mode === 'auto' ? '自动回复' : mode === 'draft' ? '只起草待审' : '已关闭';
+    message.success(`${chName} 接待已切换为：${modeName}`);
+  } finally {
+    modeSaving.value = false;
+  }
+}
 
 watch(
   () => settings.value,
@@ -76,6 +119,7 @@ const TAKEOVER_OPTIONS = [
 
 onMounted(() => {
   load().catch(() => {});
+  void refreshAgentReadiness();
 });
 </script>
 
@@ -83,12 +127,142 @@ onMounted(() => {
   <div class="sf">
     <header class="sf__head">
       <div>
-        <h2 class="sf__title">设安全底线</h2>
+        <h2 class="sf__title">第 3 步 · 设底线并正式上岗</h2>
         <p class="sf__sub">
-          明确 AI 什么时候必须把客户交给真人，默认已为你配置好外贸防踩坑最佳实践
+          确认必检项全部就绪并设好转人工安全红线后，即可解锁开启 AI 接待上岗；上线后随时可到「调教与记忆」日常纠偏
         </p>
       </div>
     </header>
+
+    <!-- 上岗硬门禁与正式接待总开关 -->
+    <section class="sf-card">
+      <div class="sf-card__head">
+        <span
+          class="sf-icon"
+          :class="canGoLive ? 'is-green' : 'is-amber'"
+        >
+          <IconifyIcon
+            :icon="canGoLive ? 'lucide:rocket' : 'lucide:lock'"
+            class="size-4"
+          />
+        </span>
+        <div class="min-w-0 flex-1">
+          <b>{{ canGoLive ? '已具备上岗条件 · 开启正式接待' : '未满足上岗条件 · 接待开关已锁定' }}</b>
+          <small>
+            {{
+              canGoLive
+                ? '建议先点右侧「一键上岗体检」测完 3 题高压询盘，再开启自动回复'
+                : '为保证回复专业准确，请先完成下方未完成的准备项'
+            }}
+          </small>
+        </div>
+      </div>
+
+      <!-- 3 项上岗必检清单 -->
+      <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
+        <div
+          class="flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-[12px]"
+          :class="sharedReadiness.hasModel ? 'bg-[#EAF9EE] text-[#1E7E34]' : 'bg-[#FFFBEB] text-[#B45309]'"
+        >
+          <span class="inline-flex min-w-0 items-center gap-1.5 font-semibold">
+            <IconifyIcon
+              :icon="sharedReadiness.hasModel ? 'lucide:check-circle-2' : 'lucide:alert-circle'"
+              class="size-3.5 shrink-0"
+            />
+            <span class="truncate">{{ sharedReadiness.hasModel ? '大模型已连接' : '未接入大模型' }}</span>
+          </span>
+          <button
+            v-if="!sharedReadiness.hasModel"
+            type="button"
+            class="shrink-0 cursor-pointer border-0 bg-transparent p-0 text-[11.5px] font-semibold text-[#0071E3] hover:underline"
+            @click="triggerOpenModelConfig()"
+          >
+            去接入 ›
+          </button>
+        </div>
+
+        <div
+          class="flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-[12px]"
+          :class="sharedReadiness.knowledgeCount > 0 ? 'bg-[#EAF9EE] text-[#1E7E34]' : 'bg-[#FFFBEB] text-[#B45309]'"
+        >
+          <span class="inline-flex min-w-0 items-center gap-1.5 font-semibold tabular-nums">
+            <IconifyIcon
+              :icon="sharedReadiness.knowledgeCount > 0 ? 'lucide:check-circle-2' : 'lucide:alert-circle'"
+              class="size-3.5 shrink-0"
+            />
+            <span class="truncate">
+              {{ sharedReadiness.knowledgeCount > 0 ? `已喂 ${sharedReadiness.knowledgeCount} 份资料` : '未喂企业资料' }}
+            </span>
+          </span>
+          <button
+            v-if="sharedReadiness.knowledgeCount === 0"
+            type="button"
+            class="shrink-0 cursor-pointer border-0 bg-transparent p-0 text-[11.5px] font-semibold text-[#0071E3] hover:underline"
+            @click="router.replace({ query: { tab: 'knowledge' } })"
+          >
+            去喂资料 ›
+          </button>
+        </div>
+
+        <div class="flex items-center justify-between gap-2 rounded-xl bg-[#EAF9EE] px-3 py-2 text-[12px] text-[#1E7E34]">
+          <span class="inline-flex min-w-0 items-center gap-1.5 font-semibold">
+            <IconifyIcon icon="lucide:check-circle-2" class="size-3.5 shrink-0" />
+            <span class="truncate">{{ sharedAgentName }}</span>
+          </span>
+        </div>
+      </div>
+
+      <!-- 渠道接待开关（未达标自动禁用锁定） -->
+      <div class="mt-3 flex flex-col gap-2.5 rounded-xl bg-[#F7F8FB] p-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="text-[12.5px] font-semibold text-[#1D1D1F]">
+            WhatsApp / 社媒会话接待
+          </div>
+          <div class="inline-flex rounded-lg bg-black/[0.05] p-0.5">
+            <button
+              v-for="m in RECEPTION_MODES"
+              :key="m.value"
+              type="button"
+              class="cursor-pointer rounded-md border-0 px-2.5 py-1 text-[11.5px] font-semibold transition-all disabled:cursor-not-allowed disabled:opacity-45"
+              :class="
+                sharedReadiness.waMode === m.value
+                  ? 'bg-white text-[#1D1D1F] shadow-sm'
+                  : 'bg-transparent text-[#636366] hover:text-[#1D1D1F]'
+              "
+              :disabled="modeSaving || (m.value !== 'off' && !canGoLive)"
+              @click="setChannelMode('waMode', m.value)"
+            >
+              {{ m.label }}
+            </button>
+          </div>
+        </div>
+
+        <div class="h-px bg-black/[0.06]"></div>
+
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="text-[12.5px] font-semibold text-[#1D1D1F]">
+            外贸邮件自动接待
+          </div>
+          <div class="inline-flex rounded-lg bg-black/[0.05] p-0.5">
+            <button
+              v-for="m in RECEPTION_MODES"
+              :key="m.value"
+              type="button"
+              class="cursor-pointer rounded-md border-0 px-2.5 py-1 text-[11.5px] font-semibold transition-all disabled:cursor-not-allowed disabled:opacity-45"
+              :class="
+                sharedReadiness.mailMode === m.value
+                  ? 'bg-white text-[#1D1D1F] shadow-sm'
+                  : 'bg-transparent text-[#636366] hover:text-[#1D1D1F]'
+              "
+              :disabled="modeSaving || (m.value !== 'off' && !canGoLive)"
+              @click="setChannelMode('mailMode', m.value)"
+            >
+              {{ m.label }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
 
     <!-- 底线 1：真人回复立即暂停 AI -->
     <section class="sf-card">
@@ -255,6 +429,11 @@ onMounted(() => {
 .sf-icon.is-amber {
   color: #9a4400;
   background: #fff4e0;
+}
+
+.sf-icon.is-green {
+  color: #1e7e34;
+  background: #eaf9ee;
 }
 
 .sf-modes {

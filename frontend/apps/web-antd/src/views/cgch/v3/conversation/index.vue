@@ -614,19 +614,17 @@ onMounted(() => {
 }
 .channel-pills {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: 5px;
   min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
+  max-height: 88px;
+  overflow-y: auto;
   padding-bottom: 1px;
-}
-.channel-pills::-webkit-scrollbar {
-  display: none;
 }
 .channel-pill {
   display: inline-flex;
   flex: none;
+  max-width: 100%;
   gap: 5px;
   align-items: center;
   height: 26px;
@@ -645,6 +643,10 @@ onMounted(() => {
     color 160ms cubic-bezier(0.16, 1, 0.3, 1),
     box-shadow 160ms cubic-bezier(0.16, 1, 0.3, 1),
     transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.channel-pill > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .channel-pill:hover:not(.on) {
   color: var(--ap-label);

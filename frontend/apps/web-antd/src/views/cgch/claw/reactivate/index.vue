@@ -59,7 +59,7 @@ const userName = (id?: number) =>
 const FLOW_STEPS = [
   { icon: 'lucide:filter', label: '筛选沉睡老客' },
   { icon: 'lucide:radar', label: 'AI 深度背调' },
-  { icon: 'lucide:sparkles', label: '千人千面写信' },
+  { icon: 'lucide:sparkles', label: '一对一定制写信' },
   { icon: 'lucide:send', label: '确认发送并追回' },
 ];
 
@@ -366,7 +366,7 @@ onMounted(async () => {
       <div>
         <h2 class="wk__title">老客户智能唤醒</h2>
         <p class="wk__sub">
-          盘活久未联系的历史客户资产，AI 先做背调再千人千面撰写跟进邮件或 WhatsApp 模板
+          盘活久未联系的历史客户资产，AI 先做背调再按客户背景定制撰写跟进邮件或 WhatsApp 模板
         </p>
       </div>
 

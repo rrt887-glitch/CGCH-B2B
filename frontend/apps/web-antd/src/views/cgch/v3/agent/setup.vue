@@ -15,9 +15,17 @@ import { IconifyIcon } from '@vben/icons';
 
 import { Input, message, Select, Switch, Textarea } from 'ant-design-vue';
 
+import { getKnowledgeFiles } from '#/api/channel/agent';
 import { getAiConfig, saveAiConfig } from '#/api/channel/ai';
 
-import { clone, sharedAgentName, useAgentSettings } from './use-settings';
+import {
+  clone,
+  refreshAgentReadiness,
+  sharedAgentName,
+  sharedReadiness,
+  triggerOpenModelConfig,
+  useAgentSettings,
+} from './use-settings';
 
 const router = useRouter();
 const { settings, load, save } = useAgentSettings();
@@ -26,6 +34,8 @@ const cfg = ref<ChannelAiApi.Config>({});
 const saving = ref(false);
 const editingName = ref(false);
 const nameDraft = ref('');
+const knowledgeFileCount = ref(0);
+const previewPresetKey = ref<string | null>(null);
 
 const skills = computed(() => settings.value?.skills);
 
@@ -34,45 +44,158 @@ const ROLE_PRESETS = [
     key: 'oem',
     title: '外贸工厂业务员',
     tag: 'OEM / ODM',
-    desc: '专业严谨，擅长接定制询盘、追问规格与交期、自动发目录并背调买家。',
+    desc: '专业严谨，按工厂标准流程接定制询盘：先摸需求与认证 → 推匹配方案 → 引导寄样/报价。',
     icon: 'lucide:factory',
     tint: 'blue',
     agentName: 'Alex (Export Sales)',
     personality: 'professional',
+    mailSignature: 'Best regards,\nAlex · OEM/ODM Export Sales\nFactory Direct Supply',
     extraInstructions:
-      '你是外贸制造工厂的资深海外销售代表，专注 OEM/ODM 定制订单。主动了解买家的目标产品规格、预计采购量、认证要求与目标交期，先专业解答再推进报价或寄样。',
-    skills: { sendFiles: true, followUp: true, quote: false, autoResearch: true },
+      '你是外贸制造工厂的资深海外销售代表，专注 OEM/ODM 定制订单。\n【接待 SOP】1. 礼貌回应并确认买家应用场景；2. 主动追问产品规格、定制要求（Logo/包装）、预计采购量 MOQ、目标认证（CE/UL/RoHS等）与目标交期；3. 信息明确后再推送对应产品目录或引导寄样/正式报价。\n【沟通红线】不随意承诺未经核实的底价与极短交期，遇到大幅砍价或复杂工艺定制转交人工确认。',
+    skills: {
+      sendFiles: true,
+      followUp: true,
+      followUpHours: 24,
+      quote: false,
+      autoResearch: true,
+      askFields: ['产品规格', '采购数量', '认证要求', '目标交期'],
+    },
     leadAutoCreate: true,
+    feedChecklist: [
+      { key: 'company', label: '工厂实力与产能简介', hint: '厂房面积、生产线、月产能与验厂资质', action: 'knowledge' as const },
+      { key: 'catalog', label: '产品目录与技术规格书（PDF）', hint: '买家问参数时 AI 可直接自动发送', action: 'knowledge' as const },
+      {
+        key: 'moq_tpl',
+        label: '打样、MOQ 与定制交期说明',
+        hint: '没有现成文件？点右侧一键写入标准模板',
+        action: 'template' as const,
+        tplTitle: '【模板】OEM/ODM 打样、MOQ 与交期政策',
+        tplContent: '1. 最小起订量（MOQ）：常规款 ___ 件起订，支持 Logo 定制与彩盒包装定制。\n2. 打样周期：常规样品 ___ 天寄出，样品费下单后可退还。\n3. 大货交期：确认样品及 30% 定金后 ___ 天内出货。',
+      },
+      {
+        key: 'cert_tpl',
+        label: '行业认证与质检标准清单',
+        hint: '如 CE / UL / RoHS / ISO9001 证书说明',
+        action: 'template' as const,
+        tplTitle: '【模板】工厂认证与质检体系说明',
+        tplContent: '我司已通过 ISO9001 质量管理体系认证，主力出口产品具备 CE / RoHS / FCC（按实际修改）认证，出货前执行 100% 全检并支持第三方验货。',
+      },
+    ],
   },
   {
     key: 'wholesale',
     title: '现货批发顾问',
     tag: '快反成单',
-    desc: '高效简洁，直接回答起订量、现货库存与参考价，久未回复自动温和跟进。',
+    desc: '高效简洁，直接报起订量、现货库存、阶梯参考价与发运周期，积极引导确认型号算运费。',
     icon: 'lucide:package-check',
     tint: 'green',
-    agentName: 'Emma (Sales Support)',
+    agentName: 'Emma (Wholesale Team)',
     personality: 'concise',
+    mailSignature: 'Best regards,\nEmma · Wholesale & Ready-to-Ship Team',
     extraInstructions:
-      '你是跨境现货批发顾问，回答简短干练、重点突出起订量 MOQ、现货发运周期与阶梯参考价，积极引导客户确认型号与收货国家以便核算运费。',
-    skills: { sendFiles: true, followUp: true, quote: true, autoResearch: true },
+      '你是跨境现货批发顾问，核心目标是快速促成试单与复购。\n【接待 SOP】1. 回复简洁直奔主题，优先给出起订量 MOQ、现货库存状态与阶梯参考价；2. 主动询问目标型号/SKU、数量以及收货国家/邮编，方便快速核算空运或海运运费；3. 引导客户先下小批试单体验品质。\n【沟通红线】不虚报库存，运费以实际物流核算为准。',
+    skills: {
+      sendFiles: true,
+      followUp: true,
+      followUpHours: 12,
+      quote: true,
+      autoResearch: true,
+      askFields: ['意向型号', '采购数量', '收货国家'],
+    },
     leadAutoCreate: true,
+    feedChecklist: [
+      { key: 'sku', label: '现货 SKU 目录与阶梯报价表（Excel/PDF）', hint: '包含型号、单价区间、起订量与箱规', action: 'knowledge' as const },
+      {
+        key: 'ship_tpl',
+        label: '发货时效、包装与运费说明',
+        hint: '一键填入现货发货与物流政策模板',
+        action: 'template' as const,
+        tplTitle: '【模板】现货发货周期与物流运费政策',
+        tplContent: '1. 现货发货：付款后 ___ 小时内安排发出。\n2. 物流方式：支持 DHL/FedEx/UPS 国际快递、空派及海运双清包税。\n3. 付款方式：支持 T/T、PayPal、信用保障订单。',
+      },
+      { key: 'hot', label: '热销爆款卖点清单', hint: '帮 AI 在买家犹豫时优先推荐高转化款式', action: 'knowledge' as const },
+    ],
   },
   {
     key: 'qualifier',
     title: '售前询盘筛选员',
     tag: '只筛不报价',
-    desc: '温和友好，负责 24 小时秒回接待、收集买家需求与背调，报价一律交真人。',
+    desc: '24 小时礼貌秒回海外时差买家，摸清买家身份与采购意向，报价和折扣一律转真人。',
     icon: 'lucide:filter',
     tint: 'purple',
     agentName: 'Sophia (Inquiry Desk)',
     personality: 'friendly',
+    mailSignature: 'Warm regards,\nSophia · Customer Inquiry Desk',
     extraInstructions:
-      '你是外贸售前接待专员，热情礼貌地第一时间回复海外买家，了解对方的公司背景、目标产品、采购数量和国家地区；涉及具体报价和折扣时告知将由专属客户经理跟进。',
-    skills: { sendFiles: true, followUp: false, quote: false, autoResearch: true },
+      '你是外贸售前接待专员，负责 24 小时第一时间礼貌接待海外询盘并完成客户资格初筛。\n【接待 SOP】1. 热情欢迎并简短介绍公司主营品类；2. 温和了解买家公司名称、所在国家、目标产品与预计采购规模；3. 涉及具体单价、折扣、账期或寄样申请时，礼貌告知已记录需求并立刻转交专属客户经理跟进。\n【沟通红线】严禁自行报价或承诺任何折扣。',
+    skills: {
+      sendFiles: true,
+      followUp: false,
+      quote: false,
+      autoResearch: true,
+      askFields: ['公司名称', '目标产品', '采购数量', '国家地区'],
+    },
     leadAutoCreate: true,
+    feedChecklist: [
+      { key: 'intro', label: '公司与主营产品线简介', hint: '让 AI 准确介绍你们做什么、擅长什么', action: 'knowledge' as const },
+      {
+        key: 'faq_tpl',
+        label: '常见买家 FAQ（起订量/定制/样品）',
+        hint: '一键填入售前高频问答模板',
+        action: 'template' as const,
+        tplTitle: '【模板】售前高频问答 FAQ',
+        tplContent: 'Q: 你们是工厂还是贸易商？\nA: 我们是专业制造商，支持 OEM/ODM。\nQ: 可以先拿样品吗？\nA: 支持寄样，请提供您的收件地址与目标型号，我将为您安排专属经理对接。',
+      },
+    ],
+  },
+  {
+    key: 'ka',
+    title: '欧美大客户经理',
+    tag: 'KA / 品牌合作',
+    desc: '克制专业的商务英语风格，突出品质体系、合规验厂、NDA 保密与长期稳定供货能力。',
+    icon: 'lucide:briefcase',
+    tint: 'amber',
+    agentName: 'Daniel (Key Account Manager)',
+    personality: 'calm',
+    mailSignature: 'Best regards,\nDaniel · Key Account Director\nCompliance & Strategic Supply',
+    extraInstructions:
+      '你是面向欧美品牌商与大型连锁商超的大客户经理，沟通克制、严谨、重契约精神。\n【接待 SOP】1. 重点强调我司研发合规能力、验厂资质（BSCI/ISO/Sedex）、知识产权保护（支持签署 NDA）与稳定交付记录；2. 主动了解对方的年度采购计划、目标市场法规认证与测试标准；3. 引导预约视频会议或安排技术团队对接。\n【沟通红线】避免低端促销感话术，绝不泄露其他客户品牌信息。',
+    skills: {
+      sendFiles: true,
+      followUp: true,
+      followUpHours: 48,
+      quote: false,
+      autoResearch: true,
+      askFields: ['公司背景', '年度采购计划', '合规认证要求'],
+    },
+    leadAutoCreate: true,
+    feedChecklist: [
+      { key: 'deck', label: '英文公司介绍 PPT / 验厂资质手册', hint: '展示研发团队、产能与合规背书', action: 'knowledge' as const },
+      {
+        key: 'nda_tpl',
+        label: '合规验厂与大客户合作流程说明',
+        hint: '一键填入大客户商务合作模板',
+        action: 'template' as const,
+        tplTitle: '【模板】大客户合规、NDA 与合作流程',
+        tplContent: '1. 支持签署双向 NDA 保密协议，严格保护品牌方模具与设计产权。\n2. 具备 BSCI / ISO9001 / Sedex 验厂资质（按实际修改），支持客户指定第三方验厂。\n3. 可提供专属项目经理 + 工程师团队一对一打样与量产追踪。',
+      },
+    ],
   },
 ];
+
+const activePresetObj = computed(
+  () => ROLE_PRESETS.find((p) => p.key === activePresetKey.value) ?? ROLE_PRESETS[0]!,
+);
+
+const maturityPercent = computed(() => {
+  let score = 35; // 选好岗位基础分
+  if (knowledgeFileCount.value > 0) score += 30;
+  if (cfg.value.mailSignature?.trim()) score += 15;
+  if ((cfg.value.waMode && cfg.value.waMode !== 'off') || (cfg.value.mailMode && cfg.value.mailMode !== 'off')) {
+    score += 20;
+  }
+  return Math.min(100, score);
+});
 
 const PERSONALITIES = [
   { value: 'professional', label: '专业严谨' },
@@ -126,6 +249,7 @@ async function applyRolePreset(p: (typeof ROLE_PRESETS)[number]) {
         agentName: p.agentName,
         personality: p.personality,
         extraInstructions: p.extraInstructions,
+        mailSignature: cfg.value.mailSignature || p.mailSignature,
         leadAutoCreate: p.leadAutoCreate,
       },
       '',
@@ -205,12 +329,16 @@ async function toggleAutoResearchAndCrm(v: boolean) {
 }
 
 onMounted(async () => {
-  const [c] = await Promise.all([
+  const [c, , files] = await Promise.all([
     getAiConfig().catch(() => ({}) as ChannelAiApi.Config),
     load().catch(() => undefined),
+    getKnowledgeFiles().catch(() => []),
   ]);
   cfg.value = c;
+  knowledgeFileCount.value = files.length;
   if (c.agentName) sharedAgentName.value = c.agentName;
+  sharedReadiness.activeRoleTitle = activePresetObj.value.title;
+  void refreshAgentReadiness();
 });
 </script>
 
@@ -218,9 +346,9 @@ onMounted(async () => {
   <div class="st">
     <header class="st__head">
       <div>
-        <h2 class="st__title">定人设与能力</h2>
+        <h2 class="st__title">第 1 步 · 选岗位定人设</h2>
         <p class="st__sub">
-          选一个外贸岗位预设即可开箱即用，所有开关实时自动保存，随时在右侧对话测试
+          先选一个贴合业务的外贸岗位包，系统自动配好接待流程、性格与核心能力，所有改动实时保存
         </p>
       </div>
       <span class="st__autosave">
@@ -229,20 +357,56 @@ onMounted(async () => {
       </span>
     </header>
 
-    <!-- 卡片 1：一键套用外贸岗位预设 -->
-    <section class="st-card">
-      <div class="st-card__head">
-        <b>一键选岗位（推荐小白直接点选）</b>
-        <small>自动配好对外称呼、沟通性格、职责与核心技能</small>
+    <!-- 未接入大模型引擎时，第 1 步顶部直接引导一步接入 -->
+    <section
+      v-if="sharedReadiness.loaded && !sharedReadiness.hasModel"
+      class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-solid border-[#F59E0B]/35 bg-[#FFFBEB] px-4 py-3"
+    >
+      <div class="flex min-w-0 items-center gap-2.5">
+        <span class="grid size-8 shrink-0 place-items-center rounded-xl bg-[#FEF3C7] text-[#B45309]">
+          <IconifyIcon icon="lucide:cpu" class="size-4" />
+        </span>
+        <div class="min-w-0">
+          <div class="text-[13px] font-bold text-[#92400E]">
+            上岗前请先接入大模型引擎（DeepSeek / 通义千问 / OpenAI 等）
+          </div>
+          <div class="text-[11.5px] text-[#B45309]">
+            接入 API Key 后，即可使用官网一键建库、右侧模拟测试与正式自动接待
+          </div>
+        </div>
       </div>
+      <button
+        type="button"
+        class="st-mini-btn shrink-0"
+        @click="triggerOpenModelConfig()"
+      >
+        <IconifyIcon icon="lucide:key-round" class="size-3.5" />
+        <span>立即接入大模型 ›</span>
+      </button>
+    </section>
+
+    <!-- 卡片 1：深度外贸岗位一键配置包 + 专属资料喂养清单 -->
+    <section class="st-card">
+      <div class="st-card__head flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <b>深度岗位预设（内置专业外贸接待流程与全套参数）</b>
+          <small>一键套用即可拥有资深外贸老兵的接待逻辑，下方所有参数后期随时可微调</small>
+        </div>
+        <span class="st-maturity">
+          <span>角色成熟度 {{ maturityPercent }}%</span>
+        </span>
+      </div>
+
       <div class="st-presets">
-        <button
+        <div
           v-for="p in ROLE_PRESETS"
           :key="p.key"
-          type="button"
           class="st-preset"
           :class="{ on: activePresetKey === p.key }"
+          role="button"
+          tabindex="0"
           @click="applyRolePreset(p)"
+          @keydown.enter.prevent="applyRolePreset(p)"
         >
           <div class="flex items-center justify-between gap-2">
             <span class="st-preset__icon" :class="`is-${p.tint}`">
@@ -252,6 +416,56 @@ onMounted(async () => {
           </div>
           <div class="st-preset__title">{{ p.title }}</div>
           <p class="st-preset__desc">{{ p.desc }}</p>
+          <div class="mt-auto flex items-center justify-between pt-1">
+            <span class="text-[11px] font-medium text-[#636366]">
+              含追问 {{ p.skills.askFields.length }} 项
+            </span>
+            <button
+              type="button"
+              class="cursor-pointer border-0 bg-transparent p-0 text-[11.5px] font-semibold text-[#0071E3] hover:underline"
+              @click.stop="previewPresetKey = previewPresetKey === p.key ? null : p.key"
+            >
+              {{ previewPresetKey === p.key ? '收起流程' : '查看接待流程' }}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 展开查看岗位内置 SOP -->
+      <Transition name="st-expand">
+        <div
+          v-if="previewPresetKey"
+          class="mt-3 rounded-xl bg-[#F5F9FF] p-3.5 text-[12px] leading-relaxed text-[#3A3A3C]"
+        >
+          <div class="mb-1 flex items-center justify-between font-semibold text-[#0071E3]">
+            <span>
+              「{{ ROLE_PRESETS.find((x) => x.key === previewPresetKey)?.title }}」内置接待流程预览
+            </span>
+            <button
+              type="button"
+              class="cursor-pointer border-0 bg-transparent p-0 text-[11.5px] text-[#636366] hover:text-[#1D1D1F]"
+              @click="previewPresetKey = null"
+            >
+              关闭
+            </button>
+          </div>
+          <div class="whitespace-pre-wrap">
+            {{ ROLE_PRESETS.find((x) => x.key === previewPresetKey)?.extraInstructions }}
+          </div>
+        </div>
+      </Transition>
+
+      <!-- 岗位选好后的顺滑引导 -->
+      <div class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#F7F8FB] px-3.5 py-2.5 text-[12px] text-[#636366]">
+        <span>
+          已选「<b class="text-[#1D1D1F]">{{ activePresetObj.title }}</b>」· 接下来到第 2 步贴官网或传产品资料，就能让它真正懂你的业务
+        </span>
+        <button
+          type="button"
+          class="st-mini-btn st-mini-btn--ghost shrink-0"
+          @click="router.replace({ query: { tab: 'knowledge' } })"
+        >
+          <span>去第 2 步喂资料 ›</span>
         </button>
       </div>
     </section>
@@ -471,7 +685,7 @@ onMounted(async () => {
           </span>
           <div class="min-w-0 flex-1">
             <b>尚未配置联网搜索密钥（Tavily）</b>
-            <p>配置后即可全网反查买家电话、邮箱与 403 反爬官网</p>
+            <p>配置后即可全网反查买家电话、邮箱与受限官网背景</p>
           </div>
           <button
             type="button"
@@ -508,6 +722,21 @@ onMounted(async () => {
         </button>
       </div>
     </section>
+
+    <!-- 底部向导流转 -->
+    <div class="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-white px-4 py-3 shadow-[0_1px_2px_rgba(0,0,0,0.03)] ring-1 ring-black/[0.05]">
+      <span class="text-[12.5px] text-[#636366]">
+        第 1 步已选好岗位与人设，下一步去喂入你的企业与产品资料
+      </span>
+      <button
+        type="button"
+        class="st-mini-btn shrink-0"
+        @click="router.replace({ query: { tab: 'knowledge' } })"
+      >
+        <span>下一步：喂企业资料</span>
+        <IconifyIcon icon="lucide:arrow-right" class="size-3.5" />
+      </button>
+    </div>
   </div>
 </template>
 
@@ -592,8 +821,97 @@ onMounted(async () => {
 
 .st-presets {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
+}
+
+.st-maturity {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: #0071e3;
+  background: #e8f2ff;
+  border-radius: 999px;
+}
+
+.st-expand-enter-active,
+.st-expand-leave-active {
+  transition:
+    opacity 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.st-expand-enter-from,
+.st-expand-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .st-expand-enter-active,
+  .st-expand-leave-active {
+    transition: none;
+  }
+}
+
+.st-preset__icon.is-amber {
+  color: #9a4400;
+  background: #fff4e0;
+}
+
+.st-feed-box {
+  padding: 13px 14px;
+  margin-top: 14px;
+  background: #f7f8fb;
+  border-radius: 14px;
+}
+
+.st-site-bar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 5px 5px 5px 12px;
+  margin-bottom: 10px;
+  background: #fff;
+  border: 0.5px solid rgb(60 60 67 / 12%);
+  border-radius: 999px;
+  transition:
+    border-color 160ms ease,
+    box-shadow 160ms ease;
+}
+
+.st-site-bar:focus-within {
+  border-color: #0071e3;
+  box-shadow: 0 0 0 3px rgb(0 113 227 / 12%);
+}
+
+.st-feed-list {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: #fff;
+  border: 0.5px solid rgb(60 60 67 / 8%);
+  border-radius: 12px;
+}
+
+.st-feed-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  transition: background-color 140ms ease;
+}
+
+.st-feed-row + .st-feed-row {
+  border-top: 0.5px solid rgb(60 60 67 / 8%);
+}
+
+.st-feed-row:hover {
+  background: #fafbfd;
 }
 
 .st-preset {
@@ -604,17 +922,19 @@ onMounted(async () => {
   text-align: left;
   cursor: pointer;
   background: #f7f8fb;
-  border: 1.5px solid transparent;
+  border: 1px solid rgb(60 60 67 / 6%);
   border-radius: 14px;
   transition:
     background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
     border-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1),
     transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .st-preset:hover {
-  background: #f0f6ff;
+  background: #f2f7ff;
   border-color: rgb(0 113 227 / 28%);
+  box-shadow: 0 4px 12px rgb(0 113 227 / 6%);
 }
 
 .st-preset:active {
@@ -624,6 +944,7 @@ onMounted(async () => {
 .st-preset.on {
   background: #eef5ff;
   border-color: #0071e3;
+  box-shadow: 0 2px 10px rgb(0 113 227 / 10%);
 }
 
 .st-preset__icon {
@@ -708,20 +1029,42 @@ onMounted(async () => {
 }
 
 .st-mini-btn {
-  height: 26px;
-  padding: 0 11px;
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 12px;
   font-size: 12px;
   font-weight: 600;
+  line-height: 1;
   color: #fff;
+  white-space: nowrap;
   cursor: pointer;
   background: #0071e3;
   border: 0;
   border-radius: 999px;
+  transition:
+    background-color 160ms ease,
+    opacity 160ms ease;
+}
+
+.st-mini-btn:hover:not(:disabled) {
+  background: #0066cc;
+}
+
+.st-mini-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
 }
 
 .st-mini-btn--ghost {
   color: #0071e3;
   background: #e8f2ff;
+}
+
+.st-mini-btn--ghost:hover:not(:disabled) {
+  background: #dbeafe;
 }
 
 .st-tone-pill {

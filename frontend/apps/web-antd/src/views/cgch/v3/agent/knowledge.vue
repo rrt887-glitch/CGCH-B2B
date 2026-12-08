@@ -7,6 +7,7 @@
 import type { AgentApi } from '#/api/channel/agent';
 
 import { computed, defineAsyncComponent, onMounted, reactive, ref } from 'vue';
+import { useRouter } from 'vue-router';
 
 import { IconifyIcon } from '@vben/icons';
 
@@ -31,15 +32,94 @@ import {
   relearnKnowledgeFile,
   uploadKnowledgeFile,
 } from '#/api/channel/agent';
+import { bootstrapWebsiteKnowledge, saveKnowledge } from '#/api/channel/ai';
 import { fmtDateTime } from '#/utils/datetime';
 
-import { clone, useAgentSettings } from './use-settings';
+import {
+  clone,
+  refreshAgentReadiness,
+  sharedReadiness,
+  useAgentSettings,
+} from './use-settings';
 
 const TextKnowledge = defineAsyncComponent(
   () => import('#/views/cgch/agent/knowledge/index.vue'),
 );
 
+const router = useRouter();
 const { settings, load, save } = useAgentSettings();
+const websiteUrl = ref('');
+const bootstrappingSite = ref(false);
+const insertingTplKey = ref<string | null>(null);
+
+const QUICK_TEMPLATES = [
+  {
+    key: 'factory',
+    label: '工厂实力与认证模板',
+    title: '工厂实力与资质认证',
+    category: 'certificate',
+    content:
+      '【公司定位】专业外贸源头工厂，支持 OEM/ODM 定制。\n【产能与认证】月产能 [待填]，通过 ISO9001 / CE / RoHS（按实际修改）。\n【核心优势】自主研发、品控严格、支持验厂与视频看厂。',
+  },
+  {
+    key: 'moq',
+    label: '主营产品与 MOQ 模板',
+    title: '主营产品与起订量(MOQ)',
+    category: 'product',
+    content:
+      '【主营产品】[填写 2-3 个主打品类]\n【起订量 MOQ】常规款 100 件起订，定制 Logo/包装 500 件起订（按实际修改）。\n【阶梯报价】请提供采购数量与目的港，我们 24 小时内给到正式 FOB/CIF 报价单。',
+  },
+  {
+    key: 'terms',
+    label: '样品、交期与付款模板',
+    title: '样品、交期与付款条款',
+    category: 'price',
+    content:
+      '【样品政策】支持寄样，样品费 3-5 天发出，大货下单满额可抵扣样品费。\n【生产交期】常规 15-20 个工作日。\n【付款方式】首单 T/T 30% 定金 + 70% 发货前付清，不接 OA 账期。',
+  },
+  {
+    key: 'faq',
+    label: '常见异议话术模板',
+    title: '海外买家常见问题(FAQ)',
+    category: 'other',
+    content:
+      'Q: 价格太贵能便宜吗？\nA: 价格与采购数量和工艺要求直接相关，请告知您的目标数量与包装需求，我为您核算最优阶梯价。\nQ: 可以先试小单吗？\nA: 欢迎试单，我们支持先发样品确认品质。',
+  },
+];
+
+async function runWebsiteBootstrap() {
+  const url = websiteUrl.value.trim();
+  if (!url || bootstrappingSite.value) return;
+  bootstrappingSite.value = true;
+  try {
+    const res = await bootstrapWebsiteKnowledge(url);
+    message.success(
+      `已抓取 ${res.pages} 个页面，自动提炼 ${res.created} 份基础资料写入知识库`,
+    );
+    websiteUrl.value = '';
+    await refreshAgentReadiness();
+  } finally {
+    bootstrappingSite.value = false;
+  }
+}
+
+async function insertQuickTemplate(tpl: (typeof QUICK_TEMPLATES)[number]) {
+  if (insertingTplKey.value) return;
+  insertingTplKey.value = tpl.key;
+  try {
+    await saveKnowledge({
+      type: 'company',
+      category: tpl.category,
+      title: tpl.title,
+      content: tpl.content,
+      enabled: true,
+    });
+    message.success(`已写入「${tpl.title}」，可在下方「文字条目」随时补充数字`);
+    await refreshAgentReadiness();
+  } finally {
+    insertingTplKey.value = null;
+  }
+}
 const view = ref<'files' | 'text'>('files');
 const files = ref<AgentApi.KnowledgeFile[]>([]);
 const loading = ref(true);
@@ -136,6 +216,7 @@ async function beforeUpload(file: File) {
       message.success(`${f.name} 学习完成，拆成 ${f.chunks} 段资料`);
     else message.info(`${f.name} 正在学习`);
     await loadFiles();
+    await refreshAgentReadiness();
   } catch {
     // 请求层已提示上传失败
   } finally {
@@ -157,6 +238,7 @@ async function onMenu(f: AgentApi.KnowledgeFile, key: string) {
     if (r.status === 'failed') message.warning(r.errorMsg || '学习失败');
     else message.success('已重新解析学习');
     await loadFiles();
+    await refreshAgentReadiness();
   }
   if (key === 'delete') {
     Modal.confirm({
@@ -169,6 +251,7 @@ async function onMenu(f: AgentApi.KnowledgeFile, key: string) {
         await deleteKnowledgeFile(f.id);
         message.success('已删除');
         await loadFiles();
+    await refreshAgentReadiness();
       },
     });
   }
@@ -206,12 +289,64 @@ onMounted(() => {
   <div class="kb">
     <header class="kb__head">
       <div>
-        <h2 class="kb__title">知识库</h2>
+        <h2 class="kb__title">第 2 步 · 喂企业资料</h2>
         <p class="kb__sub">
-          上传产品目录、报价单、FAQ 文档或手动录入文字条目，AI 接待买家时将精准检索引用
+          贴入公司官网 30 秒自动建库，或一键填入模板 / 拖拽上传 PDF 目录与报价单，让「{{ sharedReadiness.activeRoleTitle }}」真正懂你的业务
         </p>
       </div>
     </header>
+
+    <!-- 小白极速建库卡：30 秒官网抓取 + 4 份外贸模板一键填 -->
+    <section class="rounded-2xl bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)] ring-1 ring-black/[0.06]">
+      <div class="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+        <span class="inline-flex items-center gap-1.5 text-[13px] font-bold text-[#1D1D1F]">
+          <IconifyIcon icon="lucide:sparkles" class="size-4 text-[#0071E3]" />
+          <span>小白极速喂资料（推荐）</span>
+        </span>
+        <span class="text-[11.5px] text-[#636366] tabular-nums">
+          当前已有 {{ sharedReadiness.knowledgeCount }} 份资料生效
+        </span>
+      </div>
+      <div class="kb__site-bar">
+        <IconifyIcon icon="lucide:globe" class="size-4 shrink-0 text-[#0071E3]" />
+        <Input
+          v-model:value="websiteUrl"
+          :bordered="false"
+          size="small"
+          class="min-w-[160px] flex-1 !px-1 text-[12.5px]"
+          placeholder="贴入公司官网 / 独立站链接（如 https://yourfactory.com），30 秒自动提取 4 份资料"
+          :disabled="bootstrappingSite"
+          @press-enter="runWebsiteBootstrap"
+        />
+        <button
+          type="button"
+          class="kb__site-btn shrink-0"
+          :disabled="bootstrappingSite || !websiteUrl.trim()"
+          @click="runWebsiteBootstrap"
+        >
+          <IconifyIcon
+            :icon="bootstrappingSite ? 'lucide:loader-2' : 'lucide:sparkles'"
+            class="size-3.5"
+            :class="{ 'animate-spin': bootstrappingSite }"
+          />
+          <span>{{ bootstrappingSite ? '抓取提炼中…' : '官网一键建库' }}</span>
+        </button>
+      </div>
+      <div class="mt-2.5 flex flex-wrap items-center gap-1.5">
+        <span class="text-[11.5px] text-[#636366]">没有官网？点一下先填模板：</span>
+        <button
+          v-for="tpl in QUICK_TEMPLATES"
+          :key="tpl.key"
+          type="button"
+          class="kb__tpl-pill"
+          :disabled="insertingTplKey === tpl.key"
+          @click="insertQuickTemplate(tpl)"
+        >
+          <IconifyIcon icon="lucide:file-plus-2" class="size-3" />
+          <span>{{ insertingTplKey === tpl.key ? '写入中…' : tpl.label }}</span>
+        </button>
+      </div>
+    </section>
 
     <!-- 企业基础信息名片 -->
     <div class="kb__company">
@@ -499,6 +634,25 @@ onMounted(() => {
       <div v-else class="kb__text">
         <TextKnowledge />
       </div>
+    </div>
+
+    <!-- 底部向导流转 -->
+    <div class="flex items-center justify-between rounded-2xl bg-white px-4 py-3 shadow-[0_1px_2px_rgba(0,0,0,0.03)] ring-1 ring-black/[0.05]">
+      <span class="text-[12.5px] text-[#636366]">
+        {{
+          sharedReadiness.knowledgeCount > 0
+            ? `已喂入 ${sharedReadiness.knowledgeCount} 份资料，可以进入最后一步设安全底线并正式上岗`
+            : '请先通过官网建库、模板或上传至少 1 份资料，再进入上岗步骤'
+        }}
+      </span>
+      <button
+        type="button"
+        class="kb__site-btn shrink-0"
+        @click="router.replace({ query: { tab: 'safety' } })"
+      >
+        <span>下一步：设底线并上岗</span>
+        <IconifyIcon icon="lucide:arrow-right" class="size-3.5" />
+      </button>
     </div>
 
     <!-- 企业信息弹窗（Apple Sheet） -->
@@ -889,5 +1043,81 @@ onMounted(() => {
 .kb__more-btn:hover {
   color: #1d1d1f;
   background: #f2f3f7;
+}
+
+.kb__site-bar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 5px 5px 5px 12px;
+  background: #f7f8fb;
+  border: 0.5px solid rgb(60 60 67 / 12%);
+  border-radius: 999px;
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease,
+    box-shadow 160ms ease;
+}
+
+.kb__site-bar:focus-within {
+  background: #fff;
+  border-color: #0071e3;
+  box-shadow: 0 0 0 3px rgb(0 113 227 / 12%);
+}
+
+.kb__site-btn {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 12px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  color: #fff;
+  white-space: nowrap;
+  cursor: pointer;
+  background: #0071e3;
+  border: 0;
+  border-radius: 999px;
+  transition:
+    background-color 160ms ease,
+    opacity 160ms ease;
+}
+
+.kb__site-btn:hover:not(:disabled) {
+  background: #0066cc;
+}
+
+.kb__site-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.kb__tpl-pill {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  height: 26px;
+  padding: 0 10px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #0071e3;
+  white-space: nowrap;
+  cursor: pointer;
+  background: #eef5ff;
+  border: 0;
+  border-radius: 999px;
+  transition: background-color 140ms ease;
+}
+
+.kb__tpl-pill:hover:not(:disabled) {
+  background: #dbeafe;
+}
+
+.kb__tpl-pill:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
 }
 </style>

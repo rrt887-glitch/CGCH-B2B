@@ -94,7 +94,7 @@ async function reindex() {
   try {
     const n = await reindexKnowledge();
     message.success(
-      n ? `已为 ${n} 条资料建立语义索引` : '所有资料都已建立索引',
+      n ? `已刷新 ${n} 条资料的检索状态` : '所有资料均已就绪',
     );
     await load();
   } finally {
@@ -143,7 +143,7 @@ const columns = computed(() => [
   { title: tab.value.contentLabel, key: 'content' },
   { title: '启用', key: 'enabled', width: 76 },
   ...(embeddingModel.value
-    ? [{ title: '语义索引', key: 'index', width: 96 }]
+    ? [{ title: '检索状态', key: 'index', width: 96 }]
     : []),
   { title: '操作', key: 'action', width: 110, align: 'right' as const },
 ]);
@@ -256,10 +256,10 @@ onMounted(async () => {
         />
         <Tooltip
           v-if="embeddingModel"
-          :title="`当前向量模型：${embeddingModel}`"
+          :title="`当前检索模型：${embeddingModel}`"
         >
           <Button size="small" shape="round" :loading="reindexing" @click="reindex">
-            建立语义索引<span v-if="unindexed">（{{ unindexed }}）</span>
+            刷新资料检索<span v-if="unindexed">（{{ unindexed }}）</span>
           </Button>
         </Tooltip>
         <button type="button" class="tk__add-btn" @click="openForm()">

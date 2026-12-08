@@ -336,7 +336,7 @@ defineExpose({ openForm, connect, connectOfficial, accounts, load, toggle, remov
         </p>
         <TypographyParagraph copyable class="!mb-2 rounded bg-gray-100 px-2 py-1 font-mono">{{ webhookUrl(guide) }}</TypographyParagraph>
         <p class="text-xs text-gray-500">
-          验证令牌为服务器环境变量 CGCH_META_WEBHOOK_VERIFY_TOKEN 的值。Messenger 订阅 messages、messaging_postbacks、message_echoes、message_deliveries、message_reads；Instagram 订阅 messages。
+          验证令牌请联系管理员获取，或留空由系统自动生成。Messenger 订阅 messages、messaging_postbacks、message_echoes、message_deliveries、message_reads；Instagram 订阅 messages。
         </p>
       </template>
       <template v-else-if="guide">

@@ -30,10 +30,11 @@ public class ChannelAiKnowledgeDO extends TenantBaseDO {
     public static final String SCOPE_ENTERPRISE = "enterprise";
     /** 个人物料：业务员自己维护，只在他负责的会话里使用 */
     public static final String SCOPE_PERSONAL = "personal";
-    /** 物料分类：产品、资质认证、价格政策、物流交期、售后服务、其他 */
-    public static final java.util.List<String> CATEGORIES = java.util.List.of("product", "certificate", "price", "logistics", "aftersale", "other");
+    /** 物料分类：产品、资质认证、价格政策、物流交期、售后服务、长期记忆、其他 */
+    public static final String CATEGORY_MEMORY = "memory";
+    public static final java.util.List<String> CATEGORIES = java.util.List.of("product", "certificate", "price", "logistics", "aftersale", "memory", "other");
     public static final java.util.Map<String, String> CATEGORY_LABELS = java.util.Map.of("product", "产品", "certificate", "资质认证",
-            "price", "价格政策", "logistics", "物流交期", "aftersale", "售后服务", "other", "其他");
+            "price", "价格政策", "logistics", "物流交期", "aftersale", "售后服务", "memory", "长期记忆", "other", "其他");
 
     /**
      * 编号
@@ -89,6 +90,12 @@ public class ChannelAiKnowledgeDO extends TenantBaseDO {
 
     public boolean isPersonal() {
         return SCOPE_PERSONAL.equals(scope);
+    }
+
+    /** 是否为长期记忆/纠偏规则（含全局红线与场景记忆） */
+    public boolean isMemory() {
+        return CATEGORY_MEMORY.equals(category)
+                || (title != null && (title.startsWith("【长期记忆】") || title.startsWith("【红线") || title.startsWith("【场景")));
     }
 
     /** 这条资料能否用于 userId 负责的会话：公司物料都能用，个人物料只给本人 */

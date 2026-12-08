@@ -17,7 +17,8 @@ public enum CrmCustomerLevelEnum implements ArrayValuable<Integer> {
 
     IMPORTANT(1, "A（重点客户）"),
     GENERAL(2, "B（普通客户）"),
-    LOW_PRIORITY(3, "C（非优先客户）");
+    LOW_PRIORITY(3, "C（非优先客户）"),
+    NON_TARGET(4, "D（非目标客户）");
 
     public static final Integer[] ARRAYS = Arrays.stream(values()).map(CrmCustomerLevelEnum::getLevel).toArray(Integer[]::new);
 
