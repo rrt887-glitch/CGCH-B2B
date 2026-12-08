@@ -17,8 +17,8 @@ import {
   DRAFT_REASON,
   draftWhatsApp,
   getPendingDraft,
-  saveKnowledge,
-  teachMemory,
+  saveMyMaterial,
+  teachMyMemory,
 } from '#/api/channel/ai';
 import AiHealthBanner, {
   refreshTenantAiHealth,
@@ -1600,21 +1600,21 @@ async function submitCorrectMemory() {
       ? `实战纠偏规则：${rule}（原 AI 回复片段：${snippet}${target.content.length > 60 ? '…' : ''}）`
       : rule;
     try {
-      const res = await teachMemory(fullContent);
+      const res = await teachMyMemory(fullContent);
       message.success(
         res.action === 'UPDATE'
-          ? `已更新这条业务规矩（${res.topic}），后续全渠道自动遵守`
-          : `已记住这条规矩（${res.topic}），后续全渠道自动遵守`,
+          ? `已更新这条业务规矩（${res.topic}），后续在你的会话中自动遵守`
+          : `已记住这条规矩（${res.topic}），后续在你的会话中自动遵守`,
       );
     } catch {
-      await saveKnowledge({
+      await saveMyMaterial({
         type: 'faq',
         category: 'memory',
         title: `【长期记忆】${rule.slice(0, 24)}`,
         content: fullContent,
         enabled: true,
       });
-      message.success('已记入 AI 长期记忆，后续全渠道回复将自动遵守');
+      message.success('已记入我的 AI 长期记忆，后续在你的会话中自动遵守');
     }
     correctedMsgIds[target.id] = true;
     correctModalOpen.value = false;

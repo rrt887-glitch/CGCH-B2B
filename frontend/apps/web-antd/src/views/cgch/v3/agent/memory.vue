@@ -13,15 +13,10 @@ import { IconifyIcon } from '@vben/icons';
 import { Input, message, Popconfirm, Switch } from 'ant-design-vue';
 
 import {
-  consolidateMemories,
   consolidateMyMemories,
-  deleteKnowledge,
   deleteMyMaterial,
-  getKnowledgeList,
   getMyMaterials,
-  saveKnowledge,
   saveMyMaterial,
-  teachMemory,
   teachMyMemory,
 } from '#/api/channel/ai';
 
@@ -29,7 +24,6 @@ import { sharedAgentName } from './use-settings';
 
 const MEMORY_PREFIX = '【长期记忆】';
 
-const scope = ref<'enterprise' | 'personal'>('enterprise');
 const loading = ref(false);
 const saving = ref(false);
 const consolidating = ref(false);
@@ -79,22 +73,11 @@ const activeCount = computed(
 async function loadMemories() {
   loading.value = true;
   try {
-    const list =
-      scope.value === 'enterprise'
-        ? await getKnowledgeList('faq')
-        : await getMyMaterials();
+    const list = await getMyMaterials();
     memories.value = list.filter(isMemoryItem).reverse();
   } finally {
     loading.value = false;
   }
-}
-
-function switchScope(next: 'enterprise' | 'personal') {
-  if (scope.value === next) return;
-  scope.value = next;
-  editingId.value = null;
-  coachLog.value = [];
-  void loadMemories();
 }
 
 async function teach(presetText?: string) {
@@ -106,10 +89,7 @@ async function teach(presetText?: string) {
   try {
     let replyText = '';
     try {
-      const res =
-        scope.value === 'enterprise'
-          ? await teachMemory(raw)
-          : await teachMyMemory(raw);
+      const res = await teachMyMemory(raw);
       const actionTag =
         res.action === 'UPDATE' ? '已更新这条规矩' : '已记住这条规矩';
       const tierTag =
@@ -125,23 +105,15 @@ async function teach(presetText?: string) {
     } catch {
       // 兼容远端尚未部署 /memory/teach 时的平滑降级
       const shortTitle = raw.length > 26 ? `${raw.slice(0, 26)}…` : raw;
-      const payload: ChannelAiApi.Knowledge = {
+      await saveMyMaterial({
         type: 'faq',
         category: 'memory',
         title: `${MEMORY_PREFIX}${shortTitle}`,
         content: raw,
         enabled: true,
-      };
-      if (scope.value === 'enterprise') {
-        await saveKnowledge(payload);
-      } else {
-        await saveMyMaterial(payload);
-      }
-      replyText =
-        scope.value === 'enterprise'
-          ? '好的，已记入【公司统一规矩】，后续全团队回复将自动遵守。'
-          : '好的，已记入【我的个人习惯】，后续仅在你负责的会话生效。';
-      message.success('已记入 AI 长期记忆');
+      });
+      replyText = '好的，已记住这条规矩，后续仅在你负责的会话里自动生效。';
+      message.success('已记入我的 AI 长期记忆');
     }
     coachLog.value.push({ role: 'ai', text: replyText });
     await loadMemories();
@@ -157,11 +129,7 @@ async function toggleMemory(item: ChannelAiApi.Knowledge, enabled: boolean) {
   const prev = item.enabled;
   item.enabled = enabled;
   try {
-    if (scope.value === 'enterprise') {
-      await saveKnowledge({ ...item, enabled });
-    } else {
-      await saveMyMaterial({ ...item, enabled });
-    }
+    await saveMyMaterial({ ...item, enabled });
     message.success(enabled ? '已启用该条记忆' : '已暂停该条记忆');
   } catch {
     item.enabled = prev;
@@ -180,16 +148,11 @@ async function saveEdit(item: ChannelAiApi.Knowledge) {
     return;
   }
   const shortTitle = next.length > 26 ? `${next.slice(0, 26)}…` : next;
-  const payload = {
+  await saveMyMaterial({
     ...item,
     title: `${MEMORY_PREFIX}${shortTitle}`,
     content: next,
-  };
-  if (scope.value === 'enterprise') {
-    await saveKnowledge(payload);
-  } else {
-    await saveMyMaterial(payload);
-  }
+  });
   editingId.value = null;
   message.success('长期记忆已更新');
   await loadMemories();
@@ -197,11 +160,7 @@ async function saveEdit(item: ChannelAiApi.Knowledge) {
 
 async function removeMemory(id?: number) {
   if (!id) return;
-  if (scope.value === 'enterprise') {
-    await deleteKnowledge(id);
-  } else {
-    await deleteMyMaterial(id);
-  }
+  await deleteMyMaterial(id);
   message.success('已忘掉该条记忆');
   await loadMemories();
 }
@@ -210,10 +169,7 @@ async function handleConsolidate() {
   if (consolidating.value) return;
   consolidating.value = true;
   try {
-    const res =
-      scope.value === 'enterprise'
-        ? await consolidateMemories()
-        : await consolidateMyMemories();
+    const res = await consolidateMyMemories();
     if (res.merged) {
       message.success(`整理完成：已将 ${res.before} 条零散记忆合并精简为 ${res.after} 条核心规则`);
       await loadMemories();
@@ -243,7 +199,7 @@ onMounted(() => {
       <div>
         <h2 class="mm__title">调教与长期记忆</h2>
         <p class="mm__sub">
-          觉得 {{ sharedAgentName }} 某句话答得不好？直接用大白话告诉 TA，记入长期记忆后全渠道永久生效
+          觉得 {{ sharedAgentName }} 某句话答得不好？直接用大白话告诉 TA，记入后仅在你负责的会话中自动生效
         </p>
       </div>
       <span class="mm__badge">
@@ -251,40 +207,6 @@ onMounted(() => {
         <span>已记住 {{ activeCount }} 条规矩</span>
       </span>
     </header>
-
-    <!-- 双层记忆作用域切换：公司统一规矩 vs 个人专属习惯 -->
-    <div class="flex flex-wrap items-center justify-between gap-2">
-      <div class="inline-flex rounded-xl bg-black/[0.045] p-1">
-        <button
-          type="button"
-          class="cursor-pointer rounded-lg border-0 px-3 py-1.5 text-[12.5px] font-semibold transition-all"
-          :class="
-            scope === 'enterprise'
-              ? 'bg-white text-[#1D1D1F] shadow-sm'
-              : 'bg-transparent text-[#636366] hover:text-[#1D1D1F]'
-          "
-          @click="switchScope('enterprise')"
-        >
-          公司统一规矩（全员生效）
-        </button>
-        <button
-          type="button"
-          class="cursor-pointer rounded-lg border-0 px-3 py-1.5 text-[12.5px] font-semibold transition-all"
-          :class="
-            scope === 'personal'
-              ? 'bg-white text-[#1D1D1F] shadow-sm'
-              : 'bg-transparent text-[#636366] hover:text-[#1D1D1F]'
-          "
-          @click="switchScope('personal')"
-        >
-          我的个人习惯（仅我负责的会话）
-        </button>
-      </div>
-      <span class="inline-flex items-center gap-1 text-[11.5px] text-[#636366]">
-        <IconifyIcon icon="lucide:user-check" class="size-3.5 shrink-0 text-[#0071E3]" />
-        <span>单个买家的跟进备注会自动同步，无需在此重复填写</span>
-      </span>
-    </div>
 
     <!-- 上半区：对话式叮嘱 AI -->
     <section class="mm-card">

@@ -11,8 +11,8 @@ import { message, Tooltip } from 'ant-design-vue';
 
 import {
   getAiConfig,
-  saveKnowledge,
-  teachMemory,
+  saveMyMaterial,
+  teachMyMemory,
   testAgentReply,
 } from '#/api/channel/ai';
 
@@ -123,7 +123,7 @@ async function submitCorrection(idx: number) {
   try {
     const targetMsg = msgs.value[idx];
     try {
-      const res = await teachMemory(rule);
+      const res = await teachMyMemory(rule);
       message.success(
         res.action === 'UPDATE'
           ? `已更新这条业务规矩（${res.topic}），再问一次即可验证`
@@ -131,14 +131,14 @@ async function submitCorrection(idx: number) {
       );
     } catch {
       const shortTitle = rule.length > 26 ? `${rule.slice(0, 26)}…` : rule;
-      await saveKnowledge({
+      await saveMyMaterial({
         type: 'faq',
         category: 'memory',
         title: `【长期记忆】${shortTitle}`,
         content: rule,
         enabled: true,
       });
-      message.success('已记入 AI 长期记忆，再问一次即可验证新效果');
+      message.success('已记入我的 AI 长期记忆，再问一次即可验证新效果');
     }
     if (targetMsg) targetMsg.corrected = true;
     correctingIdx.value = null;
