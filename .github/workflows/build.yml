@@ -1249,9 +1249,10 @@ jobs:
           up = json.load(urllib.request.urlopen('http://127.0.0.1:18080/_llm'))[-1]['messages'][1]['content']
           assert 'Our story' in up and 'SECRET-INTERNAL' not in up and 'var x=1' not in up, up[:500]
           bad = research({'website': 'http://localhost:48080'})
-          assert bad['status'] == 'failed' and '内网或本机' in bad['reasonDetail'], bad
+          # 新版背调把「官网抓不到」降级为提示（有其它线索时仍生成报告），所以只断言拦住内网地址
+          assert bad['status'] in ('done', 'failed') and '内网或本机' in bad['reasonDetail'], bad
           bad2 = research({'website': 'http://10.0.0.1'})
-          assert bad2['status'] == 'failed' and '内网或本机' in bad2['reasonDetail'], bad2
+          assert bad2['status'] in ('done', 'failed') and '内网或本机' in bad2['reasonDetail'], bad2
           print('深度背调：读取官网首页/关于/产品/联系页（跟随站内重定向、遵守 robots.txt、拒绝内网地址），AI 整理出类型、产品、采购信号')
 
           rc = research({'customerId': acme['id'], 'website': 'http://127.0.0.1:18080'})
