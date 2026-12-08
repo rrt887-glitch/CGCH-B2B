@@ -92,9 +92,10 @@ public class ChannelAiKnowledgeDO extends TenantBaseDO {
         return SCOPE_PERSONAL.equals(scope);
     }
 
-    /** 是否为长期记忆/纠偏规则（独立通道必带注入，不依赖跨语种关键词命中） */
+    /** 是否为长期记忆/纠偏规则（含全局红线与场景记忆） */
     public boolean isMemory() {
-        return CATEGORY_MEMORY.equals(category) || (title != null && title.startsWith("【长期记忆】"));
+        return CATEGORY_MEMORY.equals(category)
+                || (title != null && (title.startsWith("【长期记忆】") || title.startsWith("【红线") || title.startsWith("【场景")));
     }
 
     /** 这条资料能否用于 userId 负责的会话：公司物料都能用，个人物料只给本人 */

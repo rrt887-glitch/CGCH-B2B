@@ -103,6 +103,19 @@ export const getKnowledgeList = (type?: string) =>
   requestClient.get<ChannelAiApi.Knowledge[]>('/channel/ai/knowledge/list', { params: { type } });
 export const saveKnowledge = (data: ChannelAiApi.Knowledge) => requestClient.post<number>('/channel/ai/knowledge/save', data);
 export const deleteKnowledge = (id: number) => requestClient.delete(`/channel/ai/knowledge/delete?id=${id}`);
+export interface TeachMemoryResult {
+  action: 'ADD' | 'UPDATE';
+  id: number;
+  keywords?: string;
+  replacedContent?: string;
+  reply: string;
+  rule: string;
+  tier: 'GLOBAL' | 'SCENARIO';
+  topic: string;
+}
+
+export const teachMemory = (instruction: string) =>
+  requestClient.post<TeachMemoryResult>('/channel/ai/memory/teach', { instruction });
 export const consolidateMemories = () =>
   requestClient.post<{ after: number; before: number; merged: boolean }>(
     '/channel/ai/memory/consolidate',
@@ -142,6 +155,10 @@ export const categoryLabel = (v?: string) => MATERIAL_CATEGORIES.find((c) => c.v
 export const getMyMaterials = () => requestClient.get<ChannelAiApi.Knowledge[]>('/channel/ai/material/my/list');
 export const saveMyMaterial = (data: ChannelAiApi.Knowledge) => requestClient.post<number>('/channel/ai/material/my/save', data);
 export const deleteMyMaterial = (id: number) => requestClient.delete(`/channel/ai/material/my/delete?id=${id}`);
+export const teachMyMemory = (instruction: string) =>
+  requestClient.post<TeachMemoryResult>('/channel/ai/material/my/memory/teach', {
+    instruction,
+  });
 export const consolidateMyMemories = () =>
   requestClient.post<{ after: number; before: number; merged: boolean }>(
     '/channel/ai/material/my/memory/consolidate',

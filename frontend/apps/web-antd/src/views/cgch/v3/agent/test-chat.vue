@@ -9,7 +9,12 @@ import { IconifyIcon } from '@vben/icons';
 
 import { message, Tooltip } from 'ant-design-vue';
 
-import { getAiConfig, saveKnowledge, testAgentReply } from '#/api/channel/ai';
+import {
+  getAiConfig,
+  saveKnowledge,
+  teachMemory,
+  testAgentReply,
+} from '#/api/channel/ai';
 
 import { sharedAgentName } from './use-settings';
 
@@ -117,18 +122,27 @@ async function submitCorrection(idx: number) {
   savingCorrection.value = true;
   try {
     const targetMsg = msgs.value[idx];
-    const shortTitle = rule.length > 26 ? `${rule.slice(0, 26)}…` : rule;
-    await saveKnowledge({
-      type: 'faq',
-      category: 'memory',
-      title: `【长期记忆】${shortTitle}`,
-      content: rule,
-      enabled: true,
-    });
+    try {
+      const res = await teachMemory(rule);
+      message.success(
+        res.action === 'UPDATE'
+          ? `已自动覆盖冲突旧记忆（${res.topic}），再问一次即可验证`
+          : `已记入${res.tier === 'SCENARIO' ? '场景记忆' : '全局红线'}（${res.topic}），再问一次即可验证`,
+      );
+    } catch {
+      const shortTitle = rule.length > 26 ? `${rule.slice(0, 26)}…` : rule;
+      await saveKnowledge({
+        type: 'faq',
+        category: 'memory',
+        title: `【长期记忆】${shortTitle}`,
+        content: rule,
+        enabled: true,
+      });
+      message.success('已记入 AI 长期记忆，再问一次即可验证新效果');
+    }
     if (targetMsg) targetMsg.corrected = true;
     correctingIdx.value = null;
     correctionText.value = '';
-    message.success('已记入 AI 长期记忆，再问一次即可验证新效果');
   } finally {
     savingCorrection.value = false;
   }

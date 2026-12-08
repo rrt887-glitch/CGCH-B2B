@@ -221,6 +221,13 @@ public class ChannelAiController {
         return success(true);
     }
 
+    @PostMapping("/memory/teach")
+    @Operation(summary = "写入即演进：对话教 AI 公司级长期记忆（自动去重合并、冲突覆盖、双语召回分类）")
+    @PreAuthorize("@ss.hasPermission('channel:ai:knowledge')")
+    public CommonResult<Map<String, Object>> teachMemory(@RequestBody Map<String, String> req) {
+        return success(aiService.teachMemory(req == null ? null : req.get("instruction"), null));
+    }
+
     @PostMapping("/memory/consolidate")
     @Operation(summary = "一键 AI 梳理合并公司级长期记忆（去重、精简、冲突覆盖）")
     @PreAuthorize("@ss.hasPermission('channel:ai:knowledge')")
@@ -257,6 +264,13 @@ public class ChannelAiController {
     public CommonResult<Boolean> deleteMyMaterial(@RequestParam("id") Long id) {
         aiService.deletePersonal(getLoginUserId(), id);
         return success(true);
+    }
+
+    @PostMapping("/material/my/memory/teach")
+    @Operation(summary = "写入即演进：对话教 AI 我的个人长期记忆")
+    @PreAuthorize("@ss.hasAnyPermissions('channel:wa-message:send', 'channel:mail-message:send', 'channel:ai:knowledge')")
+    public CommonResult<Map<String, Object>> teachMyMemory(@RequestBody Map<String, String> req) {
+        return success(aiService.teachMemory(req == null ? null : req.get("instruction"), getLoginUserId()));
     }
 
     @PostMapping("/material/my/memory/consolidate")

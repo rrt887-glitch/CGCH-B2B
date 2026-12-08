@@ -21,12 +21,13 @@ import {
   getMyMaterials,
   saveKnowledge,
   saveMyMaterial,
+  teachMemory,
+  teachMyMemory,
 } from '#/api/channel/ai';
 
 import { sharedAgentName } from './use-settings';
 
 const MEMORY_PREFIX = '【长期记忆】';
-const MAX_ACTIVE_MEMORIES = 20;
 
 const scope = ref<'enterprise' | 'personal'>('enterprise');
 const loading = ref(false);
@@ -49,11 +50,42 @@ const QUICK_EXAMPLES = [
   '我们不接 100 件以下的零售散单，遇到小单礼貌说明 MOQ 为 100 件，并推荐样品试单方案。',
 ];
 
-const isMemoryItem = (k: ChannelAiApi.Knowledge) =>
-  k.category === 'memory' || (k.title || '').startsWith(MEMORY_PREFIX);
+const isMemoryItem = (k: ChannelAiApi.Knowledge) => {
+  const t = k.title || '';
+  return (
+    k.category === 'memory' ||
+    t.startsWith(MEMORY_PREFIX) ||
+    t.startsWith('【红线') ||
+    t.startsWith('【场景')
+  );
+};
+
+function parseMemoryMeta(k: ChannelAiApi.Knowledge) {
+  const t = k.title || '';
+  const isScenario = t.startsWith('【场景') && !(k.sort && k.sort > 0);
+  const topicMatch = t.match(/^【(?:红线|场景)·([^】]+)】/);
+  const topic = topicMatch?.[1] || '';
+  return {
+    tierLabel: isScenario ? '场景按需召回' : '全局红线',
+    isScenario,
+    topic,
+  };
+}
 
 const activeCount = computed(
   () => memories.value.filter((m) => m.enabled !== false).length,
+);
+const globalCount = computed(
+  () =>
+    memories.value.filter(
+      (m) => m.enabled !== false && !parseMemoryMeta(m).isScenario,
+    ).length,
+);
+const scenarioCount = computed(
+  () =>
+    memories.value.filter(
+      (m) => m.enabled !== false && parseMemoryMeta(m).isScenario,
+    ).length,
 );
 
 async function loadMemories() {
@@ -84,32 +116,46 @@ async function teach(presetText?: string) {
   teachInput.value = '';
   coachLog.value.push({ role: 'user', text: raw });
   try {
-    const shortTitle =
-      raw.length > 26 ? `${raw.slice(0, 26)}…` : raw;
-    const payload: ChannelAiApi.Knowledge = {
-      type: 'faq',
-      category: 'memory',
-      title: `${MEMORY_PREFIX}${shortTitle}`,
-      content: raw,
-      enabled: true,
-    };
-    if (scope.value === 'enterprise') {
-      await saveKnowledge(payload);
-    } else {
-      await saveMyMaterial(payload);
-    }
-    coachLog.value.push({
-      role: 'ai',
-      text:
+    let replyText = '';
+    try {
+      const res =
         scope.value === 'enterprise'
-          ? '好的，我已将这条经验记入【公司统一规矩】！接下来全团队的 WhatsApp、外贸邮件和右侧模拟测试都会严格按你的要求执行。'
-          : '好的，我已将这条经验记入【我的个人习惯】！接下来仅在你负责的会话里生效，不会影响其他同事。',
-    });
-    message.success(
-      scope.value === 'enterprise'
-        ? '已记入公司长期记忆'
-        : '已记入我的个人长期记忆',
-    );
+          ? await teachMemory(raw)
+          : await teachMyMemory(raw);
+      const actionTag =
+        res.action === 'UPDATE' ? '已自动更新覆盖旧规矩' : '已新增记入活笔记本';
+      const tierTag =
+        res.tier === 'SCENARIO' ? '场景按需召回' : '全局红线必带';
+      replyText =
+        res.reply ||
+        `${actionTag}（${res.topic || '业务规范'} · ${tierTag}）：${res.rule}`;
+      message.success(
+        res.action === 'UPDATE'
+          ? `已自动覆盖冲突旧记忆（${res.topic}）`
+          : `已记入${tierTag}（${res.topic}）`,
+      );
+    } catch {
+      // 兼容远端尚未部署 /memory/teach 时的平滑降级
+      const shortTitle = raw.length > 26 ? `${raw.slice(0, 26)}…` : raw;
+      const payload: ChannelAiApi.Knowledge = {
+        type: 'faq',
+        category: 'memory',
+        title: `${MEMORY_PREFIX}${shortTitle}`,
+        content: raw,
+        enabled: true,
+      };
+      if (scope.value === 'enterprise') {
+        await saveKnowledge(payload);
+      } else {
+        await saveMyMaterial(payload);
+      }
+      replyText =
+        scope.value === 'enterprise'
+          ? '好的，已记入【公司统一规矩】，后续全团队回复将自动遵守。'
+          : '好的，已记入【我的个人习惯】，后续仅在你负责的会话生效。';
+      message.success('已记入 AI 长期记忆');
+    }
+    coachLog.value.push({ role: 'ai', text: replyText });
     await loadMemories();
   } catch {
     teachInput.value = raw;
@@ -212,19 +258,11 @@ onMounted(() => {
           觉得 {{ sharedAgentName }} 某句话答得不好？直接用大白话告诉 TA，记入长期记忆后全渠道永久生效
         </p>
       </div>
-      <span
-        class="mm__badge"
-        :class="{
-          '!border-[#F59E0B]/40 !bg-[#FFFBEB] !text-[#B45309]':
-            activeCount > MAX_ACTIVE_MEMORIES,
-        }"
-      >
-        <IconifyIcon
-          icon="lucide:brain"
-          class="size-3.5"
-          :class="activeCount > MAX_ACTIVE_MEMORIES ? 'text-[#D97706]' : 'text-[#0071E3]'"
-        />
-        <span>生效中 {{ activeCount }} / {{ MAX_ACTIVE_MEMORIES }} 条</span>
+      <span class="mm__badge">
+        <IconifyIcon icon="lucide:brain" class="size-3.5 text-[#0071E3]" />
+        <span>
+          活记忆 {{ activeCount }} 条（红线 {{ globalCount }} · 场景 {{ scenarioCount }}）
+        </span>
       </span>
     </header>
 
@@ -326,9 +364,9 @@ onMounted(() => {
     <section class="mm-card">
       <div class="mm-card__head flex flex-wrap items-center justify-between gap-2">
         <div>
-          <b>AI 已记住的长期经验（{{ memories.length }}）</b>
+          <b>AI 活笔记本（{{ memories.length }} · 无限存储）</b>
           <small>
-            每次回复自动注入最新启用的前 {{ MAX_ACTIVE_MEMORIES }} 条，跨语种强制遵守（中文教规矩，英文回复同样生效）
+            每次教 AI 自动去重与覆盖冲突旧规矩：全局红线每轮必带，细分场景带双语关键词按需召回
           </small>
         </div>
         <Popconfirm
@@ -395,6 +433,24 @@ onMounted(() => {
               </div>
             </template>
             <template v-else>
+              <div class="mb-1 flex flex-wrap items-center gap-1.5">
+                <span
+                  class="rounded-full px-2 py-0.5 text-[10.5px] font-semibold"
+                  :class="
+                    parseMemoryMeta(item).isScenario
+                      ? 'bg-[#F3EEFE] text-[#6D28D9]'
+                      : 'bg-[#E8F2FF] text-[#0071E3]'
+                  "
+                >
+                  {{ parseMemoryMeta(item).tierLabel }}
+                </span>
+                <span
+                  v-if="parseMemoryMeta(item).topic"
+                  class="rounded-full bg-black/[0.045] px-2 py-0.5 text-[10.5px] font-medium text-[#636366]"
+                >
+                  {{ parseMemoryMeta(item).topic }}
+                </span>
+              </div>
               <div class="text-[13px] leading-relaxed text-[#1D1D1F]">
                 {{ item.content }}
               </div>

@@ -242,6 +242,165 @@ public class ChannelAiService {
     }
 
     /**
+     * 写入即演进（活笔记本模式）：每次用户对话教 AI 或纠偏时，自动决策 ADD / UPDATE（去重合并、新规覆盖冲突旧规）、
+     * 自动分流「全局红线（必带）」与「场景经验（无限存储+双语关键词按需召回）」。
+     */
+    public Map<String, Object> teachMemory(String rawInstruction, Long personalUserId) {
+        String instruction = StrUtil.trim(rawInstruction);
+        if (StrUtil.isBlank(instruction)) {
+            throw exception(AI_KNOWLEDGE_EMPTY);
+        }
+        List<ChannelAiKnowledgeDO> source = personalUserId == null
+                ? channelAiKnowledgeMapper.selectListByType(ChannelAiKnowledgeDO.TYPE_FAQ)
+                : channelAiKnowledgeMapper.selectPersonal(personalUserId);
+        List<ChannelAiKnowledgeDO> existing = new ArrayList<>();
+        for (ChannelAiKnowledgeDO k : source) {
+            boolean matchScope = personalUserId == null ? !k.isPersonal() : k.isPersonal();
+            if (k != null && matchScope && k.isMemory() && Boolean.TRUE.equals(k.getEnabled()) && StrUtil.isNotBlank(k.getContent())) {
+                existing.add(k);
+            }
+        }
+        existing.sort((a, b) -> Long.compare(
+                b.getId() == null ? 0L : b.getId(),
+                a.getId() == null ? 0L : a.getId()));
+        Map<Long, ChannelAiKnowledgeDO> existingById = new HashMap<>();
+        for (ChannelAiKnowledgeDO k : existing) {
+            if (k.getId() != null) {
+                existingById.put(k.getId(), k);
+            }
+        }
+
+        String action = "ADD";
+        Long targetId = null;
+        String tier = "GLOBAL";
+        String topic = "业务规范";
+        String keywords = "";
+        String rule = StrUtil.maxLength(instruction, 240);
+        String reply = null;
+
+        ChannelAiConfigDO cfg = getConfig();
+        if (StrUtil.isNotBlank(cfg.getLlmBaseUrl()) && StrUtil.isNotBlank(cfg.getLlmApiKey()) && StrUtil.isNotBlank(cfg.getLlmModel())) {
+            StringBuilder userMsg = new StringBuilder("【用户刚教的新规矩/纠偏】\n").append(instruction).append("\n\n");
+            if (!existing.isEmpty()) {
+                userMsg.append("【笔记本里已有的记忆（最多展示最近 40 条）】\n");
+                int limit = Math.min(40, existing.size());
+                for (int i = 0; i < limit; i++) {
+                    ChannelAiKnowledgeDO k = existing.get(i);
+                    userMsg.append("ID=").append(k.getId()).append(" | ")
+                            .append(StrUtil.nullToEmpty(k.getTitle())).append(" | ")
+                            .append(StrUtil.maxLength(k.getContent().trim().replace('\n', ' '), 160)).append("\n");
+                }
+            }
+            String sys = "你是外贸 B2B AI 销售的长期记忆管理器（活笔记本引擎）。请分析用户刚教的新规矩，对照已有记忆做出演进决策：\n"
+                    + "1. ACTION：若与已有某条记忆主题重复、可合并，或新规矩推翻/修改了旧数字（如起订量、交期、付款、折扣），填 UPDATE 并给出对应旧记忆的 TARGET_ID；否则填 ADD。\n"
+                    + "2. TIER：若是全局通用底线/话术风格/付款/折扣原则，填 GLOBAL；若是针对特定国家、特定产品型号、特定认证或冷门场景的细分经验，填 SCENARIO。\n"
+                    + "3. TOPIC：从「报价折扣」「起订量交期」「付款风控」「产品认证」「沟通风格」「国家物流」选最贴合的 1 个。\n"
+                    + "4. KEYWORDS：给出 3-5 个英文核心检索词（逗号分隔，例如 MOQ, lead time, Brazil, CNPJ），用于在英文对话中精准召回。\n"
+                    + "5. RULE：提炼成 1 句清晰、可直接执行的规范（≤160字，保留所有关键数字和条件）。\n"
+                    + "6. REPLY：用 1 句自然简洁的中文向用户汇报已记住（若为 UPDATE 请说明已自动更新/覆盖旧规矩）。\n"
+                    + "严格按以下 7 行键值格式输出，不要输出任何额外文字或 Markdown：\n"
+                    + "ACTION: ADD 或 UPDATE\n"
+                    + "TARGET_ID: 数字ID 或 NONE\n"
+                    + "TIER: GLOBAL 或 SCENARIO\n"
+                    + "TOPIC: 主题\n"
+                    + "KEYWORDS: kw1, kw2, kw3\n"
+                    + "RULE: 提炼后的规则\n"
+                    + "REPLY: 给用户的确认语";
+            try {
+                LlmClient.Result r = LlmClient.chat(cfg.getLlmBaseUrl(), cfg.getLlmApiKey(), cfg.getLlmModel(),
+                        List.of(LlmClient.Message.system(sys), LlmClient.Message.user(userMsg.toString())), 0.15);
+                for (String rawLine : StrUtil.nullToEmpty(r.content()).split("\\r?\\n")) {
+                    String line = rawLine.trim();
+                    int sep = line.indexOf(':');
+                    if (sep <= 0) {
+                        sep = line.indexOf('：');
+                    }
+                    if (sep <= 0) {
+                        continue;
+                    }
+                    String k = line.substring(0, sep).trim().toUpperCase(Locale.ROOT);
+                    String v = line.substring(sep + 1).trim();
+                    if (v.isEmpty()) {
+                        continue;
+                    }
+                    switch (k) {
+                        case "ACTION" -> action = v.toUpperCase(Locale.ROOT).contains("UPDATE") ? "UPDATE" : "ADD";
+                        case "TARGET_ID" -> {
+                            String digits = v.replaceAll("[^0-9]", "");
+                            if (!digits.isEmpty()) {
+                                targetId = Long.parseLong(digits);
+                            }
+                        }
+                        case "TIER" -> tier = v.toUpperCase(Locale.ROOT).contains("SCENARIO") ? "SCENARIO" : "GLOBAL";
+                        case "TOPIC" -> topic = StrUtil.maxLength(v, 10);
+                        case "KEYWORDS" -> keywords = StrUtil.maxLength(v.replace('，', ','), 80);
+                        case "RULE" -> rule = StrUtil.maxLength(v, 240);
+                        case "REPLY" -> reply = StrUtil.maxLength(v, 200);
+                        default -> {
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                log.warn("[teachMemory][LLM 演进分析失败，降级为直接写入] {}", e.getMessage());
+            }
+        }
+
+        boolean isGlobal = !"SCENARIO".equals(tier);
+        String prefix = (isGlobal ? "【红线·" : "【场景·") + topic + "】";
+        String kwSuffix = StrUtil.isNotBlank(keywords) ? " (" + keywords + ")" : "";
+        String title = StrUtil.maxLength(prefix + StrUtil.maxLength(rule, 20) + kwSuffix, 120);
+        int sortVal = isGlobal ? 1 : 0;
+
+        String replacedContent = null;
+        Long savedId;
+        if ("UPDATE".equals(action) && targetId != null && existingById.containsKey(targetId)) {
+            ChannelAiKnowledgeDO old = existingById.get(targetId);
+            replacedContent = old.getContent();
+            old.setTitle(title);
+            old.setContent(rule);
+            old.setCategory(ChannelAiKnowledgeDO.CATEGORY_MEMORY);
+            old.setSort(sortVal);
+            old.setEnabled(true);
+            channelAiKnowledgeMapper.updateById(old);
+            savedId = old.getId();
+        } else {
+            action = "ADD";
+            ChannelAiKnowledgeDO created = ChannelAiKnowledgeDO.builder()
+                    .type(ChannelAiKnowledgeDO.TYPE_FAQ)
+                    .category(ChannelAiKnowledgeDO.CATEGORY_MEMORY)
+                    .title(title)
+                    .content(rule)
+                    .enabled(true)
+                    .sort(sortVal)
+                    .scope(personalUserId == null ? ChannelAiKnowledgeDO.SCOPE_ENTERPRISE : ChannelAiKnowledgeDO.SCOPE_PERSONAL)
+                    .ownerUserId(personalUserId)
+                    .embedding("")
+                    .embeddingModel("")
+                    .build();
+            channelAiKnowledgeMapper.insert(created);
+            savedId = created.getId();
+        }
+
+        if (StrUtil.isBlank(reply)) {
+            reply = "UPDATE".equals(action)
+                    ? "已自动更新并覆盖旧规矩（" + topic + " · " + (isGlobal ? "全局红线" : "场景按需召回") + "），后续全渠道即时生效。"
+                    : "已记入" + (isGlobal ? "全局红线" : "场景记忆库") + "（" + topic + "），后续回复将自动遵守。";
+        }
+        Map<String, Object> res = new LinkedHashMap<>();
+        res.put("id", savedId);
+        res.put("action", action);
+        res.put("tier", tier);
+        res.put("topic", topic);
+        res.put("keywords", keywords);
+        res.put("rule", rule);
+        res.put("reply", reply);
+        if (replacedContent != null) {
+            res.put("replacedContent", replacedContent);
+        }
+        return res;
+    }
+
+    /**
      * 一键 AI 梳理合并长期记忆：去重、合并同类规则、以新规则覆盖冲突旧规则，控制条数在 15 条以内
      * @param personalUserId 为 null 时梳理公司级长期记忆；非 null 时梳理该业务员的个人长期记忆
      */
