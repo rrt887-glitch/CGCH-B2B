@@ -150,10 +150,14 @@ echo | openssl s_client -connect 47.82.154.204:443 -servername hig.global 2>/dev
 - 补了两个二级索引：背调卡死清理、公海自动回收扫描
 - 邮件板块：未回复计数改分组查询 + 索引、首屏骨架屏 + 超时重试 + 并行加载
 
-## 八、当前决定
+## 八、当前状态（2026-12-08）
 
-已选择 **方案 A（Cloudflare 免费）**：域名未备案，GA 大陆加速不可用；先零成本上 Cloudflare，
-观察 1 周后再决定是否升级 Pro 或换线路。
+已选择并完成 **方案 A（Cloudflare 免费版）** 接入：域名未备案，GA 大陆加速不可用。
 
-待办（需要你在浏览器操作）：注册 Cloudflare → 添加站点 → 改 NS → 生成 Origin Certificate →
-按上面第 3 节在服务器挂载证书 → 面板设 Full (strict) + 缓存规则 → 验证请求头 `cf-ray`。
+完整操作记录、验证数据、回滚方式与源站证书待办见 [CLOUDFLARE.md](CLOUDFLARE.md)。
+
+后续优化选项（可选）：
+
+1. Cloudflare Argo Smart Routing（$5/月起）进一步降低动态请求延迟
+2. 源站证书（Cloudflare Origin Certificate）须在 2027-01-20 前完成
+3. 若大陆访问反而变慢，DNS 记录点灰云即可回滚
