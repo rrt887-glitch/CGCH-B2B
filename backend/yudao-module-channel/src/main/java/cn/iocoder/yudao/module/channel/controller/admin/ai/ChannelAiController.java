@@ -221,6 +221,13 @@ public class ChannelAiController {
         return success(true);
     }
 
+    @PostMapping("/memory/consolidate")
+    @Operation(summary = "一键 AI 梳理合并长期记忆（去重、精简、冲突覆盖）")
+    @PreAuthorize("@ss.hasPermission('channel:ai:knowledge')")
+    public CommonResult<Map<String, Object>> consolidateMemories() {
+        return success(aiService.consolidateMemories());
+    }
+
     // ===== 个人物料：业务员自己维护，AI 只在他负责的会话里引用 =====
 
     @GetMapping("/material/my/list")

@@ -13,6 +13,7 @@ import { IconifyIcon } from '@vben/icons';
 import { Input, message, Popconfirm, Switch } from 'ant-design-vue';
 
 import {
+  consolidateMemories,
   deleteKnowledge,
   getKnowledgeList,
   saveKnowledge,
@@ -21,9 +22,11 @@ import {
 import { sharedAgentName } from './use-settings';
 
 const MEMORY_PREFIX = '【长期记忆】';
+const MAX_ACTIVE_MEMORIES = 20;
 
 const loading = ref(false);
 const saving = ref(false);
+const consolidating = ref(false);
 const memories = ref<ChannelAiApi.Knowledge[]>([]);
 const teachInput = ref('');
 const editingId = ref<number | null>(null);
@@ -128,6 +131,22 @@ async function removeMemory(id?: number) {
   await loadMemories();
 }
 
+async function handleConsolidate() {
+  if (consolidating.value) return;
+  consolidating.value = true;
+  try {
+    const res = await consolidateMemories();
+    if (res.merged) {
+      message.success(`整理完成：已将 ${res.before} 条零散记忆合并精简为 ${res.after} 条核心规则`);
+      await loadMemories();
+    } else {
+      message.info('当前记忆已经足够精简，无需合并');
+    }
+  } finally {
+    consolidating.value = false;
+  }
+}
+
 function onKeydown(e: KeyboardEvent) {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
     e.preventDefault();
@@ -149,9 +168,19 @@ onMounted(() => {
           觉得 {{ sharedAgentName }} 某句话答得不好？直接用大白话告诉 TA，记入长期记忆后全渠道永久生效
         </p>
       </div>
-      <span class="mm__badge">
-        <IconifyIcon icon="lucide:brain" class="size-3.5 text-[#0071E3]" />
-        <span>已记住 {{ activeCount }} 条实战经验</span>
+      <span
+        class="mm__badge"
+        :class="{
+          '!border-[#F59E0B]/40 !bg-[#FFFBEB] !text-[#B45309]':
+            activeCount > MAX_ACTIVE_MEMORIES,
+        }"
+      >
+        <IconifyIcon
+          icon="lucide:brain"
+          class="size-3.5"
+          :class="activeCount > MAX_ACTIVE_MEMORIES ? 'text-[#D97706]' : 'text-[#0071E3]'"
+        />
+        <span>生效中 {{ activeCount }} / {{ MAX_ACTIVE_MEMORIES }} 条</span>
       </span>
     </header>
 
@@ -217,11 +246,33 @@ onMounted(() => {
 
     <!-- 下半区：已记住的长期经验清单 -->
     <section class="mm-card">
-      <div class="mm-card__head flex items-center justify-between gap-2">
+      <div class="mm-card__head flex flex-wrap items-center justify-between gap-2">
         <div>
           <b>AI 已记住的长期经验（{{ memories.length }}）</b>
-          <small>所有开启状态的记忆都会在 WhatsApp、邮件和右侧模拟测试中自动生效</small>
+          <small>
+            每次回复自动注入最新启用的前 {{ MAX_ACTIVE_MEMORIES }} 条，跨语种强制遵守（中文教规矩，英文回复同样生效）
+          </small>
         </div>
+        <Popconfirm
+          v-if="activeCount >= 2"
+          title="AI 将自动去重、合并同类记忆，并以新规则覆盖冲突旧规则，确定梳理？"
+          ok-text="立即梳理"
+          cancel-text="取消"
+          @confirm="handleConsolidate"
+        >
+          <button
+            type="button"
+            class="mm-mini-btn mm-mini-btn--primary"
+            :disabled="consolidating"
+          >
+            <IconifyIcon
+              :icon="consolidating ? 'lucide:loader-2' : 'lucide:wand-sparkles'"
+              class="size-3.5"
+              :class="{ 'animate-spin': consolidating }"
+            />
+            <span>{{ consolidating ? 'AI 梳理中…' : '一键 AI 梳理合并' }}</span>
+          </button>
+        </Popconfirm>
       </div>
 
       <div v-if="!loading && memories.length === 0" class="mm-empty">

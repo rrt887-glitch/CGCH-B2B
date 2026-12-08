@@ -103,6 +103,10 @@ export const getKnowledgeList = (type?: string) =>
   requestClient.get<ChannelAiApi.Knowledge[]>('/channel/ai/knowledge/list', { params: { type } });
 export const saveKnowledge = (data: ChannelAiApi.Knowledge) => requestClient.post<number>('/channel/ai/knowledge/save', data);
 export const deleteKnowledge = (id: number) => requestClient.delete(`/channel/ai/knowledge/delete?id=${id}`);
+export const consolidateMemories = () =>
+  requestClient.post<{ after: number; before: number; merged: boolean }>(
+    '/channel/ai/memory/consolidate',
+  );
 
 export const getForbiddenList = () => requestClient.get<ChannelAiApi.ForbiddenWord[]>('/channel/ai/forbidden/list');
 export const saveForbidden = (data: ChannelAiApi.ForbiddenWord) => requestClient.post<number>('/channel/ai/forbidden/save', data);

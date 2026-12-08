@@ -18,6 +18,9 @@ public final class AiPromptBuilder {
     public static final String HANDOFF = "[HANDOFF]";
 
     private static final int MAX_KNOWLEDGE_CHARS = 6000;
+    private static final int MAX_COMPANY_CHARS = 2800;
+    private static final int MAX_MEMORY_ITEMS = 20;
+    private static final int MAX_MEMORY_CHARS = 2000;
     private static final int MAX_PICKED = 6;
     private static final Pattern WORD = Pattern.compile("[a-z0-9]{3,}");
     private static final Pattern CJK = Pattern.compile("[\\u4e00-\\u9fff]+");
@@ -90,6 +93,10 @@ public final class AiPromptBuilder {
         if (StrUtil.isNotBlank(cfg.getSalesStyle())) {
             sb.append("\n## 向真人销售学习的话术要点\n").append(StrUtil.maxLength(cfg.getSalesStyle().trim(), 3000)).append("\n");
         }
+        String memories = pickMemories(knowledge);
+        if (StrUtil.isNotBlank(memories)) {
+            sb.append("\n## 长期记忆与纠偏规则（必须严格遵守，优先级高于默认话术，跨语种同样生效）\n").append(memories);
+        }
         sb.append("\n## 咨询分类\n正常回复时，第一行单独输出客户这次咨询的类别标记，从第二行开始写回复正文：")
                 .append("[INTENT:sales] 销售咨询（询价、产品、合作采购）、[INTENT:after_sales] 售后支持、")
                 .append("[INTENT:business] 商务合作（代理、供应商推销、媒体等）、[INTENT:invalid] 无效咨询（垃圾信息、打错、求职等）。\n");
@@ -105,12 +112,12 @@ public final class AiPromptBuilder {
     public record Hit(ChannelAiKnowledgeDO knowledge, int keywordScore, double semanticScore, double score) {
     }
 
-    /** 对非「企业介绍」条目打分并排序，只返回命中的 */
+    /** 对非「企业介绍」且非「长期记忆」条目打分并排序，只返回命中的 */
     public static List<Hit> rank(List<ChannelAiKnowledgeDO> all, String customerText, Map<Long, Double> semantic) {
         Set<String> terms = terms(customerText);
         List<Hit> hits = new ArrayList<>();
         for (ChannelAiKnowledgeDO k : all) {
-            if (ChannelAiKnowledgeDO.TYPE_COMPANY.equals(k.getType())) {
+            if (ChannelAiKnowledgeDO.TYPE_COMPANY.equals(k.getType()) || k.isMemory()) {
                 continue;
             }
             Set<String> title = terms(k.getTitle());
@@ -129,17 +136,55 @@ public final class AiPromptBuilder {
         return hits;
     }
 
-    /** 企业介绍总是带上；其余条目按关键词重合度与语义相似度综合排序取前几条 */
+    /** 长期记忆规则：不依赖关键词命中，按最新优先必带注入，防止中文纠偏在英文对话里漏召回 */
+    static String pickMemories(List<ChannelAiKnowledgeDO> all) {
+        if (all == null || all.isEmpty()) {
+            return "";
+        }
+        List<ChannelAiKnowledgeDO> mems = new ArrayList<>();
+        for (ChannelAiKnowledgeDO k : all) {
+            if (k != null && k.isMemory() && StrUtil.isNotBlank(k.getContent())) {
+                mems.add(k);
+            }
+        }
+        if (mems.isEmpty()) {
+            return "";
+        }
+        // 新保存的规则优先（id 越大越新），确保最新纠偏一定进入 Prompt
+        mems.sort((a, b) -> Long.compare(
+                b.getId() == null ? 0L : b.getId(),
+                a.getId() == null ? 0L : a.getId()));
+        StringBuilder sb = new StringBuilder();
+        int count = 0;
+        for (ChannelAiKnowledgeDO k : mems) {
+            if (count >= MAX_MEMORY_ITEMS || sb.length() >= MAX_MEMORY_CHARS) {
+                break;
+            }
+            String line = "- " + StrUtil.maxLength(k.getContent().trim().replace('\n', ' '), 300) + "\n";
+            if (sb.length() + line.length() > MAX_MEMORY_CHARS && count > 0) {
+                break;
+            }
+            sb.append(line);
+            count++;
+        }
+        return sb.toString();
+    }
+
+    /** 企业介绍总是带上（限制上限防止挤占产品/FAQ）；其余条目按关键词重合度与语义相似度综合排序取前几条 */
     static String pickKnowledge(List<ChannelAiKnowledgeDO> all, String customerText) {
         return pickKnowledge(all, customerText, null);
     }
 
     static String pickKnowledge(List<ChannelAiKnowledgeDO> all, String customerText, Map<Long, Double> semantic) {
-        StringBuilder sb = new StringBuilder();
+        StringBuilder companySb = new StringBuilder();
         for (ChannelAiKnowledgeDO k : all) {
             if (ChannelAiKnowledgeDO.TYPE_COMPANY.equals(k.getType())) {
-                append(sb, "企业介绍", k);
+                append(companySb, "企业介绍", k);
             }
+        }
+        StringBuilder sb = new StringBuilder(StrUtil.maxLength(companySb.toString(), MAX_COMPANY_CHARS));
+        if (sb.length() > 0 && sb.charAt(sb.length() - 1) != '\n') {
+            sb.append("\n\n");
         }
         int n = 0;
         for (Hit h : rank(all, customerText, semantic)) {

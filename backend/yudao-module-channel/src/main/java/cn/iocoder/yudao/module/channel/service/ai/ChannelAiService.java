@@ -230,7 +230,8 @@ public class ChannelAiService {
             channelAiKnowledgeMapper.updateById(k);
         }
         ChannelAiConfigDO cfg = getConfig();
-        if (semanticEnabled(cfg) && channelAiUsageService.hasBalance()) {
+        // 长期记忆走独立必带通道，无需生成向量，省去多租户向量存储与调用成本
+        if (!k.isMemory() && semanticEnabled(cfg) && channelAiUsageService.hasBalance()) {
             try {
                 embedKnowledge(cfg, List.of(k), currentUserId());
             } catch (Exception e) {
@@ -238,6 +239,75 @@ public class ChannelAiService {
             }
         }
         return k.getId();
+    }
+
+    /**
+     * 一键 AI 梳理合并长期记忆：去重、合并同类规则、以新规则覆盖冲突旧规则，控制条数在 15 条以内
+     */
+    public Map<String, Object> consolidateMemories() {
+        List<ChannelAiKnowledgeDO> allFaq = channelAiKnowledgeMapper.selectListByType(ChannelAiKnowledgeDO.TYPE_FAQ);
+        List<ChannelAiKnowledgeDO> mems = new ArrayList<>();
+        for (ChannelAiKnowledgeDO k : allFaq) {
+            if (k != null && !k.isPersonal() && k.isMemory() && Boolean.TRUE.equals(k.getEnabled()) && StrUtil.isNotBlank(k.getContent())) {
+                mems.add(k);
+            }
+        }
+        int before = mems.size();
+        if (before < 2) {
+            return Map.of("before", before, "after", before, "merged", false);
+        }
+        // 按时间从旧到新排列，让模型明确“越靠后的规则越新，冲突时以新规则为准”
+        mems.sort(java.util.Comparator.comparingLong(k -> k.getId() == null ? 0L : k.getId()));
+        ChannelAiConfigDO cfg = getConfig();
+        if (StrUtil.isBlank(cfg.getLlmBaseUrl()) || StrUtil.isBlank(cfg.getLlmApiKey()) || StrUtil.isBlank(cfg.getLlmModel())) {
+            throw exception(AI_LLM_FAIL, "请先在 AI 助手配置大模型 API Key");
+        }
+        StringBuilder userContent = new StringBuilder("以下是按时间从旧到新排列的 AI 销售长期记忆规则：\n");
+        for (int i = 0; i < mems.size(); i++) {
+            userContent.append(i + 1).append(". ").append(mems.get(i).getContent().trim().replace('\n', ' ')).append("\n");
+        }
+        String sys = "你是外贸 B2B 销售规范整理专家。请把用户提供的多条零散长期记忆规则进行去重、合并和精简：\n"
+                + "1. 语义重复或相近的规则合并成 1 条清晰、可执行的规则；\n"
+                + "2. 如果新规则（序号更大）与旧规则冲突（如起订量、折扣、付款方式变更），只保留最新规则；\n"
+                + "3. 保留所有关键数字、底线、禁忌与具体话术要求，不要丢掉重要信息；\n"
+                + "4. 总条数控制在 15 条以内，每条不超过 120 字；\n"
+                + "5. 严格按每行 1 条规则输出纯文本，不要输出序号、项目符号、Markdown 或任何解释说明。";
+        LlmClient.Result r;
+        try {
+            r = LlmClient.chat(cfg.getLlmBaseUrl(), cfg.getLlmApiKey(), cfg.getLlmModel(),
+                    List.of(LlmClient.Message.system(sys), LlmClient.Message.user(userContent.toString())), 0.2);
+        } catch (LlmClient.LlmException e) {
+            throw exception(AI_LLM_FAIL, e.getMessage());
+        }
+        List<String> cleaned = new ArrayList<>();
+        for (String raw : StrUtil.nullToEmpty(r.content()).split("\\r?\\n")) {
+            String line = raw.replaceFirst("^\\s*(?:\\d+[.、)\\]]|[-*•·])\\s*", "").trim();
+            if (line.length() >= 4 && cleaned.size() < 15) {
+                cleaned.add(StrUtil.maxLength(line, 240));
+            }
+        }
+        if (cleaned.isEmpty()) {
+            return Map.of("before", before, "after", before, "merged", false);
+        }
+        for (ChannelAiKnowledgeDO old : mems) {
+            channelAiKnowledgeMapper.deleteById(old.getId());
+        }
+        int sort = 0;
+        for (String rule : cleaned) {
+            ChannelAiKnowledgeDO item = ChannelAiKnowledgeDO.builder()
+                    .type(ChannelAiKnowledgeDO.TYPE_FAQ)
+                    .category(ChannelAiKnowledgeDO.CATEGORY_MEMORY)
+                    .title("【长期记忆】" + StrUtil.maxLength(rule, 24))
+                    .content(rule)
+                    .enabled(true)
+                    .sort(sort++)
+                    .scope(ChannelAiKnowledgeDO.SCOPE_ENTERPRISE)
+                    .embedding("")
+                    .embeddingModel("")
+                    .build();
+            channelAiKnowledgeMapper.insert(item);
+        }
+        return Map.of("before", before, "after", cleaned.size(), "merged", true);
     }
 
     // ==================== 语义检索 ====================

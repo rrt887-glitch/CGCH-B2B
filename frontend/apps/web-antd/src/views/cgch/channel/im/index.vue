@@ -17,6 +17,7 @@ import {
   DRAFT_REASON,
   draftWhatsApp,
   getPendingDraft,
+  saveKnowledge,
 } from '#/api/channel/ai';
 import AiHealthBanner, {
   refreshTenantAiHealth,
@@ -1573,6 +1574,44 @@ const editLearnCandidate = ref<{
   originalDraft: string;
 }>();
 const learningFaq = ref(false);
+
+// 实战收件箱 AI 回复一键纠偏并记入长期记忆
+const correctModalOpen = ref(false);
+const correctTargetMsg = ref<{ content: string; id: number }>();
+const correctRuleText = ref('');
+const correctSaving = ref(false);
+const correctedMsgIds = reactive<Record<number, boolean>>({});
+
+function openCorrectModal(msg: { id: number; textBody?: string }) {
+  correctTargetMsg.value = { id: msg.id, content: (msg.textBody || '').trim() };
+  correctRuleText.value = '';
+  correctModalOpen.value = true;
+}
+
+async function submitCorrectMemory() {
+  const target = correctTargetMsg.value;
+  const rule = correctRuleText.value.trim();
+  if (!target || !rule || correctSaving.value) return;
+  correctSaving.value = true;
+  try {
+    const snippet = target.content.slice(0, 60).replaceAll('\n', ' ');
+    const fullContent = snippet
+      ? `实战纠偏规则：${rule}（原 AI 回复片段：${snippet}${target.content.length > 60 ? '…' : ''}）`
+      : rule;
+    await saveKnowledge({
+      type: 'faq',
+      category: 'memory',
+      title: `【长期记忆】${rule.slice(0, 24)}`,
+      content: fullContent,
+      enabled: true,
+    });
+    correctedMsgIds[target.id] = true;
+    correctModalOpen.value = false;
+    message.success('已记入 AI 长期记忆，后续全渠道回复将自动遵守');
+  } finally {
+    correctSaving.value = false;
+  }
+}
 
 const aiBoardExtracting = ref(false);
 const scheduledMsgIds = reactive<Record<number, boolean>>({});
@@ -3321,6 +3360,19 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                     <span v-if="it.m.aiGenerated" class="font-medium text-[#7C5CE6]"
                       >AI 自动回复 ·</span
                     >
+                    <button
+                      v-if="it.m.aiGenerated && !readOnly && it.m.textBody && !correctedMsgIds[it.m.id]"
+                      type="button"
+                      class="cursor-pointer border-0 bg-transparent p-0 text-[11px] font-medium text-[#0071E3] hover:underline"
+                      @click="openCorrectModal(it.m)"
+                    >
+                      纠偏并记住 ·
+                    </button>
+                    <span
+                      v-else-if="it.m.aiGenerated && correctedMsgIds[it.m.id]"
+                      class="font-medium text-[#15803D]"
+                      >✓ 已记入长期记忆 ·</span
+                    >
                     <span
                       >{{ md(it.m.messageTime) }}
                       {{ hm(it.m.messageTime) }}</span
@@ -4873,6 +4925,44 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
           </div>
         </div>
       </Spin>
+    </Modal>
+
+    <Modal
+      v-model:open="correctModalOpen"
+      title="纠正 AI 回复并记入长期记忆"
+      :confirm-loading="correctSaving"
+      ok-text="记住并生效"
+      cancel-text="取消"
+      @ok="submitCorrectMemory"
+    >
+      <div class="space-y-3 pt-1">
+        <div
+          v-if="correctTargetMsg?.content"
+          class="rounded-xl bg-[#F5F5F7] px-3 py-2 text-[12px] leading-relaxed text-[#636366]"
+        >
+          <div class="mb-1 text-[11px] font-medium text-[#86868B]">
+            原 AI 自动回复：
+          </div>
+          <div class="line-clamp-3 whitespace-pre-wrap">
+            {{ correctTargetMsg.content }}
+          </div>
+        </div>
+        <div>
+          <div class="mb-1.5 text-[12.5px] font-medium text-[#1D1D1F]">
+            告诉 AI 下次遇到类似情况该怎么答：
+          </div>
+          <Input.TextArea
+            v-model:value="correctRuleText"
+            :rows="3"
+            placeholder="例如：不要直接给底价，客户未报采购数量前先礼貌询问数量与目的港，再转我确认。"
+            :maxlength="240"
+            show-count
+          />
+          <div class="mt-1 text-[11.5px] text-[#636366]">
+            保存后会写入「AI 助手 → 调教与记忆」，跨语种自动生效（中文教规则、英文回复同样遵守）。
+          </div>
+        </div>
+      </div>
     </Modal>
   </Page>
 </template>
