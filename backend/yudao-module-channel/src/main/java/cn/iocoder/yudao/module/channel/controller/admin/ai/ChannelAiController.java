@@ -222,10 +222,17 @@ public class ChannelAiController {
     }
 
     @PostMapping("/memory/consolidate")
-    @Operation(summary = "一键 AI 梳理合并长期记忆（去重、精简、冲突覆盖）")
+    @Operation(summary = "一键 AI 梳理合并公司级长期记忆（去重、精简、冲突覆盖）")
     @PreAuthorize("@ss.hasPermission('channel:ai:knowledge')")
     public CommonResult<Map<String, Object>> consolidateMemories() {
-        return success(aiService.consolidateMemories());
+        return success(aiService.consolidateMemories(null));
+    }
+
+    @PostMapping("/knowledge/bootstrap-website")
+    @Operation(summary = "30 秒官网一键建库：抓取企业官网自动提炼 4 份基础资料")
+    @PreAuthorize("@ss.hasPermission('channel:ai:knowledge')")
+    public CommonResult<Map<String, Object>> bootstrapWebsite(@RequestBody Map<String, String> req) {
+        return success(aiService.bootstrapKnowledgeFromWebsite(req == null ? null : req.get("url")));
     }
 
     // ===== 个人物料：业务员自己维护，AI 只在他负责的会话里引用 =====
@@ -250,6 +257,13 @@ public class ChannelAiController {
     public CommonResult<Boolean> deleteMyMaterial(@RequestParam("id") Long id) {
         aiService.deletePersonal(getLoginUserId(), id);
         return success(true);
+    }
+
+    @PostMapping("/material/my/memory/consolidate")
+    @Operation(summary = "一键 AI 梳理合并我的个人长期记忆")
+    @PreAuthorize("@ss.hasAnyPermissions('channel:wa-message:send', 'channel:mail-message:send', 'channel:ai:knowledge')")
+    public CommonResult<Map<String, Object>> consolidateMyMemories() {
+        return success(aiService.consolidateMemories(getLoginUserId()));
     }
 
     @GetMapping("/material/my/search")

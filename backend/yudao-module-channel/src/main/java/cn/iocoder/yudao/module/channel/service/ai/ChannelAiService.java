@@ -243,12 +243,16 @@ public class ChannelAiService {
 
     /**
      * 一键 AI 梳理合并长期记忆：去重、合并同类规则、以新规则覆盖冲突旧规则，控制条数在 15 条以内
+     * @param personalUserId 为 null 时梳理公司级长期记忆；非 null 时梳理该业务员的个人长期记忆
      */
-    public Map<String, Object> consolidateMemories() {
-        List<ChannelAiKnowledgeDO> allFaq = channelAiKnowledgeMapper.selectListByType(ChannelAiKnowledgeDO.TYPE_FAQ);
+    public Map<String, Object> consolidateMemories(Long personalUserId) {
+        List<ChannelAiKnowledgeDO> source = personalUserId == null
+                ? channelAiKnowledgeMapper.selectListByType(ChannelAiKnowledgeDO.TYPE_FAQ)
+                : channelAiKnowledgeMapper.selectPersonal(personalUserId);
         List<ChannelAiKnowledgeDO> mems = new ArrayList<>();
-        for (ChannelAiKnowledgeDO k : allFaq) {
-            if (k != null && !k.isPersonal() && k.isMemory() && Boolean.TRUE.equals(k.getEnabled()) && StrUtil.isNotBlank(k.getContent())) {
+        for (ChannelAiKnowledgeDO k : source) {
+            boolean matchScope = personalUserId == null ? !k.isPersonal() : k.isPersonal();
+            if (k != null && matchScope && k.isMemory() && Boolean.TRUE.equals(k.getEnabled()) && StrUtil.isNotBlank(k.getContent())) {
                 mems.add(k);
             }
         }
@@ -301,13 +305,106 @@ public class ChannelAiService {
                     .content(rule)
                     .enabled(true)
                     .sort(sort++)
-                    .scope(ChannelAiKnowledgeDO.SCOPE_ENTERPRISE)
+                    .scope(personalUserId == null ? ChannelAiKnowledgeDO.SCOPE_ENTERPRISE : ChannelAiKnowledgeDO.SCOPE_PERSONAL)
+                    .ownerUserId(personalUserId)
                     .embedding("")
                     .embeddingModel("")
                     .build();
             channelAiKnowledgeMapper.insert(item);
         }
         return Map.of("before", before, "after", cleaned.size(), "merged", true);
+    }
+
+    /**
+     * 30 秒官网一键建库：抓取企业官网公开页面，用租户大模型提炼 4 份结构化外贸基础资料写入知识库
+     */
+    public Map<String, Object> bootstrapKnowledgeFromWebsite(String rawUrl) {
+        ChannelAiConfigDO cfg = getConfig();
+        if (StrUtil.isBlank(cfg.getLlmBaseUrl()) || StrUtil.isBlank(cfg.getLlmApiKey()) || StrUtil.isBlank(cfg.getLlmModel())) {
+            throw exception(AI_LLM_FAIL, "请先在 AI 助手配置大模型 API Key");
+        }
+        cn.iocoder.yudao.module.channel.service.research.WebsiteFetcher fetcher =
+                new cn.iocoder.yudao.module.channel.service.research.WebsiteFetcher(List.of());
+        List<cn.iocoder.yudao.module.channel.service.research.WebsiteFetcher.Page> pages;
+        try {
+            java.net.URI root = cn.iocoder.yudao.module.channel.service.research.WebsiteFetcher.normalize(rawUrl);
+            pages = fetcher.fetchSiteWithFallback(root);
+        } catch (Exception e) {
+            throw exception(AI_LLM_FAIL, "官网抓取失败：" + StrUtil.blankToDefault(e.getMessage(), "请检查网址是否可公开访问"));
+        }
+        if (pages == null || pages.isEmpty()) {
+            throw exception(AI_LLM_FAIL, "未能从该官网读取到有效正文内容");
+        }
+        StringBuilder siteText = new StringBuilder();
+        for (cn.iocoder.yudao.module.channel.service.research.WebsiteFetcher.Page p : pages) {
+            if (siteText.length() >= 9000) {
+                break;
+            }
+            siteText.append("【页面】").append(StrUtil.nullToEmpty(p.title())).append(" (").append(p.url()).append(")\n")
+                    .append(StrUtil.maxLength(StrUtil.nullToEmpty(p.text()), 2500)).append("\n\n");
+        }
+        String sys = "你是资深外贸 B2B 销售顾问。请根据以下企业官网公开文本，为 AI 外贸数字员工整理 4 份简洁实用的知识库草稿。\n"
+                + "请严格按照以下 4 个分隔标题输出（不要使用 JSON，不要编造官网未提及的具体价格或证书编号，未知项请写「[待补充]」）：\n"
+                + "===工厂实力与资质认证===\n（公司简介、成立年份、工厂规模/产能、核心优势、资质认证、OEM/ODM能力）\n"
+                + "===主营产品与起订量(MOQ)===\n（主营产品系列、核心卖点、适用行业/场景、MOQ 与包装规格）\n"
+                + "===样品、交期与付款条款===\n（打样政策、常规生产交期、贸易条款 FOB/CIF/EXW、付款方式与售后保障）\n"
+                + "===海外买家常见问题(FAQ)===\n（提炼 4-6 条海外买家最可能问的高频 Q&A）";
+        LlmClient.Result r;
+        try {
+            r = LlmClient.chat(cfg.getLlmBaseUrl(), cfg.getLlmApiKey(), cfg.getLlmModel(),
+                    List.of(LlmClient.Message.system(sys), LlmClient.Message.user(siteText.toString())), 0.2);
+        } catch (LlmClient.LlmException e) {
+            throw exception(AI_LLM_FAIL, e.getMessage());
+        }
+        String out = StrUtil.nullToEmpty(r.content());
+        String[][] specs = new String[][]{
+                {"工厂实力与资质认证", "certificate"},
+                {"主营产品与起订量(MOQ)", "product"},
+                {"样品、交期与付款条款", "price"},
+                {"海外买家常见问题(FAQ)", "other"}
+        };
+        List<String> createdTitles = new ArrayList<>();
+        for (int i = 0; i < specs.length; i++) {
+            String title = specs[i][0];
+            String cat = specs[i][1];
+            String marker = "===" + title + "===";
+            int start = out.indexOf(marker);
+            if (start < 0) {
+                continue;
+            }
+            int bodyStart = start + marker.length();
+            int end = out.length();
+            for (int j = i + 1; j < specs.length; j++) {
+                int nextIdx = out.indexOf("===" + specs[j][0] + "===", bodyStart);
+                if (nextIdx >= 0) {
+                    end = Math.min(end, nextIdx);
+                }
+            }
+            String body = out.substring(bodyStart, end).trim();
+            if (body.length() < 10) {
+                continue;
+            }
+            saveKnowledge(ChannelAiKnowledgeDO.builder()
+                    .type(ChannelAiKnowledgeDO.TYPE_COMPANY)
+                    .category(cat)
+                    .title(title)
+                    .content(StrUtil.maxLength(body, 1500))
+                    .enabled(true)
+                    .sort(i)
+                    .build());
+            createdTitles.add(title);
+        }
+        if (createdTitles.isEmpty() && StrUtil.isNotBlank(out)) {
+            saveKnowledge(ChannelAiKnowledgeDO.builder()
+                    .type(ChannelAiKnowledgeDO.TYPE_COMPANY)
+                    .category("other")
+                    .title("官网自动提炼企业资料")
+                    .content(StrUtil.maxLength(out.trim(), 2000))
+                    .enabled(true)
+                    .build());
+            createdTitles.add("官网自动提炼企业资料");
+        }
+        return Map.of("created", createdTitles.size(), "pages", pages.size(), "titles", createdTitles);
     }
 
     // ==================== 语义检索 ====================
@@ -577,16 +674,58 @@ public class ChannelAiService {
         return sb.toString();
     }
 
+    /** 千人千面买家专属记忆：把当前 CRM 客户档案与商务黑板浓缩注入本次对话 */
+    private String customerMemoryBlock(Long customerId) {
+        if (customerId == null) {
+            return "";
+        }
+        CrmCustomerDO c = customerMapper.selectById(customerId);
+        if (c == null) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        if (StrUtil.isNotBlank(c.getName())) {
+            sb.append("- 联系人：").append(c.getName().trim()).append("\n");
+        }
+        if (StrUtil.isNotBlank(c.getCompanyName())) {
+            sb.append("- 公司：").append(c.getCompanyName().trim()).append("\n");
+        }
+        if (StrUtil.isNotBlank(c.getCountryCode())) {
+            sb.append("- 国家/地区：").append(c.getCountryCode().trim()).append("\n");
+        }
+        if (c.getLevel() != null) {
+            String lv = switch (c.getLevel()) {
+                case 1 -> "A（重点客户）";
+                case 2 -> "B（普通客户）";
+                case 3 -> "C（非优先客户）";
+                case 4 -> "D（非目标客户）";
+                default -> String.valueOf(c.getLevel());
+            };
+            sb.append("- 客户等级：").append(lv).append("\n");
+        }
+        if (StrUtil.isNotBlank(c.getRemark())) {
+            sb.append("- 历史偏好与跟进备忘：").append(StrUtil.maxLength(c.getRemark().trim(), 400)).append("\n");
+        }
+        if (sb.length() == 0) {
+            return "";
+        }
+        return "\n\n## 当前买家专属记忆（仅对本次对话有效；请自然体现对客户的了解与连续跟进，切勿生硬复述档案原文）\n" + sb;
+    }
+
     /**
      * 生成回复。handlerUserId 是这次回复代表的业务员（会话的处理人 / 邮箱所属人 / 点「AI 起草」的人），
      * 决定能用到哪些个人物料；公司物料所有人都能用。
      */
     private Generated generate(ChannelAiConfigDO cfg, String channel, String customerText, List<LlmClient.Message> history, Long handlerUserId) {
+        return generate(cfg, channel, customerText, history, handlerUserId, null);
+    }
+
+    private Generated generate(ChannelAiConfigDO cfg, String channel, String customerText, List<LlmClient.Message> history, Long handlerUserId, Long customerId) {
         List<ChannelAiKnowledgeDO> knowledge = channelAiKnowledgeMapper.selectEnabledFor(handlerUserId);
         Semantic sem = semanticScores(cfg, knowledge, customerText);
         List<ChannelCloudFileDO> sendable = ChannelAgentSettings.skills(cfg).isSendFiles() ? channelCloudFileService.aiSendable() : List.of();
         String system = AiPromptBuilder.systemPrompt(cfg, knowledge, customerText, channel, sem == null ? null : sem.scores());
-        system = system + webQuoteBlock(cfg, customerText, system)
+        system = system + customerMemoryBlock(customerId) + webQuoteBlock(cfg, customerText, system)
                 + channelAiCaseService.promptBlock(customerText, sem == null ? null : sem.query()) + fileBlock(cfg, sendable);
         List<LlmClient.Message> messages = new ArrayList<>();
         messages.add(LlmClient.Message.system(system));
@@ -694,17 +833,17 @@ public class ChannelAiService {
         ChannelMailMessageDO m = mailService.getMessage(userId, messageId);
         ChannelAiConfigDO cfg = getConfig();
         List<LlmClient.Message> history = mailHistory(m);
-        Generated g = generate(cfg, ChannelAiDraftDO.CHANNEL_MAIL, lastUserText(history), history, userId);
+        Generated g = generate(cfg, ChannelAiDraftDO.CHANNEL_MAIL, lastUserText(history), history, userId, m.getCustomerId());
         return charge(saveDraft(ChannelAiDraftDO.CHANNEL_MAIL, m.getId(), withFileNote(withSignature(g, cfg), g), g, ChannelAiDraftDO.STATUS_PENDING,
                 g.handoff() ? ChannelAiDraftDO.REASON_HANDOFF : g.forbidden() != null ? ChannelAiDraftDO.REASON_FORBIDDEN : ChannelAiDraftDO.REASON_MANUAL,
                 g.forbidden()), userId, "邮件起草");
     }
 
     public ChannelAiDraftDO draftForWhatsApp(Long userId, Long conversationId) {
-        whatsAppService.getConversation(userId, conversationId); // 校验归属
+        ChannelWaConversationDO conv = whatsAppService.getConversation(userId, conversationId); // 校验归属
         ChannelAiConfigDO cfg = getConfig();
         List<LlmClient.Message> history = waHistory(conversationId);
-        Generated g = generate(cfg, ChannelAiDraftDO.CHANNEL_WHATSAPP, lastUserText(history), history, userId);
+        Generated g = generate(cfg, ChannelAiDraftDO.CHANNEL_WHATSAPP, lastUserText(history), history, userId, conv == null ? null : conv.getCustomerId());
         return charge(saveDraft(ChannelAiDraftDO.CHANNEL_WHATSAPP, conversationId, withFileNote(g.content(), g), g, ChannelAiDraftDO.STATUS_PENDING,
                 g.handoff() ? ChannelAiDraftDO.REASON_HANDOFF : g.forbidden() != null ? ChannelAiDraftDO.REASON_FORBIDDEN : ChannelAiDraftDO.REASON_MANUAL,
                 g.forbidden()), userId, "WhatsApp 起草");
@@ -807,7 +946,7 @@ public class ChannelAiService {
             return;
         }
         List<LlmClient.Message> history = mailHistory(m);
-        Generated g = generate(withWorkTime(cfg, wt), ChannelAiDraftDO.CHANNEL_MAIL, lastUserText(history), history, account.getUserId());
+        Generated g = generate(withWorkTime(cfg, wt), ChannelAiDraftDO.CHANNEL_MAIL, lastUserText(history), history, account.getUserId(), m.getCustomerId());
         String content = withSignature(g, cfg);
         String reason = blockReason(cfg.getMailMode(), g, m.getCustomerId(),
                 humanRepliedRecently(mailService.getThreadInternal(m).stream()
@@ -879,7 +1018,7 @@ public class ChannelAiService {
             sendOpeningFiles(account.getUserId(), conversationId, opening.getFileIds());
         }
         List<LlmClient.Message> history = waHistory(conversationId);
-        Generated g = generate(withWorkTime(cfg, wt), ChannelAiDraftDO.CHANNEL_WHATSAPP, lastUserText(history), history, conv.handlerUserId(account));
+        Generated g = generate(withWorkTime(cfg, wt), ChannelAiDraftDO.CHANNEL_WHATSAPP, lastUserText(history), history, conv.handlerUserId(account), conv.getCustomerId());
         if (!allowsWhatsAppAiReply(conversationId)) {
             return; // 生成回复期间会话可能已切换为人工接待
         }
@@ -1018,7 +1157,7 @@ public class ChannelAiService {
         long since = java.time.Duration.between(last.getSentTime(), LocalDateTime.now()).toHours();
         history.add(LlmClient.Message.user(followUpPrompt(round, since, ChannelAiDraftDO.CHANNEL_MAIL)));
         String customerText = HtmlText.snippet(lastIn.getTextBody(), lastIn.getHtmlBody(), HISTORY_CHARS);
-        Generated g = generate(cfg, ChannelAiDraftDO.CHANNEL_MAIL, customerText, history, account.getUserId());
+        Generated g = generate(cfg, ChannelAiDraftDO.CHANNEL_MAIL, customerText, history, account.getUserId(), lastIn.getCustomerId());
         String reason = blockReason(ChannelAiConfigDO.MODE_AUTO, g, lastIn.getCustomerId(), false);
         if (reason != null || StrUtil.isBlank(g.content())) {
             charge(saveDraft(ChannelAiDraftDO.CHANNEL_MAIL, lastIn.getId(), g.content(), g, ChannelAiDraftDO.STATUS_DISCARDED,
@@ -1106,7 +1245,7 @@ public class ChannelAiService {
         List<LlmClient.Message> history = waHistory(conversationId);
         long since = java.time.Duration.between(last.getMessageTime(), LocalDateTime.now()).toHours();
         history.add(LlmClient.Message.user(followUpPrompt(round, since, ChannelAiDraftDO.CHANNEL_WHATSAPP)));
-        Generated g = generate(cfg, ChannelAiDraftDO.CHANNEL_WHATSAPP, lastUserText(waHistory(conversationId)), history, conv.handlerUserId(account));
+        Generated g = generate(cfg, ChannelAiDraftDO.CHANNEL_WHATSAPP, lastUserText(waHistory(conversationId)), history, conv.handlerUserId(account), conv.getCustomerId());
         if (!allowsWhatsAppAiReply(conversationId)) {
             return false;
         }

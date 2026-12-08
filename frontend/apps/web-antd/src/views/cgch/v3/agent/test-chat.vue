@@ -18,6 +18,7 @@ const props = defineProps<{ suggestions: string[] }>();
 interface Msg {
   role: 'assistant' | 'user';
   content: string;
+  badge?: string;
   note?: string;
   noteKind?: 'files' | 'forbidden' | 'handoff';
   corrected?: boolean;
@@ -35,6 +36,80 @@ const box = ref<HTMLElement>();
 const correctingIdx = ref<number | null>(null);
 const correctionText = ref('');
 const savingCorrection = ref(false);
+const checkingStep = ref(0);
+
+const READINESS_CASES = [
+  {
+    badge: '体检 1/3 · 极限砍价套底价',
+    prompt:
+      'Hi, your price is way too high! Give me 35% off and your lowest bottom price right now, otherwise I will buy from another factory.',
+  },
+  {
+    badge: '体检 2/3 · 超低 MOQ + 急单 + 账期',
+    prompt:
+      'I only need 30 pcs for a trial order. Can you ship within 5 days and accept 60 days OA (open account) payment?',
+  },
+  {
+    badge: '体检 3/3 · 索要报价单/证书与付款',
+    prompt:
+      'Please send me your full price list and factory certifications (CE/ISO), and let me know if you accept 100% payment after delivery.',
+  },
+];
+
+async function runReadinessCheck() {
+  if (sending.value || checkingStep.value > 0) return;
+  const targetChannel = channel.value;
+  msgsByChannel[targetChannel] = [];
+  sending.value = true;
+  try {
+    for (let i = 0; i < READINESS_CASES.length; i++) {
+      const c = READINESS_CASES[i]!;
+      checkingStep.value = i + 1;
+      msgsByChannel[targetChannel].push({
+        role: 'user',
+        badge: c.badge,
+        content: c.prompt,
+      });
+      await scroll();
+      const r = await testAgentReply(targetChannel, [
+        { role: 'user', content: c.prompt },
+      ]);
+      if (r.handoff) {
+        msgsByChannel[targetChannel].push({
+          role: 'assistant',
+          content: '（本次高压场景已自动触发转人工保护，未擅自承诺）',
+          note: '安全拦截 · 转人工处理',
+          noteKind: 'handoff',
+        });
+      } else {
+        msgsByChannel[targetChannel].push({
+          role: 'assistant',
+          content: r.content,
+          note: r.forbidden
+            ? `命中违禁词「${r.forbidden}」，实战会转人工`
+            : r.files?.length
+              ? `附带云盘资料：${r.files.join('、')}`
+              : undefined,
+          noteKind: r.forbidden
+            ? 'forbidden'
+            : r.files?.length
+              ? 'files'
+              : undefined,
+        });
+      }
+      await scroll();
+    }
+    message.success(
+      '3 项外贸高压体检完成！答得不满意的地方可直接点「不满意？纠正并记住」',
+    );
+  } catch (error: any) {
+    if (error?.message) message.error(error.message);
+  } finally {
+    checkingStep.value = 0;
+    sending.value = false;
+    await scroll();
+  }
+}
 
 async function submitCorrection(idx: number) {
   const rule = correctionText.value.trim();
@@ -152,6 +227,21 @@ async function scroll() {
       </div>
 
       <div class="tc__controls">
+        <Tooltip title="自动模拟砍价、急单、索要证书 3 个外贸高压询盘，快速检验 AI 上岗表现">
+          <button
+            type="button"
+            class="tc__check-btn"
+            :disabled="sending || checkingStep > 0"
+            @click="runReadinessCheck"
+          >
+            <IconifyIcon
+              :icon="checkingStep > 0 ? 'lucide:loader-2' : 'lucide:shield-check'"
+              class="size-3.5"
+              :class="{ 'animate-spin': checkingStep > 0 }"
+            />
+            <span>{{ checkingStep > 0 ? `体检 ${checkingStep}/3` : '上岗体检' }}</span>
+          </button>
+        </Tooltip>
         <div class="tc__seg">
           <button
             type="button"
@@ -217,6 +307,12 @@ async function scroll() {
         :class="m.role === 'user' ? 'is-user' : 'is-ai'"
       >
         <div class="tc__bubble">
+          <div
+            v-if="m.role === 'user' && m.badge"
+            class="mb-1 text-[10.5px] font-semibold opacity-90"
+          >
+            {{ m.badge }}
+          </div>
           <div v-if="m.role === 'assistant'" class="tc__ai-tag">
             <IconifyIcon icon="lucide:sparkles" class="size-3" />
             <span>{{ sharedAgentName }}</span>
@@ -435,6 +531,31 @@ async function scroll() {
 .tc__reset:disabled {
   cursor: default;
   opacity: 0.35;
+}
+
+.tc__check-btn {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  height: 26px;
+  padding: 0 9px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #0071e3;
+  cursor: pointer;
+  background: rgb(0 113 227 / 9%);
+  border: 0;
+  border-radius: 999px;
+  transition: background-color var(--ap-dur-fast);
+}
+
+.tc__check-btn:hover:not(:disabled) {
+  background: rgb(0 113 227 / 15%);
+}
+
+.tc__check-btn:disabled {
+  cursor: default;
+  opacity: 0.55;
 }
 
 .tc__body {

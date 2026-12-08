@@ -16,7 +16,12 @@ import { IconifyIcon } from '@vben/icons';
 import { Input, message, Select, Switch, Textarea } from 'ant-design-vue';
 
 import { getKnowledgeFiles } from '#/api/channel/agent';
-import { getAiConfig, saveAiConfig, saveKnowledge } from '#/api/channel/ai';
+import {
+  bootstrapWebsiteKnowledge,
+  getAiConfig,
+  saveAiConfig,
+  saveKnowledge,
+} from '#/api/channel/ai';
 
 import { clone, sharedAgentName, useAgentSettings } from './use-settings';
 
@@ -30,6 +35,27 @@ const nameDraft = ref('');
 const knowledgeFileCount = ref(0);
 const previewPresetKey = ref<string | null>(null);
 const insertingTemplateKey = ref<string | null>(null);
+const websiteUrl = ref('');
+const bootstrappingSite = ref(false);
+
+async function runWebsiteBootstrap() {
+  const url = websiteUrl.value.trim();
+  if (!url) {
+    message.warning('请输入公司官网或阿里国际站/独立站链接');
+    return;
+  }
+  bootstrappingSite.value = true;
+  try {
+    const res = await bootstrapWebsiteKnowledge(url);
+    knowledgeFileCount.value += res.created || 0;
+    message.success(
+      `已抓取 ${res.pages} 个页面，自动生成 ${res.created} 份基础资料并写入知识库`,
+    );
+    websiteUrl.value = '';
+  } finally {
+    bootstrappingSite.value = false;
+  }
+}
 
 const skills = computed(() => settings.value?.skills);
 
@@ -435,7 +461,7 @@ onMounted(async () => {
 
       <!-- 当前岗位专属「资料喂养清单」 -->
       <div class="st-feed-box">
-        <div class="mb-2 flex items-center justify-between gap-2">
+        <div class="mb-2.5 flex flex-wrap items-center justify-between gap-2">
           <span class="inline-flex items-center gap-1.5 text-[12.5px] font-bold text-[#1D1D1F]">
             <IconifyIcon icon="lucide:list-checks" class="size-4 text-[#0071E3]" />
             <span>让「{{ activePresetObj.title }}」更成熟 · 建议补充这些资料</span>
@@ -443,6 +469,32 @@ onMounted(async () => {
           <span class="text-[11.5px] text-[#636366]">
             已上传 {{ knowledgeFileCount }} 份文件
           </span>
+        </div>
+
+        <!-- 30 秒官网一键建库 -->
+        <div class="mb-3 flex flex-wrap items-center gap-2 rounded-xl bg-white p-2.5 ring-1 ring-black/[0.06]">
+          <IconifyIcon icon="lucide:globe" class="size-4 shrink-0 text-[#0071E3]" />
+          <Input
+            v-model:value="websiteUrl"
+            size="small"
+            class="min-w-[180px] flex-1"
+            placeholder="贴入公司官网 / 独立站链接（如 https://yourfactory.com），30 秒自动建库"
+            :disabled="bootstrappingSite"
+            @press-enter="runWebsiteBootstrap"
+          />
+          <button
+            type="button"
+            class="st-mini-btn shrink-0"
+            :disabled="bootstrappingSite || !websiteUrl.trim()"
+            @click="runWebsiteBootstrap"
+          >
+            <IconifyIcon
+              :icon="bootstrappingSite ? 'lucide:loader-2' : 'lucide:sparkles'"
+              class="size-3.5"
+              :class="{ 'animate-spin': bootstrappingSite }"
+            />
+            <span>{{ bootstrappingSite ? '抓取提炼中…' : '官网一键建库' }}</span>
+          </button>
         </div>
         <div class="st-feed-list">
           <div

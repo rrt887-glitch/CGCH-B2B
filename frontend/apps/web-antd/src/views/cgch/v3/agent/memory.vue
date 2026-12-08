@@ -14,9 +14,13 @@ import { Input, message, Popconfirm, Switch } from 'ant-design-vue';
 
 import {
   consolidateMemories,
+  consolidateMyMemories,
   deleteKnowledge,
+  deleteMyMaterial,
   getKnowledgeList,
+  getMyMaterials,
   saveKnowledge,
+  saveMyMaterial,
 } from '#/api/channel/ai';
 
 import { sharedAgentName } from './use-settings';
@@ -24,6 +28,7 @@ import { sharedAgentName } from './use-settings';
 const MEMORY_PREFIX = '【长期记忆】';
 const MAX_ACTIVE_MEMORIES = 20;
 
+const scope = ref<'enterprise' | 'personal'>('enterprise');
 const loading = ref(false);
 const saving = ref(false);
 const consolidating = ref(false);
@@ -54,11 +59,22 @@ const activeCount = computed(
 async function loadMemories() {
   loading.value = true;
   try {
-    const list = await getKnowledgeList('faq');
+    const list =
+      scope.value === 'enterprise'
+        ? await getKnowledgeList('faq')
+        : await getMyMaterials();
     memories.value = list.filter(isMemoryItem).reverse();
   } finally {
     loading.value = false;
   }
+}
+
+function switchScope(next: 'enterprise' | 'personal') {
+  if (scope.value === next) return;
+  scope.value = next;
+  editingId.value = null;
+  coachLog.value = [];
+  void loadMemories();
 }
 
 async function teach(presetText?: string) {
@@ -70,18 +86,30 @@ async function teach(presetText?: string) {
   try {
     const shortTitle =
       raw.length > 26 ? `${raw.slice(0, 26)}…` : raw;
-    await saveKnowledge({
+    const payload: ChannelAiApi.Knowledge = {
       type: 'faq',
       category: 'memory',
       title: `${MEMORY_PREFIX}${shortTitle}`,
       content: raw,
       enabled: true,
-    });
+    };
+    if (scope.value === 'enterprise') {
+      await saveKnowledge(payload);
+    } else {
+      await saveMyMaterial(payload);
+    }
     coachLog.value.push({
       role: 'ai',
-      text: `好的，我已将这条经验记入长期记忆！接下来在 WhatsApp、外贸邮件和右侧模拟测试中，我都会严格按你的要求执行。`,
+      text:
+        scope.value === 'enterprise'
+          ? '好的，我已将这条经验记入【公司统一规矩】！接下来全团队的 WhatsApp、外贸邮件和右侧模拟测试都会严格按你的要求执行。'
+          : '好的，我已将这条经验记入【我的个人习惯】！接下来仅在你负责的会话里生效，不会影响其他同事。',
     });
-    message.success('已记入 AI 长期记忆');
+    message.success(
+      scope.value === 'enterprise'
+        ? '已记入公司长期记忆'
+        : '已记入我的个人长期记忆',
+    );
     await loadMemories();
   } catch {
     teachInput.value = raw;
@@ -95,7 +123,11 @@ async function toggleMemory(item: ChannelAiApi.Knowledge, enabled: boolean) {
   const prev = item.enabled;
   item.enabled = enabled;
   try {
-    await saveKnowledge({ ...item, enabled });
+    if (scope.value === 'enterprise') {
+      await saveKnowledge({ ...item, enabled });
+    } else {
+      await saveMyMaterial({ ...item, enabled });
+    }
     message.success(enabled ? '已启用该条记忆' : '已暂停该条记忆');
   } catch {
     item.enabled = prev;
@@ -114,11 +146,16 @@ async function saveEdit(item: ChannelAiApi.Knowledge) {
     return;
   }
   const shortTitle = next.length > 26 ? `${next.slice(0, 26)}…` : next;
-  await saveKnowledge({
+  const payload = {
     ...item,
     title: `${MEMORY_PREFIX}${shortTitle}`,
     content: next,
-  });
+  };
+  if (scope.value === 'enterprise') {
+    await saveKnowledge(payload);
+  } else {
+    await saveMyMaterial(payload);
+  }
   editingId.value = null;
   message.success('长期记忆已更新');
   await loadMemories();
@@ -126,7 +163,11 @@ async function saveEdit(item: ChannelAiApi.Knowledge) {
 
 async function removeMemory(id?: number) {
   if (!id) return;
-  await deleteKnowledge(id);
+  if (scope.value === 'enterprise') {
+    await deleteKnowledge(id);
+  } else {
+    await deleteMyMaterial(id);
+  }
   message.success('已忘掉该条记忆');
   await loadMemories();
 }
@@ -135,7 +176,10 @@ async function handleConsolidate() {
   if (consolidating.value) return;
   consolidating.value = true;
   try {
-    const res = await consolidateMemories();
+    const res =
+      scope.value === 'enterprise'
+        ? await consolidateMemories()
+        : await consolidateMyMemories();
     if (res.merged) {
       message.success(`整理完成：已将 ${res.before} 条零散记忆合并精简为 ${res.after} 条核心规则`);
       await loadMemories();
@@ -183,6 +227,40 @@ onMounted(() => {
         <span>生效中 {{ activeCount }} / {{ MAX_ACTIVE_MEMORIES }} 条</span>
       </span>
     </header>
+
+    <!-- 双层记忆作用域切换：公司统一规矩 vs 个人专属习惯 -->
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="inline-flex rounded-xl bg-black/[0.045] p-1">
+        <button
+          type="button"
+          class="cursor-pointer rounded-lg border-0 px-3 py-1.5 text-[12.5px] font-semibold transition-all"
+          :class="
+            scope === 'enterprise'
+              ? 'bg-white text-[#1D1D1F] shadow-sm'
+              : 'bg-transparent text-[#636366] hover:text-[#1D1D1F]'
+          "
+          @click="switchScope('enterprise')"
+        >
+          公司统一规矩（全员生效）
+        </button>
+        <button
+          type="button"
+          class="cursor-pointer rounded-lg border-0 px-3 py-1.5 text-[12.5px] font-semibold transition-all"
+          :class="
+            scope === 'personal'
+              ? 'bg-white text-[#1D1D1F] shadow-sm'
+              : 'bg-transparent text-[#636366] hover:text-[#1D1D1F]'
+          "
+          @click="switchScope('personal')"
+        >
+          我的个人习惯（仅我负责的会话）
+        </button>
+      </div>
+      <span class="inline-flex items-center gap-1 text-[11.5px] text-[#636366]">
+        <IconifyIcon icon="lucide:user-check" class="size-3.5 text-[#0071E3]" />
+        <span>单个买家的偏好与商务黑板已自动千人千面注入，无需在此重复写</span>
+      </span>
+    </div>
 
     <!-- 上半区：对话式叮嘱 AI -->
     <section class="mm-card">

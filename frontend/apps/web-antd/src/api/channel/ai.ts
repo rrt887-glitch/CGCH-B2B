@@ -107,6 +107,11 @@ export const consolidateMemories = () =>
   requestClient.post<{ after: number; before: number; merged: boolean }>(
     '/channel/ai/memory/consolidate',
   );
+export const bootstrapWebsiteKnowledge = (url: string) =>
+  requestClient.post<{ created: number; pages: number; titles: string[] }>(
+    '/channel/ai/knowledge/bootstrap-website',
+    { url },
+  );
 
 export const getForbiddenList = () => requestClient.get<ChannelAiApi.ForbiddenWord[]>('/channel/ai/forbidden/list');
 export const saveForbidden = (data: ChannelAiApi.ForbiddenWord) => requestClient.post<number>('/channel/ai/forbidden/save', data);
@@ -137,6 +142,10 @@ export const categoryLabel = (v?: string) => MATERIAL_CATEGORIES.find((c) => c.v
 export const getMyMaterials = () => requestClient.get<ChannelAiApi.Knowledge[]>('/channel/ai/material/my/list');
 export const saveMyMaterial = (data: ChannelAiApi.Knowledge) => requestClient.post<number>('/channel/ai/material/my/save', data);
 export const deleteMyMaterial = (id: number) => requestClient.delete(`/channel/ai/material/my/delete?id=${id}`);
+export const consolidateMyMemories = () =>
+  requestClient.post<{ after: number; before: number; merged: boolean }>(
+    '/channel/ai/material/my/memory/consolidate',
+  );
 export const searchMyMaterials = (q: string) =>
   requestClient.get<ChannelAiApi.SearchHit[]>('/channel/ai/material/my/search', { params: { q } });
 
