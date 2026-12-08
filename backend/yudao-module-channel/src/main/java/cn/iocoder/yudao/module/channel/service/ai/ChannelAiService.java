@@ -3,6 +3,7 @@ package cn.iocoder.yudao.module.channel.service.ai;
 import cn.hutool.core.util.StrUtil;
 import cn.iocoder.yudao.framework.common.pojo.PageParam;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
+import cn.iocoder.yudao.module.channel.controller.admin.whatsapp.vo.ChannelWaConversationRespVO;
 import cn.iocoder.yudao.module.channel.dal.dataobject.ai.ChannelAiConfigDO;
 import cn.iocoder.yudao.module.channel.dal.dataobject.ai.ChannelAiDraftDO;
 import cn.iocoder.yudao.module.channel.dal.dataobject.ai.ChannelAiForbiddenWordDO;
@@ -999,7 +1000,7 @@ public class ChannelAiService {
     }
 
     public ChannelAiDraftDO draftForWhatsApp(Long userId, Long conversationId) {
-        ChannelWaConversationDO conv = whatsAppService.getConversation(userId, conversationId); // 校验归属
+        ChannelWaConversationRespVO conv = whatsAppService.getConversation(userId, conversationId); // 校验归属
         ChannelAiConfigDO cfg = getConfig();
         List<LlmClient.Message> history = waHistory(conversationId);
         Generated g = generate(cfg, ChannelAiDraftDO.CHANNEL_WHATSAPP, lastUserText(history), history, userId, conv == null ? null : conv.getCustomerId());
