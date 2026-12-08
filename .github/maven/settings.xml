@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  CI 专用 Maven 设置：把中央仓库指向阿里云镜像，避免 Maven Central 偶发 429 限流导致构建失败。
+  说明：
+    · 只镜像 id=central 的仓库，POM 里显式声明的其它仓库不受影响
+    · 本地开发不需要这个文件（国内网络直连中央仓库通常没问题，慢的话也可以复制到 ~/.m2/settings.xml）
+-->
+<settings xmlns="http://maven.apache.org/SETTINGS/1.2.0"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+          xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.2.0 https://maven.apache.org/xsd/settings-1.2.0.xsd">
+  <mirrors>
+    <mirror>
+      <id>aliyun-central</id>
+      <name>Aliyun Maven Central Mirror</name>
+      <url>https://maven.aliyun.com/repository/central</url>
+      <mirrorOf>central</mirrorOf>
+    </mirror>
+  </mirrors>
+</settings>

@@ -44,17 +44,16 @@ jobs:
           java-version: '17'
           cache: maven
 
-      - name: Maven 使用中央仓库（CI 环境访问国内镜像较慢）
+      - name: 配置 Maven 镜像（阿里云，避免中央仓库 429 限流）
         run: |
           mkdir -p ~/.m2
-          cat > ~/.m2/settings.xml <<'EOF'
-          <settings><mirrors><mirror><id>central-all</id><mirrorOf>*</mirrorOf>
-          <url>https://repo.maven.apache.org/maven2</url></mirror></mirrors></settings>
-          EOF
+          cp .github/maven/settings.xml ~/.m2/settings.xml
+          echo "已使用镜像："; grep -o '<url>[^<]*</url>' ~/.m2/settings.xml
 
       - name: 编译打包
         working-directory: backend
-        run: mvn -B -ntp -T 2C -DskipTests -Dmaven.javadoc.skip=true clean install 2>&1 | tee ../build.log; exit ${PIPESTATUS[0]}
+        # aether.connector.http.retryHandler.count：镜像偶发抖动时自动重试，避免整条构建失败
+        run: mvn -B -ntp -T 2C -DskipTests -Dmaven.javadoc.skip=true -Daether.connector.http.retryHandler.count=5 clean install 2>&1 | tee ../build.log; exit ${PIPESTATUS[0]}
 
       - uses: actions/cache/save@v4
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -2845,10 +2844,15 @@ jobs:
           java-version: '17'
           cache: maven
 
+      - name: 配置 Maven 镜像（阿里云，避免中央仓库 429 限流）
+        run: |
+          mkdir -p ~/.m2
+          cp .github/maven/settings.xml ~/.m2/settings.xml
+
       # 只跑纯工具类单测（不依赖数据库/Redis），这些测试以前从来没被执行过
       - name: 跑 framework/common 单元测试
         working-directory: backend
-        run: mvn -B -ntp -pl yudao-framework/yudao-common -am test -DfailIfNoTests=false 2>&1 | tee ../unittest.log; exit ${PIPESTATUS[0]}
+        run: mvn -B -ntp -pl yudao-framework/yudao-common -am test -DfailIfNoTests=false -Daether.connector.http.retryHandler.count=5 2>&1 | tee ../unittest.log; exit ${PIPESTATUS[0]}
 
   evolution:
     name: Evolution API 实机兼容性检查
