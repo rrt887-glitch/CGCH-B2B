@@ -11,7 +11,7 @@ import { useRoute, useRouter } from 'vue-router';
 
 import { IconifyIcon } from '@vben/icons';
 
-import { AutoComplete, Button, Drawer, Input, InputPassword, message, Select, Tooltip } from 'ant-design-vue';
+import { AutoComplete, Button, Drawer, Input, InputPassword, message, Modal, Select, Tooltip } from 'ant-design-vue';
 
 import { getAgentSettings, getKnowledgeFiles, saveAgentSettings } from '#/api/channel/agent';
 import {
@@ -297,6 +297,7 @@ const webSearchForm = reactive({
   apiKey: '',
   hasKey: false,
 });
+const tavilyGuideOpen = ref(false);
 
 const currentModel = ref('');
 const currentDeepModel = ref('');
@@ -779,17 +780,26 @@ function goStep(key: string) {
         </div>
 
         <div class="rounded-xl border border-solid border-black/[0.07] bg-[#F5F5F7] p-3">
-          <div class="mb-2 flex items-center justify-between">
+          <div class="mb-2 flex items-center justify-between gap-2">
             <span class="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[#1D1D1F]">
               <IconifyIcon icon="lucide:globe" class="size-3.5 text-[#0071E3]" />
               <span>联网搜索密钥（深度背调全网反查必填）</span>
             </span>
-            <span
-              class="rounded-full px-2 py-0.5 text-[11px] font-semibold"
-              :class="webSearchForm.hasKey ? 'bg-[#EAF9EE] text-[#1E7E34]' : 'bg-[#FFF4E0] text-[#9A4400]'"
-            >
-              {{ webSearchForm.hasKey ? '已配置' : '未配置' }}
-            </span>
+            <div class="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                class="cursor-pointer border-0 bg-transparent p-0 text-[11.5px] font-semibold text-[#0071E3] hover:underline"
+                @click="tavilyGuideOpen = true"
+              >
+                怎么获取？
+              </button>
+              <span
+                class="rounded-full px-2 py-0.5 text-[11px] font-semibold"
+                :class="webSearchForm.hasKey ? 'bg-[#EAF9EE] text-[#1E7E34]' : 'bg-[#FFF4E0] text-[#9A4400]'"
+              >
+                {{ webSearchForm.hasKey ? '已配置' : '未配置' }}
+              </span>
+            </div>
           </div>
           <InputPassword
             v-model:value="webSearchForm.apiKey"
@@ -810,6 +820,62 @@ function goStep(key: string) {
         </div>
       </div>
     </Drawer>
+    <!-- Tavily 联网搜索密钥获取指引弹窗 -->
+    <Modal
+      v-model:open="tavilyGuideOpen"
+      title="1 分钟免费获取 Tavily 联网搜索密钥"
+      :width="480"
+      :footer="null"
+      wrap-class-name="ap-modal-sheet"
+    >
+      <div class="flex flex-col gap-3 pt-1 text-[13px] text-[#1D1D1F]">
+        <div class="rounded-xl bg-[#F5F9FF] px-3.5 py-2.5 text-[12px] leading-relaxed text-[#3A3A3C]">
+          Tavily 是专为 AI 设计的联网搜索引擎，<b>免费版每月赠送 1,000 次全网搜索，无需绑定信用卡</b>，足够中小外贸团队日常背调使用。
+        </div>
+
+        <ol class="m-0 flex list-none flex-col gap-2.5 p-0">
+          <li class="flex items-start gap-2.5 rounded-xl bg-[#F7F8FB] p-3">
+            <span class="grid size-5 shrink-0 place-items-center rounded-full bg-[#0071E3] text-[11px] font-bold text-white">1</span>
+            <div class="min-w-0 flex-1">
+              <div class="font-semibold">打开 Tavily 官网并免费注册</div>
+              <div class="mt-0.5 text-[12px] text-[#636366]">
+                点击下方「前往 Tavily 官网」按钮，支持直接使用 Google、GitHub 或任意邮箱注册登录。
+              </div>
+            </div>
+          </li>
+          <li class="flex items-start gap-2.5 rounded-xl bg-[#F7F8FB] p-3">
+            <span class="grid size-5 shrink-0 place-items-center rounded-full bg-[#0071E3] text-[11px] font-bold text-white">2</span>
+            <div class="min-w-0 flex-1">
+              <div class="font-semibold">进入控制台 Overview 首页</div>
+              <div class="mt-0.5 text-[12px] text-[#636366]">
+                登录后页面会自动展示 <b>API Keys</b> 区域，系统已为你自动生成好一条默认密钥（也可以点「+」新建一条）。
+              </div>
+            </div>
+          </li>
+          <li class="flex items-start gap-2.5 rounded-xl bg-[#F7F8FB] p-3">
+            <span class="grid size-5 shrink-0 place-items-center rounded-full bg-[#0071E3] text-[11px] font-bold text-white">3</span>
+            <div class="min-w-0 flex-1">
+              <div class="font-semibold">复制以 <code class="rounded bg-white px-1.5 py-0.5 font-mono text-[11.5px] text-[#0071E3]">tvly-</code> 开头的密钥</div>
+              <div class="mt-0.5 text-[12px] text-[#636366]">
+                点击密钥右侧的复制图标，回到本页面粘贴到「联网搜索密钥」输入框，点底部「保存生效」即可。
+              </div>
+            </div>
+          </li>
+        </ol>
+
+        <div class="mt-2 flex items-center justify-end gap-2">
+          <Button @click="tavilyGuideOpen = false">我知道了</Button>
+          <Button
+            type="primary"
+            href="https://app.tavily.com/sign-in"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            前往 Tavily 官网 ↗
+          </Button>
+        </div>
+      </div>
+    </Modal>
   </div>
 </template>
 
