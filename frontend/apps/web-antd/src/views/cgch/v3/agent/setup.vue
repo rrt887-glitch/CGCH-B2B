@@ -1022,20 +1022,42 @@ onMounted(async () => {
 }
 
 .st-mini-btn {
-  height: 26px;
-  padding: 0 11px;
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 12px;
   font-size: 12px;
   font-weight: 600;
+  line-height: 1;
   color: #fff;
+  white-space: nowrap;
   cursor: pointer;
   background: #0071e3;
   border: 0;
   border-radius: 999px;
+  transition:
+    background-color 160ms ease,
+    opacity 160ms ease;
+}
+
+.st-mini-btn:hover:not(:disabled) {
+  background: #0066cc;
+}
+
+.st-mini-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
 }
 
 .st-mini-btn--ghost {
   color: #0071e3;
   background: #e8f2ff;
+}
+
+.st-mini-btn--ghost:hover:not(:disabled) {
+  background: #dbeafe;
 }
 
 .st-tone-pill {

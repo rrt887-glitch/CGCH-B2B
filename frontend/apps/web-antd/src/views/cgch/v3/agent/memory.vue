@@ -694,19 +694,41 @@ onMounted(() => {
 }
 
 .mm-mini-btn {
-  height: 26px;
-  padding: 0 10px;
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 12px;
   font-size: 12px;
   font-weight: 600;
+  line-height: 1;
   color: #3a3a3c;
+  white-space: nowrap;
   cursor: pointer;
   background: #e5e5ea;
   border: 0;
-  border-radius: 7px;
+  border-radius: 999px;
+  transition:
+    background-color 160ms ease,
+    opacity 160ms ease;
+}
+
+.mm-mini-btn:hover:not(:disabled) {
+  background: #d1d1d6;
+}
+
+.mm-mini-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
 }
 
 .mm-mini-btn--primary {
   color: #fff;
   background: #0071e3;
+}
+
+.mm-mini-btn--primary:hover:not(:disabled) {
+  background: #0066cc;
 }
 </style>
