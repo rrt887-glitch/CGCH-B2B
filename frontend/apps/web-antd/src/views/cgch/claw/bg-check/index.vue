@@ -356,13 +356,16 @@ async function apply() {
   );
 }
 
-async function remove() {
-  if (!current.value) return;
-  await deleteResearch(current.value.id);
-  current.value = undefined;
+async function remove(id?: number) {
+  const targetId = id ?? current.value?.id;
+  if (!targetId) return;
+  await deleteResearch(targetId);
+  if (current.value?.id === targetId) {
+    current.value = undefined;
+  }
   message.success('背调记录已删除');
   await loadList();
-  if (list.value[0]) await open(list.value[0].id);
+  if (!current.value && list.value[0]) await open(list.value[0].id);
 }
 
 watch(
@@ -555,42 +558,63 @@ onMounted(async () => {
             <span>{{ historyKeyword ? '没有匹配的记录' : '暂无背调记录' }}</span>
           </div>
 
-          <button
+          <div
             v-for="r in filteredList"
             :key="r.id"
-            type="button"
-            class="bgc-item"
+            class="bgc-item-wrap"
             :class="{ on: r.id === current?.id }"
-            @click="open(r.id)"
           >
-            <span
-              class="ap-crm-avatar"
-              :style="{ background: crmAvatarBg(recordTitle(r)) }"
+            <button
+              type="button"
+              class="bgc-item"
+              :class="{ on: r.id === current?.id }"
+              @click="open(r.id)"
             >
-              {{ crmInitial(recordTitle(r)) }}
-            </span>
-            <div class="min-w-0 flex-1 text-left">
-              <div class="flex items-center justify-between gap-1.5">
-                <span class="bgc-item__title">{{ recordTitle(r) }}</span>
-                <span
-                  v-if="r.status === 'running'"
-                  class="ap-crm-pill ap-crm-pill--blue"
-                >
-                  背调中
-                </span>
-                <span
-                  v-else-if="r.status === 'failed'"
-                  class="ap-crm-pill ap-crm-pill--red"
-                >
-                  失败
-                </span>
+              <span
+                class="ap-crm-avatar"
+                :style="{ background: crmAvatarBg(recordTitle(r)) }"
+              >
+                {{ crmInitial(recordTitle(r)) }}
+              </span>
+              <div class="min-w-0 flex-1 text-left">
+                <div class="flex items-center justify-between gap-1.5">
+                  <span class="bgc-item__title">{{ recordTitle(r) }}</span>
+                  <span
+                    v-if="r.status === 'running'"
+                    class="ap-crm-pill ap-crm-pill--blue"
+                  >
+                    背调中
+                  </span>
+                  <span
+                    v-else-if="r.status === 'failed'"
+                    class="ap-crm-pill ap-crm-pill--red"
+                  >
+                    失败
+                  </span>
+                </div>
+                <div class="bgc-item__sub">
+                  <span class="truncate">{{ recordSub(r) }}</span>
+                  <span>· {{ fmtDateTime(r.createTime, 'MM-DD') }}</span>
+                </div>
               </div>
-              <div class="bgc-item__sub">
-                <span class="truncate">{{ recordSub(r) }}</span>
-                <span>· {{ fmtDateTime(r.createTime, 'MM-DD') }}</span>
-              </div>
-            </div>
-          </button>
+            </button>
+            <Popconfirm
+              title="确认删除这条背调记录？"
+              ok-text="删除"
+              cancel-text="取消"
+              @confirm="remove(r.id)"
+            >
+              <button
+                type="button"
+                class="bgc-item__del"
+                aria-label="删除这条背调记录"
+                title="删除记录"
+                @click.stop
+              >
+                <IconifyIcon icon="lucide:trash-2" class="size-3.5" />
+              </button>
+            </Popconfirm>
+          </div>
         </div>
       </aside>
 
@@ -678,6 +702,16 @@ onMounted(async () => {
             >
               重新背调
             </button>
+            <Popconfirm
+              title="确认删除这条失败的背调记录？"
+              ok-text="删除"
+              cancel-text="取消"
+              @confirm="remove()"
+            >
+              <button type="button" class="bgc-banner__btn bgc-banner__btn--ghost">
+                删除
+              </button>
+            </Popconfirm>
           </div>
           <div v-else-if="current.reasonDetail" class="bgc-banner is-warn">
             <IconifyIcon icon="lucide:info" class="size-4 shrink-0" />
@@ -1367,28 +1401,71 @@ onMounted(async () => {
   color: #636366;
 }
 
-.bgc-item {
+.bgc-item-wrap {
+  position: relative;
   display: flex;
-  gap: 9px;
   align-items: center;
-  width: 100%;
-  padding: 9px;
-  cursor: pointer;
-  background: transparent;
-  border: 0;
   border-radius: 12px;
   transition:
     background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
     box-shadow 160ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-.bgc-item:hover:not(.on) {
+.bgc-item-wrap:hover:not(.on) {
   background: rgb(0 0 0 / 3.5%);
 }
 
-.bgc-item.on {
+.bgc-item-wrap.on {
   background: #f0f6ff;
   box-shadow: inset 0 0 0 1px rgb(0 113 227 / 22%);
+}
+
+.bgc-item {
+  display: flex;
+  flex: 1;
+  gap: 9px;
+  align-items: center;
+  min-width: 0;
+  padding: 9px 6px 9px 9px;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 12px;
+}
+
+.bgc-item__del {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin-right: 6px;
+  color: #636366;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  opacity: 0;
+  transition:
+    opacity 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.bgc-item-wrap:hover .bgc-item__del,
+.bgc-item-wrap:focus-within .bgc-item__del {
+  opacity: 1;
+}
+
+.bgc-item__del:hover {
+  color: #d70015;
+  background: #ffeceb;
+}
+
+@media (hover: none) {
+  .bgc-item__del {
+    opacity: 1;
+  }
 }
 
 .bgc-item__title {
@@ -1556,6 +1633,11 @@ onMounted(async () => {
 
 .bgc-banner__btn--blue {
   background: #0071e3;
+}
+
+.bgc-banner__btn--ghost {
+  color: #d70015;
+  background: rgb(255 255 255 / 88%);
 }
 
 .bgc-hero {
