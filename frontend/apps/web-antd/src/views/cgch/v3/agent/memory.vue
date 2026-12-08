@@ -257,8 +257,8 @@ onMounted(() => {
         </button>
       </div>
       <span class="inline-flex items-center gap-1 text-[11.5px] text-[#636366]">
-        <IconifyIcon icon="lucide:user-check" class="size-3.5 text-[#0071E3]" />
-        <span>单个买家的偏好与商务黑板已自动千人千面注入，无需在此重复写</span>
+        <IconifyIcon icon="lucide:user-check" class="size-3.5 shrink-0 text-[#0071E3]" />
+        <span>买家个人画像已由 CRM 商务黑板自动注入</span>
       </span>
     </div>
 
@@ -363,7 +363,7 @@ onMounted(() => {
         </p>
       </div>
 
-      <div v-else class="mm-list">
+      <TransitionGroup v-else name="mm-row" tag="div" class="mm-list">
         <div
           v-for="item in memories"
           :key="item.id"
@@ -433,7 +433,7 @@ onMounted(() => {
             </Popconfirm>
           </div>
         </div>
-      </div>
+      </TransitionGroup>
     </section>
   </div>
 </template>
@@ -474,6 +474,7 @@ onMounted(() => {
   padding: 5px 12px;
   font-size: 12px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
   color: #1d1d1f;
   background: rgb(255 255 255 / 92%);
   border: 0.5px solid rgb(60 60 67 / 10%);
@@ -653,7 +654,9 @@ onMounted(() => {
 .mm-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  overflow: hidden;
+  border: 0.5px solid rgb(60 60 67 / 8%);
+  border-radius: 13px;
 }
 
 .mm-item {
@@ -662,13 +665,46 @@ onMounted(() => {
   align-items: flex-start;
   justify-content: space-between;
   padding: 12px 14px;
-  background: #f7f8fb;
-  border-radius: 13px;
-  transition: opacity 150ms ease;
+  background: #fff;
+  transition:
+    background-color 140ms ease,
+    opacity 150ms ease;
+}
+
+.mm-item + .mm-item {
+  border-top: 0.5px solid rgb(60 60 67 / 8%);
+}
+
+.mm-item:hover {
+  background: #fafbfd;
 }
 
 .mm-item.is-off {
-  opacity: 0.55;
+  opacity: 0.52;
+}
+
+.mm-row-enter-active,
+.mm-row-leave-active {
+  transition:
+    opacity 200ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.mm-row-enter-from {
+  opacity: 0;
+  transform: translateY(-6px);
+}
+
+.mm-row-leave-to {
+  opacity: 0;
+  transform: translateX(12px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mm-row-enter-active,
+  .mm-row-leave-active {
+    transition: none;
+  }
 }
 
 .mm-icon-btn {

@@ -438,26 +438,28 @@ onMounted(async () => {
       </div>
 
       <!-- 展开查看岗位内置 SOP -->
-      <div
-        v-if="previewPresetKey"
-        class="mt-3 rounded-xl bg-[#F5F9FF] p-3.5 text-[12px] leading-relaxed text-[#3A3A3C]"
-      >
-        <div class="mb-1 flex items-center justify-between font-semibold text-[#0071E3]">
-          <span>
-            「{{ ROLE_PRESETS.find((x) => x.key === previewPresetKey)?.title }}」内置接待 SOP 预览
-          </span>
-          <button
-            type="button"
-            class="cursor-pointer border-0 bg-transparent p-0 text-[11.5px] text-[#636366] hover:text-[#1D1D1F]"
-            @click="previewPresetKey = null"
-          >
-            关闭
-          </button>
+      <Transition name="st-expand">
+        <div
+          v-if="previewPresetKey"
+          class="mt-3 rounded-xl bg-[#F5F9FF] p-3.5 text-[12px] leading-relaxed text-[#3A3A3C]"
+        >
+          <div class="mb-1 flex items-center justify-between font-semibold text-[#0071E3]">
+            <span>
+              「{{ ROLE_PRESETS.find((x) => x.key === previewPresetKey)?.title }}」内置接待 SOP 预览
+            </span>
+            <button
+              type="button"
+              class="cursor-pointer border-0 bg-transparent p-0 text-[11.5px] text-[#636366] hover:text-[#1D1D1F]"
+              @click="previewPresetKey = null"
+            >
+              关闭
+            </button>
+          </div>
+          <div class="whitespace-pre-wrap">
+            {{ ROLE_PRESETS.find((x) => x.key === previewPresetKey)?.extraInstructions }}
+          </div>
         </div>
-        <div class="whitespace-pre-wrap">
-          {{ ROLE_PRESETS.find((x) => x.key === previewPresetKey)?.extraInstructions }}
-        </div>
-      </div>
+      </Transition>
 
       <!-- 当前岗位专属「资料喂养清单」 -->
       <div class="st-feed-box">
@@ -877,9 +879,30 @@ onMounted(async () => {
   padding: 3px 10px;
   font-size: 11.5px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
   color: #0071e3;
   background: #e8f2ff;
   border-radius: 999px;
+}
+
+.st-expand-enter-active,
+.st-expand-leave-active {
+  transition:
+    opacity 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.st-expand-enter-from,
+.st-expand-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .st-expand-enter-active,
+  .st-expand-leave-active {
+    transition: none;
+  }
 }
 
 .st-preset__icon.is-amber {
@@ -916,7 +939,10 @@ onMounted(async () => {
 .st-feed-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  overflow: hidden;
+  background: #fff;
+  border: 0.5px solid rgb(60 60 67 / 8%);
+  border-radius: 12px;
 }
 
 .st-feed-row {
@@ -924,10 +950,16 @@ onMounted(async () => {
   gap: 10px;
   align-items: center;
   justify-content: space-between;
-  padding: 9px 11px;
-  background: #fff;
-  border: 0.5px solid rgb(60 60 67 / 8%);
-  border-radius: 11px;
+  padding: 10px 12px;
+  transition: background-color 140ms ease;
+}
+
+.st-feed-row + .st-feed-row {
+  border-top: 0.5px solid rgb(60 60 67 / 8%);
+}
+
+.st-feed-row:hover {
+  background: #fafbfd;
 }
 
 .st-preset {
@@ -938,17 +970,19 @@ onMounted(async () => {
   text-align: left;
   cursor: pointer;
   background: #f7f8fb;
-  border: 1.5px solid transparent;
+  border: 1px solid rgb(60 60 67 / 6%);
   border-radius: 14px;
   transition:
     background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
     border-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1),
     transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .st-preset:hover {
-  background: #f0f6ff;
+  background: #f2f7ff;
   border-color: rgb(0 113 227 / 28%);
+  box-shadow: 0 4px 12px rgb(0 113 227 / 6%);
 }
 
 .st-preset:active {
@@ -958,6 +992,7 @@ onMounted(async () => {
 .st-preset.on {
   background: #eef5ff;
   border-color: #0071e3;
+  box-shadow: 0 2px 10px rgb(0 113 227 / 10%);
 }
 
 .st-preset__icon {

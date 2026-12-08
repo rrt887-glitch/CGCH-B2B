@@ -506,7 +506,7 @@ function goStep(key: string) {
           <div class="agent__brand-name" :title="sharedAgentName">
             {{ sharedAgentName }}
           </div>
-          <div class="agent__brand-sub">AI 数字员工 · 3 步快速上岗</div>
+          <div class="agent__brand-sub">AI 数字员工 · 4 步训练上岗</div>
         </div>
       </div>
 
@@ -516,7 +516,7 @@ function goStep(key: string) {
           :style="indicatorStyle"
           aria-hidden="true"
         ></div>
-        <div class="agent__group">3 步快速上岗</div>
+        <div class="agent__group">4 步快速上岗</div>
         <button
           v-for="(s, i) in CORE_STEPS"
           :key="s.key"
@@ -572,10 +572,6 @@ function goStep(key: string) {
           </span>
           <span class="shrink-0 text-[11px] font-medium text-[#0071E3]">引擎 ›</span>
         </button>
-        <div class="agent__live-pill">
-          <span class="agent__live-dot"></span>
-          <span>改动实时生效 · 右侧随时测试</span>
-        </div>
       </div>
     </aside>
 
@@ -587,7 +583,7 @@ function goStep(key: string) {
         <!-- 顶部 AI 上岗就绪度条 -->
         <div class="agent__ready-bar">
           <div class="flex flex-wrap items-center gap-2">
-            <span class="text-[12px] font-bold text-[#1D1D1F]">
+            <span class="text-[12px] font-bold text-[#1D1D1F] tabular-nums">
               上岗就绪度 {{ readyCount }}/3
             </span>
             <button
@@ -633,9 +629,11 @@ function goStep(key: string) {
           </button>
         </div>
       </div>
-      <div :key="step.key" class="agent__view">
-        <component :is="step.view" />
-      </div>
+      <Transition name="agent-stage" mode="out-in">
+        <div :key="step.key" class="agent__view">
+          <component :is="step.view" />
+        </div>
+      </Transition>
 
       <!-- 窄屏悬浮模拟测试按钮 -->
       <button
@@ -896,6 +894,40 @@ function goStep(key: string) {
   display: flex;
   height: 100%;
   min-height: 0;
+}
+
+.agent ::selection {
+  color: #1d1d1f;
+  background: rgb(0 113 227 / 16%);
+}
+
+.agent :focus-visible {
+  outline: 2px solid rgb(0 113 227 / 45%);
+  outline-offset: 2px;
+}
+
+.agent-stage-enter-active,
+.agent-stage-leave-active {
+  transition:
+    opacity 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.agent-stage-enter-from {
+  opacity: 0;
+  transform: translateY(6px);
+}
+
+.agent-stage-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-stage-enter-active,
+  .agent-stage-leave-active {
+    transition: none;
+  }
 }
 
 .agent__rail {
