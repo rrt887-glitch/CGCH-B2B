@@ -820,7 +820,7 @@ onMounted(async () => {
                   title="确认删除这份背调报告？"
                   ok-text="删除"
                   cancel-text="取消"
-                  @confirm="remove"
+                  @confirm="remove()"
                 >
                   <button type="button" class="bgc-btn bgc-btn--danger">
                     <IconifyIcon icon="lucide:trash-2" class="size-3.5" />

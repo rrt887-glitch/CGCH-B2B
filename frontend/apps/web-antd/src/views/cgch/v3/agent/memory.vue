@@ -1,0 +1,583 @@
+<script lang="ts" setup>
+/**
+ * 步骤 4 · 调教与长期记忆（像教新员工一样用对话持续调教 AI）：
+ * 1. 对话式纠偏框：直接用大白话告诉 AI 哪里答得不好、以后该怎么回，AI 立刻确认并永久写入长期记忆；
+ * 2. 长期记忆清单：透明展示 AI 已记住的全部纠偏经验，支持随时编辑、启停或删除。
+ */
+import type { ChannelAiApi } from '#/api/channel/ai';
+
+import { computed, onMounted, ref } from 'vue';
+
+import { IconifyIcon } from '@vben/icons';
+
+import { Input, message, Popconfirm, Switch } from 'ant-design-vue';
+
+import {
+  deleteKnowledge,
+  getKnowledgeList,
+  saveKnowledge,
+} from '#/api/channel/ai';
+
+import { sharedAgentName } from './use-settings';
+
+const MEMORY_PREFIX = '【长期记忆】';
+
+const loading = ref(false);
+const saving = ref(false);
+const memories = ref<ChannelAiApi.Knowledge[]>([]);
+const teachInput = ref('');
+const editingId = ref<number | null>(null);
+const editDraft = ref('');
+
+interface CoachTurn {
+  role: 'ai' | 'user';
+  text: string;
+}
+const coachLog = ref<CoachTurn[]>([]);
+
+const QUICK_EXAMPLES = [
+  '以后客户问有没有折扣，不要直接拒绝，先问清楚预计采购量和目标交期再回复。',
+  '欧美客户问生产交期统一回复 15-20 天，不要随便承诺 7 天发货。',
+  '我们不接 100 件以下的零售散单，遇到小单礼貌说明 MOQ 为 100 件，并推荐样品试单方案。',
+];
+
+const isMemoryItem = (k: ChannelAiApi.Knowledge) =>
+  k.category === 'memory' || (k.title || '').startsWith(MEMORY_PREFIX);
+
+const activeCount = computed(
+  () => memories.value.filter((m) => m.enabled !== false).length,
+);
+
+async function loadMemories() {
+  loading.value = true;
+  try {
+    const list = await getKnowledgeList('faq');
+    memories.value = list.filter(isMemoryItem).reverse();
+  } finally {
+    loading.value = false;
+  }
+}
+
+async function teach(presetText?: string) {
+  const raw = (presetText ?? teachInput.value).trim();
+  if (!raw || saving.value) return;
+  saving.value = true;
+  teachInput.value = '';
+  coachLog.value.push({ role: 'user', text: raw });
+  try {
+    const shortTitle =
+      raw.length > 26 ? `${raw.slice(0, 26)}…` : raw;
+    await saveKnowledge({
+      type: 'faq',
+      category: 'memory',
+      title: `${MEMORY_PREFIX}${shortTitle}`,
+      content: raw,
+      enabled: true,
+    });
+    coachLog.value.push({
+      role: 'ai',
+      text: `好的，我已将这条经验记入长期记忆！接下来在 WhatsApp、外贸邮件和右侧模拟测试中，我都会严格按你的要求执行。`,
+    });
+    message.success('已记入 AI 长期记忆');
+    await loadMemories();
+  } catch {
+    teachInput.value = raw;
+    coachLog.value.pop();
+  } finally {
+    saving.value = false;
+  }
+}
+
+async function toggleMemory(item: ChannelAiApi.Knowledge, enabled: boolean) {
+  const prev = item.enabled;
+  item.enabled = enabled;
+  try {
+    await saveKnowledge({ ...item, enabled });
+    message.success(enabled ? '已启用该条记忆' : '已暂停该条记忆');
+  } catch {
+    item.enabled = prev;
+  }
+}
+
+function startEdit(item: ChannelAiApi.Knowledge) {
+  editingId.value = item.id ?? null;
+  editDraft.value = item.content;
+}
+
+async function saveEdit(item: ChannelAiApi.Knowledge) {
+  const next = editDraft.value.trim();
+  if (!next) {
+    message.warning('记忆内容不能为空');
+    return;
+  }
+  const shortTitle = next.length > 26 ? `${next.slice(0, 26)}…` : next;
+  await saveKnowledge({
+    ...item,
+    title: `${MEMORY_PREFIX}${shortTitle}`,
+    content: next,
+  });
+  editingId.value = null;
+  message.success('长期记忆已更新');
+  await loadMemories();
+}
+
+async function removeMemory(id?: number) {
+  if (!id) return;
+  await deleteKnowledge(id);
+  message.success('已忘掉该条记忆');
+  await loadMemories();
+}
+
+function onKeydown(e: KeyboardEvent) {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    void teach();
+  }
+}
+
+onMounted(() => {
+  void loadMemories();
+});
+</script>
+
+<template>
+  <div class="mm">
+    <header class="mm__head">
+      <div>
+        <h2 class="mm__title">调教与长期记忆</h2>
+        <p class="mm__sub">
+          觉得 {{ sharedAgentName }} 某句话答得不好？直接用大白话告诉 TA，记入长期记忆后全渠道永久生效
+        </p>
+      </div>
+      <span class="mm__badge">
+        <IconifyIcon icon="lucide:brain" class="size-3.5 text-[#0071E3]" />
+        <span>已记住 {{ activeCount }} 条实战经验</span>
+      </span>
+    </header>
+
+    <!-- 上半区：对话式叮嘱 AI -->
+    <section class="mm-card">
+      <div class="mm-card__head">
+        <b>直接跟 {{ sharedAgentName }} 说话教它</b>
+        <small>像带新业务员一样纠正话术、补充规矩或禁区，回车即永久记住</small>
+      </div>
+
+      <!-- 快捷示例 -->
+      <div class="mm-examples">
+        <span class="text-[11.5px] font-medium text-[#636366]">试试这样教：</span>
+        <button
+          v-for="(ex, i) in QUICK_EXAMPLES"
+          :key="i"
+          type="button"
+          class="mm-example-pill"
+          :disabled="saving"
+          @click="teachInput = ex"
+        >
+          {{ ex }}
+        </button>
+      </div>
+
+      <!-- 本次对话反馈流 -->
+      <div v-if="coachLog.length" class="mm-chat">
+        <div
+          v-for="(turn, idx) in coachLog"
+          :key="idx"
+          class="mm-turn"
+          :class="turn.role === 'user' ? 'is-user' : 'is-ai'"
+        >
+          <div class="mm-bubble">{{ turn.text }}</div>
+        </div>
+      </div>
+
+      <!-- 对话输入框 -->
+      <div class="mm-composer">
+        <textarea
+          v-model="teachInput"
+          rows="2"
+          class="mm-input"
+          placeholder="例如：以后客户问付款方式，首单坚持 30% T/T 定金 + 70% 见提单复印件，不要答应 OA 账期…"
+          :disabled="saving"
+          @keydown="onKeydown"
+        ></textarea>
+        <button
+          type="button"
+          class="mm-send"
+          :disabled="!teachInput.trim() || saving"
+          @click="teach()"
+        >
+          <IconifyIcon
+            :icon="saving ? 'lucide:loader-2' : 'lucide:sparkles'"
+            class="size-3.5"
+            :class="{ 'animate-spin': saving }"
+          />
+          <span>{{ saving ? '记忆中…' : '记住这条' }}</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- 下半区：已记住的长期经验清单 -->
+    <section class="mm-card">
+      <div class="mm-card__head flex items-center justify-between gap-2">
+        <div>
+          <b>AI 已记住的长期经验（{{ memories.length }}）</b>
+          <small>所有开启状态的记忆都会在 WhatsApp、邮件和右侧模拟测试中自动生效</small>
+        </div>
+      </div>
+
+      <div v-if="!loading && memories.length === 0" class="mm-empty">
+        <IconifyIcon icon="lucide:brain-circuit" class="size-7 text-[#0071E3] opacity-70" />
+        <div class="mt-2 text-[13.5px] font-semibold text-[#1D1D1F]">
+          还没有调教记录
+        </div>
+        <p class="mt-1 text-[12px] text-[#636366]">
+          在上方输入框告诉 AI 一条你的业务规矩，或在右侧模拟测试中点击任意 AI 回复下方的「纠正并记住」即可沉淀经验。
+        </p>
+      </div>
+
+      <div v-else class="mm-list">
+        <div
+          v-for="item in memories"
+          :key="item.id"
+          class="mm-item"
+          :class="{ 'is-off': item.enabled === false }"
+        >
+          <div class="min-w-0 flex-1">
+            <template v-if="editingId === item.id">
+              <Input.TextArea
+                v-model:value="editDraft"
+                :rows="2"
+                :maxlength="500"
+              />
+              <div class="mt-2 flex gap-2">
+                <button
+                  type="button"
+                  class="mm-mini-btn mm-mini-btn--primary"
+                  @click="saveEdit(item)"
+                >
+                  保存修改
+                </button>
+                <button
+                  type="button"
+                  class="mm-mini-btn"
+                  @click="editingId = null"
+                >
+                  取消
+                </button>
+              </div>
+            </template>
+            <template v-else>
+              <div class="text-[13px] leading-relaxed text-[#1D1D1F]">
+                {{ item.content }}
+              </div>
+            </template>
+          </div>
+
+          <div class="flex shrink-0 items-center gap-2">
+            <Switch
+              size="small"
+              :checked="item.enabled !== false"
+              @change="(v: any) => toggleMemory(item, Boolean(v))"
+            />
+            <button
+              type="button"
+              class="mm-icon-btn"
+              title="编辑记忆"
+              aria-label="编辑记忆"
+              @click="startEdit(item)"
+            >
+              <IconifyIcon icon="lucide:pencil" class="size-3.5" />
+            </button>
+            <Popconfirm
+              title="让 AI 忘掉这条长期记忆？"
+              ok-text="删除"
+              cancel-text="取消"
+              @confirm="removeMemory(item.id)"
+            >
+              <button
+                type="button"
+                class="mm-icon-btn mm-icon-btn--danger"
+                title="删除记忆"
+                aria-label="删除记忆"
+              >
+                <IconifyIcon icon="lucide:trash-2" class="size-3.5" />
+              </button>
+            </Popconfirm>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+</template>
+
+<style scoped>
+.mm {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.mm__head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
+.mm__title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  color: #1d1d1f;
+  letter-spacing: -0.015em;
+}
+
+.mm__sub {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: #636366;
+}
+
+.mm__badge {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  padding: 5px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #1d1d1f;
+  background: rgb(255 255 255 / 92%);
+  border: 0.5px solid rgb(60 60 67 / 10%);
+  border-radius: 999px;
+}
+
+.mm-card {
+  padding: 18px 20px;
+  background: #fff;
+  border: 0.5px solid rgb(60 60 67 / 9%);
+  border-radius: 18px;
+  box-shadow: var(--ap-shadow-rest);
+}
+
+.mm-card__head {
+  margin-bottom: 12px;
+}
+
+.mm-card__head b {
+  display: block;
+  font-size: 14.5px;
+  font-weight: 700;
+  color: #1d1d1f;
+}
+
+.mm-card__head small {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: #636366;
+}
+
+.mm-examples {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.mm-example-pill {
+  padding: 7px 11px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #3a3a3c;
+  text-align: left;
+  cursor: pointer;
+  background: #f7f8fb;
+  border: 0.5px solid rgb(60 60 67 / 8%);
+  border-radius: 10px;
+  transition:
+    background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 150ms ease;
+}
+
+.mm-example-pill:hover {
+  color: #0071e3;
+  background: #eef5ff;
+  border-color: rgb(0 113 227 / 24%);
+}
+
+.mm-chat {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  margin-bottom: 12px;
+  background: #f5f5f7;
+  border-radius: 14px;
+}
+
+.mm-turn {
+  display: flex;
+}
+
+.mm-turn.is-user {
+  justify-content: flex-end;
+}
+
+.mm-bubble {
+  max-width: 85%;
+  padding: 8px 12px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  border-radius: 13px;
+}
+
+.mm-turn.is-user .mm-bubble {
+  color: #fff;
+  background: #0071e3;
+  border-bottom-right-radius: 4px;
+}
+
+.mm-turn.is-ai .mm-bubble {
+  color: #1d1d1f;
+  background: #fff;
+  border-bottom-left-radius: 4px;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 5%);
+}
+
+.mm-composer {
+  display: flex;
+  gap: 10px;
+  align-items: flex-end;
+  padding: 10px 12px;
+  background: #f7f8fb;
+  border: 0.5px solid rgb(60 60 67 / 12%);
+  border-radius: 14px;
+  transition:
+    border-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.mm-composer:focus-within {
+  background: #fff;
+  border-color: rgb(0 113 227 / 45%);
+  box-shadow: 0 0 0 3px rgb(0 113 227 / 14%);
+}
+
+.mm-input {
+  flex: 1;
+  min-width: 0;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  color: #1d1d1f;
+  resize: none;
+  background: transparent;
+  border: 0;
+  outline: none;
+}
+
+.mm-input::placeholder {
+  color: #636366;
+}
+
+.mm-send {
+  display: inline-flex;
+  flex: none;
+  gap: 5px;
+  align-items: center;
+  height: 32px;
+  padding: 0 14px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #fff;
+  cursor: pointer;
+  background: #0071e3;
+  border: 0;
+  border-radius: 999px;
+  transition:
+    background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 120ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 150ms ease;
+}
+
+.mm-send:hover:not(:disabled) {
+  background: #0066cc;
+}
+
+.mm-send:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.mm-send:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.mm-empty {
+  padding: 28px 16px;
+  text-align: center;
+  background: #f7f8fb;
+  border-radius: 14px;
+}
+
+.mm-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mm-item {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: 12px 14px;
+  background: #f7f8fb;
+  border-radius: 13px;
+  transition: opacity 150ms ease;
+}
+
+.mm-item.is-off {
+  opacity: 0.55;
+}
+
+.mm-icon-btn {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  color: #636366;
+  cursor: pointer;
+  background: #fff;
+  border: 0.5px solid rgb(60 60 67 / 10%);
+  border-radius: 7px;
+}
+
+.mm-icon-btn:hover {
+  color: #0071e3;
+  background: #eef5ff;
+}
+
+.mm-icon-btn--danger:hover {
+  color: #d70015;
+  background: #ffeceb;
+}
+
+.mm-mini-btn {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #3a3a3c;
+  cursor: pointer;
+  background: #e5e5ea;
+  border: 0;
+  border-radius: 7px;
+}
+
+.mm-mini-btn--primary {
+  color: #fff;
+  background: #0071e3;
+}
+</style>

@@ -64,6 +64,13 @@ const CORE_STEPS = [
     icon: 'lucide:shield-check',
     view: lazy(() => import('./safety.vue')),
   },
+  {
+    key: 'memory',
+    label: '调教与记忆',
+    sub: '对话纠偏、越用越懂你',
+    icon: 'lucide:brain',
+    view: lazy(() => import('./memory.vue')),
+  },
 ];
 
 const ADVANCED_STEP = {
@@ -91,6 +98,11 @@ const SUGGESTIONS: Record<string, string[]> = {
     'I want to talk to a real person.',
     'Please send me a sample.',
     'I am very disappointed with the last order.',
+  ],
+  memory: [
+    'Can you give me a 20% discount for 50 pcs?',
+    'Can you ship within 5 days to Germany?',
+    'What payment terms do you accept?',
   ],
   advanced: [
     'Hi, can you share the price list for 500 pcs?',

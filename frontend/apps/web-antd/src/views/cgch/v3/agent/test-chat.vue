@@ -9,7 +9,7 @@ import { IconifyIcon } from '@vben/icons';
 
 import { message, Tooltip } from 'ant-design-vue';
 
-import { getAiConfig, testAgentReply } from '#/api/channel/ai';
+import { getAiConfig, saveKnowledge, testAgentReply } from '#/api/channel/ai';
 
 import { sharedAgentName } from './use-settings';
 
@@ -20,6 +20,7 @@ interface Msg {
   content: string;
   note?: string;
   noteKind?: 'files' | 'forbidden' | 'handoff';
+  corrected?: boolean;
 }
 
 const channel = ref<'mail' | 'whatsapp'>('whatsapp');
@@ -31,6 +32,32 @@ const msgs = computed(() => msgsByChannel[channel.value]);
 const text = ref('');
 const sending = ref(false);
 const box = ref<HTMLElement>();
+const correctingIdx = ref<number | null>(null);
+const correctionText = ref('');
+const savingCorrection = ref(false);
+
+async function submitCorrection(idx: number) {
+  const rule = correctionText.value.trim();
+  if (!rule || savingCorrection.value) return;
+  savingCorrection.value = true;
+  try {
+    const targetMsg = msgs.value[idx];
+    const shortTitle = rule.length > 26 ? `${rule.slice(0, 26)}…` : rule;
+    await saveKnowledge({
+      type: 'faq',
+      category: 'memory',
+      title: `【长期记忆】${shortTitle}`,
+      content: rule,
+      enabled: true,
+    });
+    if (targetMsg) targetMsg.corrected = true;
+    correctingIdx.value = null;
+    correctionText.value = '';
+    message.success('已记入 AI 长期记忆，再问一次即可验证新效果');
+  } finally {
+    savingCorrection.value = false;
+  }
+}
 
 getAiConfig()
   .then((c) => {
@@ -216,6 +243,49 @@ async function scroll() {
               class="mt-0.5 size-3.5 shrink-0"
             />
             <span>{{ m.note }}</span>
+          </div>
+
+          <!-- 回复不满意？原地纠正并写入长期记忆 -->
+          <div v-if="m.role === 'assistant' && m.content" class="mt-2 border-t border-black/[0.06] pt-1.5">
+            <div v-if="correctingIdx === i" class="flex flex-col gap-1.5">
+              <textarea
+                v-model="correctionText"
+                rows="2"
+                class="w-full resize-none rounded-lg border border-solid border-[#0071E3]/30 bg-[#F7F8FB] px-2 py-1.5 text-[12px] text-[#1D1D1F] outline-none"
+                placeholder="告诉 AI 这条哪里不对、下次该怎么回…"
+                :disabled="savingCorrection"
+              ></textarea>
+              <div class="flex justify-end gap-1.5">
+                <button
+                  type="button"
+                  class="cursor-pointer rounded-md border-0 bg-[#F2F2F7] px-2 py-0.5 text-[11px] font-medium text-[#3A3A3C]"
+                  @click="correctingIdx = null; correctionText = ''"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  class="cursor-pointer rounded-md border-0 bg-[#0071E3] px-2.5 py-0.5 text-[11px] font-semibold text-white disabled:opacity-50"
+                  :disabled="!correctionText.trim() || savingCorrection"
+                  @click="submitCorrection(i)"
+                >
+                  {{ savingCorrection ? '记忆中…' : '记住并生效' }}
+                </button>
+              </div>
+            </div>
+            <div v-else class="flex items-center justify-between">
+              <span v-if="m.corrected" class="text-[11px] font-medium text-[#1E7E34]">
+                ✓ 已记入长期记忆
+              </span>
+              <button
+                type="button"
+                class="ml-auto inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-[11px] font-medium text-[#636366] hover:text-[#0071E3]"
+                @click="correctingIdx = i; correctionText = ''"
+              >
+                <IconifyIcon icon="lucide:pencil-line" class="size-3" />
+                <span>{{ m.corrected ? '补充纠偏' : '不满意？纠正并记住' }}</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>
