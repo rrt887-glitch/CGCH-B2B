@@ -472,12 +472,13 @@ onMounted(async () => {
         </div>
 
         <!-- 30 秒官网一键建库 -->
-        <div class="mb-3 flex flex-wrap items-center gap-2 rounded-xl bg-white p-2.5 ring-1 ring-black/[0.06]">
+        <div class="st-site-bar">
           <IconifyIcon icon="lucide:globe" class="size-4 shrink-0 text-[#0071E3]" />
           <Input
             v-model:value="websiteUrl"
+            :bordered="false"
             size="small"
-            class="min-w-[180px] flex-1"
+            class="min-w-[160px] flex-1 !px-1 text-[12.5px]"
             placeholder="贴入公司官网 / 独立站链接（如 https://yourfactory.com），30 秒自动建库"
             :disabled="bootstrappingSite"
             @press-enter="runWebsiteBootstrap"
@@ -891,6 +892,25 @@ onMounted(async () => {
   margin-top: 14px;
   background: #f7f8fb;
   border-radius: 14px;
+}
+
+.st-site-bar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 5px 5px 5px 12px;
+  margin-bottom: 10px;
+  background: #fff;
+  border: 0.5px solid rgb(60 60 67 / 12%);
+  border-radius: 999px;
+  transition:
+    border-color 160ms ease,
+    box-shadow 160ms ease;
+}
+
+.st-site-bar:focus-within {
+  border-color: #0071e3;
+  box-shadow: 0 0 0 3px rgb(0 113 227 / 12%);
 }
 
 .st-feed-list {

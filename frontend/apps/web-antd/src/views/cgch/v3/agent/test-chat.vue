@@ -227,21 +227,6 @@ async function scroll() {
       </div>
 
       <div class="tc__controls">
-        <Tooltip title="自动模拟砍价、急单、索要证书 3 个外贸高压询盘，快速检验 AI 上岗表现">
-          <button
-            type="button"
-            class="tc__check-btn"
-            :disabled="sending || checkingStep > 0"
-            @click="runReadinessCheck"
-          >
-            <IconifyIcon
-              :icon="checkingStep > 0 ? 'lucide:loader-2' : 'lucide:shield-check'"
-              class="size-3.5"
-              :class="{ 'animate-spin': checkingStep > 0 }"
-            />
-            <span>{{ checkingStep > 0 ? `体检 ${checkingStep}/3` : '上岗体检' }}</span>
-          </button>
-        </Tooltip>
         <div class="tc__seg">
           <button
             type="button"
@@ -271,6 +256,26 @@ async function scroll() {
         </Tooltip>
       </div>
     </header>
+
+    <!-- 上岗体检子条（独立一行，不挤压顶栏助手名称） -->
+    <div class="tc__subbar">
+      <span class="min-w-0 truncate text-[11.5px] text-[#636366]">
+        自动模拟砍价、急单、要证书 3 项外贸高压场景
+      </span>
+      <button
+        type="button"
+        class="tc__check-btn shrink-0"
+        :disabled="sending || checkingStep > 0"
+        @click="runReadinessCheck"
+      >
+        <IconifyIcon
+          :icon="checkingStep > 0 ? 'lucide:loader-2' : 'lucide:shield-check'"
+          class="size-3.5"
+          :class="{ 'animate-spin': checkingStep > 0 }"
+        />
+        <span>{{ checkingStep > 0 ? `体检 ${checkingStep}/3` : '一键上岗体检' }}</span>
+      </button>
+    </div>
 
     <!-- 对话区 -->
     <div ref="box" class="tc__body">
@@ -537,16 +542,29 @@ async function scroll() {
   display: inline-flex;
   gap: 4px;
   align-items: center;
+  justify-content: center;
   height: 26px;
-  padding: 0 9px;
+  padding: 0 10px;
   font-size: 11.5px;
   font-weight: 600;
+  line-height: 1;
   color: #0071e3;
+  white-space: nowrap;
   cursor: pointer;
   background: rgb(0 113 227 / 9%);
   border: 0;
   border-radius: 999px;
   transition: background-color var(--ap-dur-fast);
+}
+
+.tc__subbar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 14px;
+  background: #f9fafc;
+  border-bottom: 0.5px solid rgb(60 60 67 / 8%);
 }
 
 .tc__check-btn:hover:not(:disabled) {
