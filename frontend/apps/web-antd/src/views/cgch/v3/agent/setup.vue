@@ -44,7 +44,7 @@ const ROLE_PRESETS = [
     key: 'oem',
     title: '外贸工厂业务员',
     tag: 'OEM / ODM',
-    desc: '专业严谨，按标准工厂 SOP 接定制询盘：先摸需求与认证 → 推匹配方案 → 引导寄样/报价。',
+    desc: '专业严谨，按工厂标准流程接定制询盘：先摸需求与认证 → 推匹配方案 → 引导寄样/报价。',
     icon: 'lucide:factory',
     tint: 'blue',
     agentName: 'Alex (Export Sales)',
@@ -348,7 +348,7 @@ onMounted(async () => {
       <div>
         <h2 class="st__title">第 1 步 · 选岗位定人设</h2>
         <p class="st__sub">
-          先选一个贴合业务的外贸岗位包，系统自动配好接待 SOP、性格与核心能力，所有改动实时保存
+          先选一个贴合业务的外贸岗位包，系统自动配好接待流程、性格与核心能力，所有改动实时保存
         </p>
       </div>
       <span class="st__autosave">
@@ -389,7 +389,7 @@ onMounted(async () => {
     <section class="st-card">
       <div class="st-card__head flex flex-wrap items-center justify-between gap-2">
         <div>
-          <b>深度岗位预设（内置专业外贸 SOP 与全套参数）</b>
+          <b>深度岗位预设（内置专业外贸接待流程与全套参数）</b>
           <small>一键套用即可拥有资深外贸老兵的接待逻辑，下方所有参数后期随时可微调</small>
         </div>
         <span class="st-maturity">
@@ -425,7 +425,7 @@ onMounted(async () => {
               class="cursor-pointer border-0 bg-transparent p-0 text-[11.5px] font-semibold text-[#0071E3] hover:underline"
               @click.stop="previewPresetKey = previewPresetKey === p.key ? null : p.key"
             >
-              {{ previewPresetKey === p.key ? '收起 SOP' : '查看 SOP' }}
+              {{ previewPresetKey === p.key ? '收起流程' : '查看接待流程' }}
             </button>
           </div>
         </div>
@@ -439,7 +439,7 @@ onMounted(async () => {
         >
           <div class="mb-1 flex items-center justify-between font-semibold text-[#0071E3]">
             <span>
-              「{{ ROLE_PRESETS.find((x) => x.key === previewPresetKey)?.title }}」内置接待 SOP 预览
+              「{{ ROLE_PRESETS.find((x) => x.key === previewPresetKey)?.title }}」内置接待流程预览
             </span>
             <button
               type="button"
@@ -685,7 +685,7 @@ onMounted(async () => {
           </span>
           <div class="min-w-0 flex-1">
             <b>尚未配置联网搜索密钥（Tavily）</b>
-            <p>配置后即可全网反查买家电话、邮箱与 403 反爬官网</p>
+            <p>配置后即可全网反查买家电话、邮箱与受限官网背景</p>
           </div>
           <button
             type="button"

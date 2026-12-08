@@ -45,7 +45,7 @@ const ITEMS = [
   {
     key: 'wake',
     label: '客户唤醒',
-    sub: '沉睡老客千人千面激活',
+    sub: '沉睡老客一对一定制激活',
     icon: 'lucide:mail-check',
     tint: 'green',
     view: lazy(() => import('#/views/cgch/claw/reactivate/index.vue')),

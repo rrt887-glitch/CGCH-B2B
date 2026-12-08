@@ -225,7 +225,7 @@ const PROVIDERS = [
       { value: 'deepseek-r1-250120', label: 'deepseek-r1（火山托管深度思考）' },
       { value: '', label: '留空（复用极速主模型）' },
     ],
-    embedModels: [{ value: '', label: '留空（或填入接入点 Endpoint ID）' }],
+    embedModels: [{ value: '', label: '留空（或填入接入点 ID）' }],
   },
   {
     label: '智谱 GLM',
@@ -582,7 +582,7 @@ function goStep(key: string) {
         <button
           type="button"
           class="mb-2 flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-solid border-black/[0.07] bg-white/80 px-3 py-2 text-left text-[12px] transition hover:border-[#0071E3]/40 hover:bg-white"
-          title="查看或更换租户接入的大模型与双档引擎"
+          title="查看或更换 AI 模型设置"
           @click="openModelDrawer"
         >
           <span class="min-w-0 truncate">
@@ -839,7 +839,7 @@ function goStep(key: string) {
         </div>
 
         <div>
-          <div class="mb-1.5 font-medium text-[#1D1D1F]">向量模型（知识库语义检索，可留空）</div>
+          <div class="mb-1.5 font-medium text-[#1D1D1F]">知识库增强检索模型（可留空）</div>
           <AutoComplete
             v-model:value="modelForm.embeddingModel"
             class="w-full"
@@ -876,7 +876,7 @@ function goStep(key: string) {
             autocomplete="new-password"
           />
           <div class="mt-1.5 text-[11.5px] leading-relaxed text-[#636366]">
-            开启后，深度背调遇到官网 403 反爬、或仅提供电话/邮箱时，AI 将自动全网反查企业背景与海关记录。
+            开启后，深度背调遇到无法直接访问的官网、或仅提供电话/邮箱时，AI 将自动全网反查企业背景与海关记录。
           </div>
         </div>
 

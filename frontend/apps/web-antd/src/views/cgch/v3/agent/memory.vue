@@ -66,7 +66,7 @@ function parseMemoryMeta(k: ChannelAiApi.Knowledge) {
   const topicMatch = t.match(/^【(?:红线|场景)·([^】]+)】/);
   const topic = topicMatch?.[1] || '';
   return {
-    tierLabel: isScenario ? '场景按需召回' : '全局红线',
+    tierLabel: isScenario ? '特定场景' : '通用规矩',
     isScenario,
     topic,
   };
@@ -74,18 +74,6 @@ function parseMemoryMeta(k: ChannelAiApi.Knowledge) {
 
 const activeCount = computed(
   () => memories.value.filter((m) => m.enabled !== false).length,
-);
-const globalCount = computed(
-  () =>
-    memories.value.filter(
-      (m) => m.enabled !== false && !parseMemoryMeta(m).isScenario,
-    ).length,
-);
-const scenarioCount = computed(
-  () =>
-    memories.value.filter(
-      (m) => m.enabled !== false && parseMemoryMeta(m).isScenario,
-    ).length,
 );
 
 async function loadMemories() {
@@ -123,16 +111,16 @@ async function teach(presetText?: string) {
           ? await teachMemory(raw)
           : await teachMyMemory(raw);
       const actionTag =
-        res.action === 'UPDATE' ? '已自动更新覆盖旧规矩' : '已新增记入活笔记本';
+        res.action === 'UPDATE' ? '已更新这条规矩' : '已记住这条规矩';
       const tierTag =
-        res.tier === 'SCENARIO' ? '场景按需召回' : '全局红线必带';
+        res.tier === 'SCENARIO' ? '特定场景' : '通用规矩';
       replyText =
         res.reply ||
         `${actionTag}（${res.topic || '业务规范'} · ${tierTag}）：${res.rule}`;
       message.success(
         res.action === 'UPDATE'
-          ? `已自动覆盖冲突旧记忆（${res.topic}）`
-          : `已记入${tierTag}（${res.topic}）`,
+          ? `已更新这条业务规矩（${res.topic}）`
+          : `已记住这条规矩（${res.topic}）`,
       );
     } catch {
       // 兼容远端尚未部署 /memory/teach 时的平滑降级
@@ -260,9 +248,7 @@ onMounted(() => {
       </div>
       <span class="mm__badge">
         <IconifyIcon icon="lucide:brain" class="size-3.5 text-[#0071E3]" />
-        <span>
-          活记忆 {{ activeCount }} 条（红线 {{ globalCount }} · 场景 {{ scenarioCount }}）
-        </span>
+        <span>已记住 {{ activeCount }} 条规矩</span>
       </span>
     </header>
 
@@ -296,7 +282,7 @@ onMounted(() => {
       </div>
       <span class="inline-flex items-center gap-1 text-[11.5px] text-[#636366]">
         <IconifyIcon icon="lucide:user-check" class="size-3.5 shrink-0 text-[#0071E3]" />
-        <span>买家个人画像已由 CRM 商务黑板自动注入</span>
+        <span>单个买家的跟进备注会自动同步，无需在此重复填写</span>
       </span>
     </div>
 
@@ -364,9 +350,9 @@ onMounted(() => {
     <section class="mm-card">
       <div class="mm-card__head flex flex-wrap items-center justify-between gap-2">
         <div>
-          <b>AI 活笔记本（{{ memories.length }} · 无限存储）</b>
+          <b>已记住的业务规矩（{{ memories.length }}）</b>
           <small>
-            每次教 AI 自动去重与覆盖冲突旧规矩：全局红线每轮必带，细分场景带双语关键词按需召回
+            新教的规矩会自动更新旧说法，后续在 WhatsApp 和邮件回复中自动生效
           </small>
         </div>
         <Popconfirm

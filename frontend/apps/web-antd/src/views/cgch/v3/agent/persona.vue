@@ -322,7 +322,7 @@ onMounted(async () => {
           <IconifyIcon icon="lucide:languages" class="size-5" />
         </span>
         <div class="min-w-0">
-          <div class="ps-card__title">默认兜底语言</div>
+          <div class="ps-card__title">默认回复语言</div>
           <div class="ps-card__desc">
             {{ name }} 支持 92 种语言自动识别并按买家母语回复；仅当无法判断语种时使用此语言。
           </div>

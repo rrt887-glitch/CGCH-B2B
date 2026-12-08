@@ -1603,8 +1603,8 @@ async function submitCorrectMemory() {
       const res = await teachMemory(fullContent);
       message.success(
         res.action === 'UPDATE'
-          ? `已自动覆盖冲突旧记忆（${res.topic}），后续全渠道自动遵守`
-          : `已记入 AI ${res.tier === 'SCENARIO' ? '场景记忆' : '全局红线'}（${res.topic}）`,
+          ? `已更新这条业务规矩（${res.topic}），后续全渠道自动遵守`
+          : `已记住这条规矩（${res.topic}），后续全渠道自动遵守`,
       );
     } catch {
       await saveKnowledge({
@@ -3047,7 +3047,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                 :title="
                   live
                     ? '实时推送已连接，新消息会立即出现'
-                    : '实时推送未连接，正在自动重连；期间每 10 秒刷新兜底'
+                    : '消息连接恢复中，将自动刷新最新消息'
                 "
               >
                 <span
@@ -4969,7 +4969,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
             show-count
           />
           <div class="mt-1 text-[11.5px] text-[#636366]">
-            保存后会写入「AI 助手 → 调教与记忆」，跨语种自动生效（中文教规则、英文回复同样遵守）。
+            保存后会自动生效，回复外语客户时也会严格遵守。
           </div>
         </div>
       </div>

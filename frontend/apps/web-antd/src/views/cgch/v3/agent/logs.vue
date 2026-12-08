@@ -31,7 +31,7 @@ const columns = [
   { title: '状态', key: 'status', width: 85 },
   { title: '原因', key: 'reason', width: 200 },
   { title: '回复内容', key: 'content' },
-  { title: 'Token', key: 'tokens', width: 85 },
+  { title: 'AI 用量', key: 'tokens', width: 85 },
 ];
 
 async function loadLogs() {
@@ -56,7 +56,7 @@ onMounted(() => {
       <div>
         <h3 class="lg-title">AI 回复与起草日志</h3>
         <p class="lg-sub">
-          追踪 AI 在 WhatsApp 和邮件中自动发出或留存草稿的每一条记录与 Token 消耗
+          追踪 AI 在 WhatsApp 和邮件中自动发出或留存草稿的每一条记录与用量
         </p>
       </div>
       <Button size="small" :loading="loading" @click="loadLogs">

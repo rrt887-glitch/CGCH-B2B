@@ -126,8 +126,8 @@ async function submitCorrection(idx: number) {
       const res = await teachMemory(rule);
       message.success(
         res.action === 'UPDATE'
-          ? `已自动覆盖冲突旧记忆（${res.topic}），再问一次即可验证`
-          : `已记入${res.tier === 'SCENARIO' ? '场景记忆' : '全局红线'}（${res.topic}），再问一次即可验证`,
+          ? `已更新这条业务规矩（${res.topic}），再问一次即可验证`
+          : `已记住这条规矩（${res.topic}），再问一次即可验证`,
       );
     } catch {
       const shortTitle = rule.length > 26 ? `${rule.slice(0, 26)}…` : rule;
