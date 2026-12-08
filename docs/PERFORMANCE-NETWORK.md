@@ -54,10 +54,56 @@
 | A | `@` | `47.82.154.204` | 🟠 Proxied |
 | A | `www` | `47.82.154.204` | 🟠 Proxied |
 
-### 3. SSL/TLS
+### 3. SSL/TLS（必须用 Cloudflare 源站证书）
 
-- 模式选 **Full (strict)**
-- 源站证书：Caddy 已自动申请 Let's Encrypt，可直接用；或改用 Cloudflare Origin Certificate（15 年，更省心）
+代理开启后 Let's Encrypt 的自动续期会失败（验证请求到不了源站），所以改用 **Cloudflare Origin Certificate**（15 年有效，不用续期）。
+
+**浏览器操作**：Cloudflare 面板 → SSL/TLS → Origin Server → Create Certificate：
+
+```
+私钥类型：RSA (2048)
+主机名：hig.global, *.hig.global
+有效期：15 年
+→ 复制「证书」和「私钥」，分别保存为 origin.pem / origin.key
+```
+
+**上传到服务器**：
+
+```bash
+scp origin.pem origin.key root@47.82.154.204:/opt/cgch/certs/
+```
+
+**服务器上启用（一次性，自动部署不会覆盖）**：
+
+```bash
+cd /opt/cgch
+
+# 1) 自定义 Caddy 片段：用源站证书替代 Let's Encrypt
+cat > site-extra.caddy <<'EOF'
+tls /certs/origin.pem /certs/origin.key
+EOF
+
+# 2) 挂载片段和证书目录（docker compose 会自动加载 override）
+cat > docker-compose.override.yml <<'EOF'
+services:
+  web:
+    volumes:
+      - ./site-extra.caddy:/etc/caddy/site-extra.caddy:ro
+      - ./certs:/certs:ro
+EOF
+
+# 3) 重建 web 容器
+docker compose up -d web
+
+# 4) 验证源站证书（应显示 Cloudflare Origin）
+echo | openssl s_client -connect 47.82.154.204:443 -servername hig.global 2>/dev/null \
+  | openssl x509 -noout -issuer -subject
+```
+
+> 仓库里 `deploy/Caddyfile` 已内置 `import /etc/caddy/site-extra.caddy`，镜像里默认放空文件，
+> 所以没挂载时行为和原来一致；挂载后只有我们这段 tls 生效，Caddyfile 的其它路由更新仍随镜像自动生效。
+
+**Cloudflare 面板**：SSL/TLS → Overview → **Full (strict)**。
 
 ### 4. 缓存规则（重要）
 
@@ -66,20 +112,26 @@
 | `/jse/*`、`/_app-config*`、`/assets/*`、`*.js`、`*.css`、`*.woff2` | Cache Everything，Edge TTL 1 年（文件名带 hash，可长缓存） |
 | `/`、`/index.html` | Bypass（不缓存，避免版本回滚不及时） |
 | `/admin-api/*` | Bypass 或 Standard（动态请求不缓存） |
+| `/infra/ws*` | Bypass（WebSocket） |
 
 ### 5. 注意点
 
 - **WebSocket**：Cloudflare 免费版支持 WS，会话页实时推送不受影响
 - **长请求**：Cloudflare 对源站响应有 **100 秒**上限；当前 AI 草稿/背调最长 60s，安全；若以后有更长的同步接口需要拆分
 - **上传大小**：免费版 100MB/请求，当前附件上限远小于此
+- **不要开 Bot Fight Mode**：会拦 Meta / SocialAPI 的 webhook 和部分 API 请求；如已开，加 Skip 规则放行 `/admin-api/*`
 - **真实 IP**：Caddy 日志里会看到 Cloudflare IP，需要信任 `CF-Connecting-IP`（可选，排查问题时再配）
+- **回滚**：DNS 里把 A 记录点成灰色云（DNS only）即回源站直连，1 分钟生效
 
 ## 五、方案 B 配置步骤（阿里云 GA，摘要）
 
-1. 控制台 → 全球加速 GA → 创建标准型实例（加速区域：中国大陆；终端节点：香港 ECS）
-2. 添加监听：HTTPS 443，绑定加速 IP 或 CNAME
-3. 把 `hig.global` 解析到 GA 的 CNAME
-4. 源站 Caddy 保持现状（需允许 GA 回源 IP）
+> 注意：GA 的「中国大陆加速区域」要求域名已完成 ICP 备案。`hig.global` 未备案，因此 GA 只能选
+> 「海外加速区域（香港）」，对大陆用户的改善有限；若要大陆加速必须先备案。
+
+1. 控制台 → 全球加速 GA → 创建标准型实例（加速区域：香港；终端节点：香港 ECS）
+2. 添加监听：HTTPS 443（或 TCP 443），绑定加速 IP / CNAME
+3. 把 `hig.global` 解析到 GA 的加速域名
+4. 源站 Caddy 保持现状（回源 Host 需设为 `hig.global`）
 
 成本参考：按 2Mbps 带宽 + 流量计费，通常 **300–800 元/月**（视流量）。
 
@@ -98,8 +150,10 @@
 - 补了两个二级索引：背调卡死清理、公海自动回收扫描
 - 邮件板块：未回复计数改分组查询 + 索引、首屏骨架屏 + 超时重试 + 并行加载
 
-## 八、需要你决策
+## 八、当前决定
 
-1. 是否把 `hig.global` 的 NS 迁到 Cloudflare？（我可以把 Caddy/缓存配置一并调好）
-2. 如果国内团队对速度要求高，是否直接上阿里云 GA？（需要你在控制台开通并给 CNAME）
-3. 目前反馈慢的用户主要在**国内**还是**海外**？这决定优先做 A 还是静态 CDN。
+已选择 **方案 A（Cloudflare 免费）**：域名未备案，GA 大陆加速不可用；先零成本上 Cloudflare，
+观察 1 周后再决定是否升级 Pro 或换线路。
+
+待办（需要你在浏览器操作）：注册 Cloudflare → 添加站点 → 改 NS → 生成 Origin Certificate →
+按上面第 3 节在服务器挂载证书 → 面板设 Full (strict) + 缓存规则 → 验证请求头 `cf-ray`。
