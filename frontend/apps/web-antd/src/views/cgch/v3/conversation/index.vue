@@ -6,7 +6,15 @@
 import type { ChannelMailApi } from '#/api/channel/mail';
 import type { ChannelWaApi } from '#/api/channel/whatsapp';
 
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import {
+  computed,
+  onActivated,
+  onBeforeUnmount,
+  onDeactivated,
+  onMounted,
+  ref,
+  watch,
+} from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import { Button, Drawer, Empty, Spin, Tag } from 'ant-design-vue';
@@ -289,9 +297,32 @@ async function loadInbox() {
   }
 }
 
+function startCountTimer() {
+  if (countTimer) return;
+  countTimer = setInterval(() => !document.hidden && loadCounts(), 30_000);
+}
+
+function stopCountTimer() {
+  if (!countTimer) return;
+  clearInterval(countTimer);
+  countTimer = undefined;
+}
+
+onBeforeUnmount(stopCountTimer);
+
 onMounted(() => {
   void loadInbox();
-  countTimer = setInterval(() => !document.hidden && loadCounts(), 30_000);
+  startCountTimer();
+});
+
+onActivated(() => {
+  // 从其他板块瞬切回会话时，后台静默刷新未读数并恢复定时轮询
+  if (!loading.value) void loadCounts();
+  startCountTimer();
+});
+
+onDeactivated(() => {
+  stopCountTimer();
 });
 </script>
 
