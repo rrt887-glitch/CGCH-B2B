@@ -60,8 +60,8 @@ SELECT 200, '客户标准版', 0, '草根出海全部功能 + 成员管理；不
   ) allowed ON allowed.`id` = m.`id`
  WHERE m.`deleted` = b'0' AND m.`status` = 0
    AND (allowed.`id` IS NOT NULL
-        -- 系统管理 › 用户管理（查询、新增、修改、删除、重置密码）、角色管理 › 设置用户角色
-        OR m.`id` IN (1, 4, 23, 24, 25, 26, 29, 5, 80))
+        -- 系统管理 › 用户管理（查询、新增、修改、删除、重置密码）、角色管理（查询、新增、修改、删除、分配菜单/数据权限/用户角色）
+        OR m.`id` IN (1, 4, 23, 24, 25, 26, 29, 5, 30, 31, 32, 33, 78, 79, 80))
    AND COALESCE(m.`permission`, '') <> 'channel:credit:recharge'
    AND NOT EXISTS (SELECT 1 FROM `system_tenant_package` p WHERE p.`id` = 200)
 HAVING COUNT(*) > 0;

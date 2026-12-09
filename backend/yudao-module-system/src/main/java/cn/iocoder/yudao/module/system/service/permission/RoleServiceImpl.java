@@ -105,8 +105,14 @@ public class RoleServiceImpl implements RoleService {
     @Override
     @CacheEvict(value = RedisKeyConstants.ROLE, key = "#id")
     public void updateRoleDataScope(Long id, Integer dataScope, Set<Long> dataScopeDeptIds) {
-        // 校验是否可以更新
-        validateRoleForUpdate(id);
+        // 校验角色存在；超级管理员/租户管理员锁定全公司数据范围，内置业务员角色与自定义角色允许调整
+        RoleDO role = roleMapper.selectById(id);
+        if (role == null) {
+            throw exception(ROLE_NOT_EXISTS);
+        }
+        if (RoleCodeEnum.isSuperAdmin(role.getCode()) || RoleCodeEnum.TENANT_ADMIN.getCode().equals(role.getCode())) {
+            throw exception(ROLE_CAN_NOT_UPDATE_SYSTEM_TYPE_ROLE);
+        }
 
         // 更新数据范围
         RoleDO updateObject = new RoleDO();
