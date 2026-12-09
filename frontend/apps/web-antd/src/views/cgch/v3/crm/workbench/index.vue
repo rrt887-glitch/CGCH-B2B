@@ -12,7 +12,9 @@ import {
   computed,
   defineAsyncComponent,
   h,
+  onActivated,
   onBeforeUnmount,
+  onDeactivated,
   onMounted,
   reactive,
   ref,
@@ -1216,20 +1218,51 @@ function onWorkbenchKeydown(e: KeyboardEvent) {
   searchInputRef.value?.focus?.();
 }
 
+let lastPipelineRefreshAt = 0;
+
+function startClockTimer() {
+  if (clockTimer) return;
+  clockTimer = setInterval(() => {
+    clockTick.value = Date.now();
+  }, 60_000);
+}
+
+function stopClockTimer() {
+  if (!clockTimer) return;
+  clearInterval(clockTimer);
+  clockTimer = null;
+}
+
 onMounted(() => {
   window.addEventListener('keydown', onWorkbenchKeydown);
   if (!isSalesmind.value) {
+    lastPipelineRefreshAt = Date.now();
     void loadPipeline();
     void loadTriageBadge();
     void loadTaxonomyAndUsers();
   }
-  clockTimer = setInterval(() => {
-    clockTick.value = Date.now();
-  }, 60_000);
+  startClockTimer();
+});
+
+onActivated(() => {
+  window.addEventListener('keydown', onWorkbenchKeydown);
+  startClockTimer();
+  // KeepAlive 瞬切回客户工作台时，距上次加载超过 15 秒则后台静默同步最新客户与待处理徽标
+  if (!isSalesmind.value && lastPipelineRefreshAt > 0 && Date.now() - lastPipelineRefreshAt > 15_000) {
+    lastPipelineRefreshAt = Date.now();
+    void loadPipeline();
+    void loadTriageBadge();
+  }
+});
+
+onDeactivated(() => {
+  window.removeEventListener('keydown', onWorkbenchKeydown);
+  stopClockTimer();
 });
 
 watch(isSalesmind, (sm) => {
   if (!sm && allCustomers.value.length === 0) {
+    lastPipelineRefreshAt = Date.now();
     void loadPipeline();
     void loadTriageBadge();
     void loadTaxonomyAndUsers();
@@ -1238,7 +1271,7 @@ watch(isSalesmind, (sm) => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onWorkbenchKeydown);
-  if (clockTimer) clearInterval(clockTimer);
+  stopClockTimer();
 });
 </script>
 

@@ -8,7 +8,7 @@ import type { Dayjs } from 'dayjs';
 
 import type { ChannelDashboardV3Api } from '#/api/channel/dashboard';
 
-import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue';
+import { computed, defineAsyncComponent, onActivated, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import { IconifyIcon } from '@vben/icons';
@@ -93,15 +93,19 @@ const pendingCount = computed(
 );
 
 let requestSequence = 0;
-async function load() {
+let lastLoadedAt = 0;
+async function load(silent?: boolean | Event) {
   const sequence = ++requestSequence;
-  loading.value = true;
+  if (silent !== true) loading.value = true;
   try {
     const result = await getDashboardV3(
       range.value[0].format('YYYY-MM-DD'),
       range.value[1].format('YYYY-MM-DD'),
     );
-    if (sequence === requestSequence) data.value = result;
+    if (sequence === requestSequence) {
+      data.value = result;
+      lastLoadedAt = Date.now();
+    }
   } finally {
     if (sequence === requestSequence) loading.value = false;
   }
@@ -118,7 +122,13 @@ function openItem(i: ChannelDashboardV3Api.SupportItem) {
   });
 }
 
-onMounted(load);
+onMounted(() => void load());
+onActivated(() => {
+  // KeepAlive 瞬切回看板时，距上次刷新超过 15 秒则后台静默拉取最新数据（无 Loading 闪烁）
+  if (lastLoadedAt > 0 && Date.now() - lastLoadedAt > 15_000) {
+    void load(true);
+  }
+});
 </script>
 
 <template>
