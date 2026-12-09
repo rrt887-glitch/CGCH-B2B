@@ -137,6 +137,7 @@ import {
 } from '#/api/channel/whatsapp';
 
 import MessageImage from './message-image.vue';
+import MessageSticker from './message-sticker.vue';
 import { clipboardImageFiles } from './clipboard-images';
 import type { PendingComposeAttachment } from './script-library-helper';
 import {
@@ -3254,6 +3255,14 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                       v-if="isWa(current) && it.m.type === 'image'"
                       :message="it.m"
                     />
+                    <MessageSticker
+                      v-else-if="
+                        isWa(current) &&
+                        (it.m.type === 'sticker' ||
+                          it.m.type === 'lottieStickerMessage')
+                      "
+                      :message="it.m"
+                    />
                     <template v-else-if="MEDIA_LABEL[it.m.type]">
                       <a
                         v-if="isImage(it.m)"
@@ -3346,7 +3355,10 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                     >
                       [模板 {{ it.m.templateName }}]
                     </div>
-                    <div class="whitespace-pre-wrap break-words">
+                    <div
+                      v-if="it.m.type !== 'lottieStickerMessage'"
+                      class="whitespace-pre-wrap break-words"
+                    >
                       {{ it.m.textBody }}
                     </div>
                     <div
