@@ -103,9 +103,30 @@ export function updateUserStatus(id: number, status: number) {
   return requestClient.put('/system/user/update-status', { id, status });
 }
 
-/** 获取用户精简信息列表 */
-export function getSimpleUserList() {
-  return requestClient.get<SystemUserApi.User[]>('/system/user/simple-list');
+const SIMPLE_USER_TTL_MS = 60_000;
+let simpleUserCache: { at: number; data: SystemUserApi.User[] } | null = null;
+let simpleUserInFlight: Promise<SystemUserApi.User[]> | null = null;
+
+/** 获取用户精简信息列表（60 秒内存去重缓存，避免跨板块切换重复拉取） */
+export function getSimpleUserList(force = false) {
+  const now = Date.now();
+  if (!force && simpleUserCache && now - simpleUserCache.at < SIMPLE_USER_TTL_MS) {
+    return Promise.resolve([...simpleUserCache.data]);
+  }
+  if (!force && simpleUserInFlight) {
+    return simpleUserInFlight.then((list) => [...list]);
+  }
+  simpleUserInFlight = requestClient
+    .get<SystemUserApi.User[]>('/system/user/simple-list')
+    .then((res) => {
+      const list = Array.isArray(res) ? res : [];
+      simpleUserCache = { at: Date.now(), data: list };
+      return [...list];
+    })
+    .finally(() => {
+      simpleUserInFlight = null;
+    });
+  return simpleUserInFlight;
 }
 
 /** 按用户编号查询用户精简信息 */

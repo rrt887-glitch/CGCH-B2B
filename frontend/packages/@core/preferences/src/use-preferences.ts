@@ -133,11 +133,9 @@ function usePreferences() {
 
   /**
    * @zh_CN 是否开启keep-alive
-   * 在tabs可见以及开启keep-alive的情况下才开启
+   * 解耦标签栏可见性：即使关闭顶部多标签栏，核心页面仍可通过 keepAlive 瞬时切换
    */
-  const keepAlive = computed(
-    () => preferences.tabbar.enable && preferences.tabbar.keepAlive,
-  );
+  const keepAlive = computed(() => preferences.tabbar.keepAlive);
 
   /**
    * @zh_CN 登录注册页面布局是否为左侧

@@ -143,6 +143,10 @@ function setupAccessGuard(router: Router) {
     accessStore.setAccessRoutes(accessibleRoutes);
     accessStore.setIsAccessChecked(true);
     userStore.setUserRoles(userRoles);
+
+    // 首屏挂载后利用浏览器空闲时间静默预加载核心 5 大板块的 JS 分包，消除首次点击等待
+    scheduleCoreRoutesPrefetch(router);
+
     const redirectPath = (from.query.redirect ??
       (to.path === preferences.app.defaultHomePath
         ? userInfo?.homePath || preferences.app.defaultHomePath
@@ -153,6 +157,47 @@ function setupAccessGuard(router: Router) {
       replace: true,
     };
   });
+}
+
+let coreRoutesPrefetched = false;
+const CORE_PREFETCH_PATHS = [
+  '/v3/conversation',
+  '/v3/crm',
+  '/v3/agent',
+  '/v3/dashboard',
+  '/v3/settings',
+];
+
+function scheduleCoreRoutesPrefetch(router: Router) {
+  if (coreRoutesPrefetched || typeof window === 'undefined') return;
+  coreRoutesPrefetched = true;
+  const run = () => {
+    let idx = 0;
+    const loadNext = () => {
+      if (idx >= CORE_PREFETCH_PATHS.length) return;
+      const path = CORE_PREFETCH_PATHS[idx++]!;
+      const resolved = router.resolve(path);
+      for (const record of resolved.matched) {
+        const comp = record.components?.default;
+        if (typeof comp === 'function') {
+          try {
+            void Promise.resolve((comp as () => unknown)()).catch(() => {});
+          } catch {
+            // 预加载失败不影响正常点击加载
+          }
+        }
+      }
+      setTimeout(loadNext, 260);
+    };
+    loadNext();
+  };
+  const ric = (window as any).requestIdleCallback as
+    | ((cb: () => void, opts?: { timeout: number }) => void)
+    | undefined;
+  setTimeout(() => {
+    if (ric) ric(run, { timeout: 2500 });
+    else run();
+  }, 1200);
 }
 
 /**

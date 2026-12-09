@@ -52,6 +52,15 @@ export const overridesPreferences = defineOverridesPreferences({
   },
   tabbar: {
     enable: false,
+    /** 关闭多标签栏但保留页面级 KeepAlive 缓存，切换核心板块 0ms 瞬切 */
+    keepAlive: true,
+  },
+  transition: {
+    /** 关闭 300ms 整屏滑入动画与顶部进度条闪烁，对齐桌面端秒切手感 */
+    enable: false,
+    loading: false,
+    name: 'fade',
+    progress: false,
   },
   breadcrumb: {
     enable: false,
