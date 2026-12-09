@@ -173,8 +173,10 @@ provide('cgchHubSelect', select);
         </Dropdown>
       </div>
       <div class="side-hub__body">
-        <div v-if="view" :key="activeKey" class="side-hub__view">
-          <component :is="view" />
+        <div v-if="view" class="side-hub__view">
+          <KeepAlive :max="6">
+            <component :is="view" :key="activeKey" />
+          </KeepAlive>
         </div>
       </div>
     </section>

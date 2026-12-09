@@ -182,17 +182,45 @@ export namespace ChannelWaApi {
   }
 }
 
-// ===== 号码 =====
-export const getWaAccountList = (params?: { mineOnly?: boolean }) =>
-  requestClient.get<ChannelWaApi.Account[]>('/channel/wa-account/list', {
-    params,
-  });
+// ===== 号码（30 秒内存去重缓存，增删改时自动失效） =====
+const WA_ACC_TTL_MS = 30_000;
+const waAccCache = new Map<string, { at: number; data: ChannelWaApi.Account[] }>();
+const waAccInFlight = new Map<string, Promise<ChannelWaApi.Account[]>>();
+
+export function invalidateWaAccountCache() {
+  waAccCache.clear();
+}
+
+export const getWaAccountList = (params?: { mineOnly?: boolean }) => {
+  const key = params?.mineOnly ? 'mine' : 'all';
+  const now = Date.now();
+  const hit = waAccCache.get(key);
+  if (hit && now - hit.at < WA_ACC_TTL_MS) {
+    return Promise.resolve([...hit.data]);
+  }
+  const pending = waAccInFlight.get(key);
+  if (pending) {
+    return pending.then((list) => [...list]);
+  }
+  const req = requestClient
+    .get<ChannelWaApi.Account[]>('/channel/wa-account/list', { params })
+    .then((res) => {
+      const list = Array.isArray(res) ? res : [];
+      waAccCache.set(key, { at: Date.now(), data: list });
+      return [...list];
+    })
+    .finally(() => {
+      waAccInFlight.delete(key);
+    });
+  waAccInFlight.set(key, req);
+  return req;
+};
 export const createWaAccount = (data: ChannelWaApi.Account) =>
-  requestClient.post<number>('/channel/wa-account/create', data);
+  requestClient.post<number>('/channel/wa-account/create', data).finally(invalidateWaAccountCache);
 export const updateWaAccount = (data: ChannelWaApi.Account) =>
-  requestClient.put('/channel/wa-account/update', data);
+  requestClient.put('/channel/wa-account/update', data).finally(invalidateWaAccountCache);
 export const deleteWaAccount = (id: number) =>
-  requestClient.delete(`/channel/wa-account/delete?id=${id}`);
+  requestClient.delete(`/channel/wa-account/delete?id=${id}`).finally(invalidateWaAccountCache);
 /** 同步 Facebook 主页 / Instagram 最近的聊天记录，返回新导入的消息数 */
 export const syncWaHistory = (id: number) =>
   requestClient.post<number>(`/channel/wa-account/sync-history?id=${id}`);

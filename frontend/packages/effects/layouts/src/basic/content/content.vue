@@ -1,10 +1,10 @@
 <script lang="ts" setup>
 import type { RouteLocationNormalizedLoadedGeneric } from 'vue-router';
 
-import { unref } from 'vue';
+import { computed, unref } from 'vue';
 import { RouterView } from 'vue-router';
 
-import { usePreferences } from '@vben/preferences';
+import { preferences, usePreferences } from '@vben/preferences';
 import { getTabKey, storeToRefs, useTabbarStore } from '@vben/stores';
 
 import { transformComponent, useLayoutHook } from '../../hooks';
@@ -15,11 +15,16 @@ defineOptions({ name: 'LayoutContent' });
 
 const tabbarStore = useTabbarStore();
 const { keepAlive } = usePreferences();
+const tabbarEnabled = computed(() => preferences.tabbar.enable);
 
 const { getCachedTabs, getExcludeCachedTabs, renderRouteView } =
   storeToRefs(tabbarStore);
 
 const { getEnabledTransition, getTransitionName } = useLayoutHook();
+
+const resolveViewKey = (route: RouteLocationNormalizedLoadedGeneric) => {
+  return tabbarEnabled.value ? getTabKey(route) : route.path;
+};
 
 /**
  * 是否显示component
@@ -49,38 +54,40 @@ const showComponent = (route: RouteLocationNormalizedLoadedGeneric) => {
         <KeepAlive
           v-if="keepAlive"
           :exclude="getExcludeCachedTabs"
-          :include="getCachedTabs"
+          :include="tabbarEnabled ? getCachedTabs : undefined"
+          :max="tabbarEnabled ? undefined : 8"
         >
           <component
             :is="transformComponent(Component, route)"
             v-if="showComponent(route)"
             v-show="!route.meta.iframeSrc"
-            :key="getTabKey(route)"
+            :key="resolveViewKey(route)"
           />
         </KeepAlive>
         <component
           :is="Component"
           v-else-if="showComponent(route)"
-          :key="getTabKey(route)"
+          :key="resolveViewKey(route)"
         />
       </Transition>
       <template v-else>
         <KeepAlive
           v-if="keepAlive"
           :exclude="getExcludeCachedTabs"
-          :include="getCachedTabs"
+          :include="tabbarEnabled ? getCachedTabs : undefined"
+          :max="tabbarEnabled ? undefined : 8"
         >
           <component
             :is="transformComponent(Component, route)"
             v-if="showComponent(route)"
             v-show="!route.meta.iframeSrc"
-            :key="getTabKey(route)"
+            :key="resolveViewKey(route)"
           />
         </KeepAlive>
         <component
           :is="Component"
           v-else-if="showComponent(route)"
-          :key="getTabKey(route)"
+          :key="resolveViewKey(route)"
         />
       </template>
     </RouterView>

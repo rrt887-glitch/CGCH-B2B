@@ -688,11 +688,13 @@ function goStep(key: string) {
           </button>
         </div>
       </div>
-      <Transition name="agent-stage" mode="out-in">
-        <div :key="step.key" class="agent__view">
-          <component :is="step.view" />
-        </div>
-      </Transition>
+      <div class="agent__view">
+        <Transition name="agent-stage" mode="out-in">
+          <KeepAlive :max="5">
+            <component :is="step.view" :key="step.key" />
+          </KeepAlive>
+        </Transition>
+      </div>
 
       <!-- 窄屏悬浮模拟测试按钮 -->
       <button

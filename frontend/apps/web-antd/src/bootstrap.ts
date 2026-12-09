@@ -3,7 +3,7 @@ import VueDOMPurifyHTML from 'vue-dompurify-html';
 
 import { registerAccessDirective } from '@vben/access';
 import { registerLoadingDirective } from '@vben/common-ui/es/loading';
-import { preferences } from '@vben/preferences';
+import { preferences, updatePreferences } from '@vben/preferences';
 import { initStores } from '@vben/stores';
 import '@vben/styles';
 import '@vben/styles/antd';
@@ -31,6 +31,12 @@ import App from './app.vue';
 import { router } from './router';
 
 async function bootstrapApp(namespace: string) {
+  // 强制同步秒切性能偏好，覆盖老用户浏览器 localStorage 里残留的旧版切页动画配置
+  updatePreferences({
+    tabbar: { enable: false, keepAlive: true },
+    transition: { enable: false, loading: false, progress: false },
+  });
+
   // 初始化组件适配器
   await initComponentAdapter();
 
