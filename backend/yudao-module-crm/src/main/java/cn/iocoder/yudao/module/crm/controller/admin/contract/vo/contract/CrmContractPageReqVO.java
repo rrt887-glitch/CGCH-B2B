@@ -30,6 +30,13 @@ public class CrmContractPageReqVO extends PageParam {
     @Schema(description = "合同名称", example = "王五")
     private String name;
 
+    /**
+     * 关键字：同时匹配「合同编号」或「合同名称」。
+     * 订单台账的搜索框用这个字段，业务员输入完整订单号或订单摘要都能查到。
+     */
+    @Schema(description = "关键字（合同编号或合同名称）", example = "PI20261209")
+    private String keyword;
+
     @Schema(description = "客户编号", example = "18336")
     private Long customerId;
 
