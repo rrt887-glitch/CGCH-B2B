@@ -4,7 +4,7 @@
  * - 展示累计成交笔数、折合美金总签约额、本月新签笔数
  * - 支持按 PI / 订单号检索、点击买家直达 360° 全景抽屉、行内一键「编辑修改金额/交期备注」与「删除误录单」
  */
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 
 import { IconifyIcon } from '@vben/icons';
 import { downloadFileFromBlobPart } from '@vben/utils';
@@ -20,6 +20,7 @@ import {
 import { crmAvatarBg, crmInitial } from '#/views/cgch/v3/crm/components/shared';
 
 import { formatDealMoney, toUsdAmount } from './deal-meta';
+import { ordersEmptyText, shouldReloadAfterKeywordChange } from './orders-search';
 
 const emit = defineEmits<{
   'create-order': [];
@@ -71,7 +72,8 @@ async function loadOrders() {
     const res: any = await getContractPage({
       pageNo: pager.no,
       pageSize: pager.size,
-      name: keyword.value.trim() || undefined,
+      // BIZ-39：用 keyword 让后端同时匹配「订单号」和「订单标题」，输入完整订单号也能搜到
+      keyword: keyword.value.trim() || undefined,
     } as any);
     rows.value = res?.list ?? [];
     total.value = res?.total ?? 0;
@@ -94,7 +96,7 @@ async function handleExport() {
   exporting.value = true;
   try {
     const data = await exportContract({
-      name: keyword.value.trim() || undefined,
+      keyword: keyword.value.trim() || undefined,
     });
     // requestClient.download 返回的是 Blob，不落盘等于什么都没发生
     downloadFileFromBlobPart({
@@ -105,6 +107,14 @@ async function handleExport() {
     exporting.value = false;
   }
 }
+
+// BIZ-40：点 × 清空搜索框时自动恢复全部订单，不需要再点一次「查询」
+watch(keyword, (next, prev) => {
+  if (shouldReloadAfterKeywordChange(prev ?? '', next ?? '')) {
+    pager.no = 1;
+    void loadOrders();
+  }
+});
 
 onMounted(() => {
   void loadOrders();
@@ -206,7 +216,7 @@ defineExpose({ reload: loadOrders, exportExcel: handleExport });
           <template #emptyText>
             <Empty
               :image="Empty.PRESENTED_IMAGE_SIMPLE"
-              description="暂无成交订单记录，把客户推进到「5. 已成交」或点击右上角即可 10 秒登记"
+              :description="ordersEmptyText(keyword)"
             />
           </template>
           <template #bodyCell="{ column, record }">

@@ -22,6 +22,8 @@ import {
 } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
+import { useMediaQuery } from '@vueuse/core';
+
 import { IconifyIcon } from '@vben/icons';
 import { downloadFileFromBlobPart } from '@vben/utils';
 import { useUserStore } from '@vben/stores';
@@ -79,6 +81,12 @@ import {
   toggleCustomerStarred,
 } from './crm-actions';
 import CustomerDrawer from './customer-drawer.vue';
+import {
+  COMPACT_BREAKPOINT,
+  customerTableColumns,
+  customerTableScrollWidth,
+  shouldOpenCustomerOnRowClick,
+} from './table-columns';
 import { findDuplicateCustomers, isValidEmail, isValidPhone } from './customer-input';
 import {
   analyzeCustomerHealth,
@@ -122,6 +130,8 @@ const isAdminRole = computed(() =>
 const isSalesmind = computed(() => route.query.tab === 'salesmind');
 
 const mainTab = ref<MainTab>('pipeline');
+/** 公海面板的子视图：pool（公海客户）/ dedup（全库查重）；由 ?view=dedup 深链进入 */
+const poolView = ref<'dedup' | 'pool'>('pool');
 const savedViewPref = localStorage.getItem('cgch_crm_pipeline_view_v2');
 const viewMode = ref<ViewMode>(
   savedViewPref === 'table' || savedViewPref === 'kanban'
@@ -153,8 +163,10 @@ const extraFilterCount = computed(
  */
 function setMainTab(next: MainTab) {
   mainTab.value = next;
+  if (next === 'pool') poolView.value = 'pool';
   const query: Record<string, any> = { ...route.query };
   if (query.tab === 'salesmind') return;
+  delete query.view;
   if (next === 'pipeline') delete query.tab;
   else query.tab = next;
   if (JSON.stringify(query) === JSON.stringify(route.query)) return;
@@ -1150,23 +1162,22 @@ function boardCellText(record: any) {
   return cleanTriagePreview(raw) || '—';
 }
 
-const tableColumns = [
-  { title: '客户 / 公司', key: 'buyer', width: 235 },
-  { title: '国家与当地时间', key: 'country', width: 155 },
-  { title: '当前阶段', key: 'stage', width: 125 },
-  { title: '意向产品 / 预估金额', key: 'board', width: 215 },
-  { title: 'AI 背调', key: 'research', width: 110 },
-  { title: '下次跟进提醒', key: 'next', width: 160 },
-  { title: '负责人', key: 'owner', width: 85 },
-  { title: '快捷操作', key: 'quick', width: 210, align: 'right' as const, fixed: 'right' as const },
-];
+// BIZ-37：窄屏固定「快捷操作」列会压住勾选框，点勾选框反而打开客户详情 →
+// 窄屏不固定（跟随横向滚动），宽屏才固定；滚动宽度按列宽之和算，不写死比实际窄
+const compactTable = useMediaQuery(COMPACT_BREAKPOINT);
+const tableColumns = computed(() => customerTableColumns(compactTable.value));
+const tableScrollX = computed(() => customerTableScrollWidth(tableColumns.value));
 
 watch(
   () => route.query,
   (q) => {
     if (q.tab === 'salesmind') return;
-    if (q.tab === 'pool') mainTab.value = 'pool';
+    if (q.tab === 'pool' || q.tab === 'dedup') {
+      mainTab.value = 'pool';
+      poolView.value = q.tab === 'dedup' || q.view === 'dedup' ? 'dedup' : 'pool';
+    }
     else if (q.tab === 'order') mainTab.value = 'order';
+    else if (q.tab === 'pipeline' || q.tab === 'customer' || q.tab === undefined) mainTab.value = 'pipeline';
     else if (q.tab === 'settings') settingsOpen.value = true;
     else if (q.tab === 'agenda') {
       mainTab.value = 'pipeline';
@@ -2182,8 +2193,9 @@ onBeforeUnmount(() => {
             :columns="tableColumns"
             :data-source="filteredCustomers"
             :row-key="(r: any) => r.id"
-            :scroll="{ x: 1180 }"
+            :scroll="{ x: tableScrollX }"
             :row-selection="{
+              columnWidth: 44,
               selectedRowKeys: selectedIds,
               onChange: (keys: any[]) => {
                 selectedIds = keys.map(Number);
@@ -2200,7 +2212,12 @@ onBeforeUnmount(() => {
             }"
             :custom-row="
               (record: any) => ({
-                onClick: () => inspectCustomer(record.id),
+                onClick: (event: MouseEvent) => {
+                  // 勾选框/按钮等控件上的点击不要顺带打开详情（窄屏尤其容易误触）
+                  if (shouldOpenCustomerOnRowClick(event.target)) {
+                    inspectCustomer(record.id);
+                  }
+                },
                 style: 'cursor: pointer',
               })
             "
@@ -2493,6 +2510,7 @@ onBeforeUnmount(() => {
     <PoolPanel
       v-else-if="mainTab === 'pool'"
       ref="poolPanelRef"
+      :initial-mode="poolView"
       @claimed="loadPipeline"
       @inspect="inspectCustomer"
     />

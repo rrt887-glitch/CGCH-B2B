@@ -1,6 +1,7 @@
 package cn.iocoder.yudao.module.crm.dal.mysql.contract;
 
 import cn.hutool.core.date.LocalDateTimeUtil;
+import cn.hutool.core.util.StrUtil;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.mybatis.core.mapper.BaseMapperX;
 import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
@@ -25,28 +26,45 @@ import java.util.List;
 @Mapper
 public interface CrmContractMapper extends BaseMapperX<CrmContractDO> {
 
+    /** 关键字同时匹配编号或名称（订单台账搜索框用，输入订单号或标题都能搜到） */
+    private static void appendKeyword(LambdaQueryWrapperX<CrmContractDO> query, String keyword) {
+        String kw = StrUtil.trimToNull(keyword);
+        if (kw != null) {
+            query.and(w -> w.like(CrmContractDO::getNo, kw).or().like(CrmContractDO::getName, kw));
+        }
+    }
+
+    private static void appendKeyword(MPJLambdaWrapperX<CrmContractDO> query, String keyword) {
+        String kw = StrUtil.trimToNull(keyword);
+        if (kw != null) {
+            query.and(w -> w.like(CrmContractDO::getNo, kw).or().like(CrmContractDO::getName, kw));
+        }
+    }
+
     default CrmContractDO selectByNo(String no) {
         return selectOne(CrmContractDO::getNo, no);
     }
 
     default PageResult<CrmContractDO> selectPageByCustomerId(CrmContractPageReqVO pageReqVO) {
-        return selectPage(pageReqVO, new LambdaQueryWrapperX<CrmContractDO>()
+        LambdaQueryWrapperX<CrmContractDO> query = new LambdaQueryWrapperX<CrmContractDO>()
                 .eq(CrmContractDO::getCustomerId, pageReqVO.getCustomerId())
                 .likeIfPresent(CrmContractDO::getNo, pageReqVO.getNo())
                 .likeIfPresent(CrmContractDO::getName, pageReqVO.getName())
                 .eqIfPresent(CrmContractDO::getCustomerId, pageReqVO.getCustomerId())
-                .eqIfPresent(CrmContractDO::getBusinessId, pageReqVO.getBusinessId())
-                .orderByDesc(CrmContractDO::getId));
+                .eqIfPresent(CrmContractDO::getBusinessId, pageReqVO.getBusinessId());
+        appendKeyword(query, pageReqVO.getKeyword());
+        return selectPage(pageReqVO, query.orderByDesc(CrmContractDO::getId));
     }
 
     default PageResult<CrmContractDO> selectPageByBusinessId(CrmContractPageReqVO pageReqVO) {
-        return selectPage(pageReqVO, new LambdaQueryWrapperX<CrmContractDO>()
+        LambdaQueryWrapperX<CrmContractDO> query = new LambdaQueryWrapperX<CrmContractDO>()
                 .eq(CrmContractDO::getBusinessId, pageReqVO.getBusinessId())
                 .likeIfPresent(CrmContractDO::getNo, pageReqVO.getNo())
                 .likeIfPresent(CrmContractDO::getName, pageReqVO.getName())
                 .eqIfPresent(CrmContractDO::getCustomerId, pageReqVO.getCustomerId())
-                .eqIfPresent(CrmContractDO::getBusinessId, pageReqVO.getBusinessId())
-                .orderByDesc(CrmContractDO::getId));
+                .eqIfPresent(CrmContractDO::getBusinessId, pageReqVO.getBusinessId());
+        appendKeyword(query, pageReqVO.getKeyword());
+        return selectPage(pageReqVO, query.orderByDesc(CrmContractDO::getId));
     }
 
     default PageResult<CrmContractDO> selectPage(CrmContractPageReqVO pageReqVO, Long userId, CrmContractConfigDO config) {
@@ -62,6 +80,7 @@ public interface CrmContractMapper extends BaseMapperX<CrmContractDO> {
                 .eqIfPresent(CrmContractDO::getBusinessId, pageReqVO.getBusinessId())
                 .eqIfPresent(CrmContractDO::getAuditStatus, pageReqVO.getAuditStatus())
                 .orderByDesc(CrmContractDO::getId);
+        appendKeyword(query, pageReqVO.getKeyword());
 
         // Backlog: 即将到期的合同
         LocalDateTime beginOfToday = LocalDateTimeUtil.beginOfDay(LocalDateTime.now());
