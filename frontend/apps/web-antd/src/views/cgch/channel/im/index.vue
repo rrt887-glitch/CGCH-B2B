@@ -4565,6 +4565,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
 
     <Modal
       v-model:open="followOpen"
+      destroy-on-close
       title="写客户跟进"
       ok-text="保存记录"
       :width="480"
@@ -4604,6 +4605,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
 
     <Modal
       v-model:open="remarkOpen"
+      destroy-on-close
       :title="remarkTitle"
       ok-text="保存"
       :width="440"
@@ -4632,6 +4634,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
 
     <Modal
       v-model:open="transferOpen"
+      destroy-on-close
       title="转交给同事"
       ok-text="确认转交"
       :width="460"
@@ -4675,6 +4678,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
 
 <Modal
     v-model:open="newOpen"
+    destroy-on-close
     title="发起新对话"
     ok-text="确认"
     :confirm-loading="newSending"
@@ -4718,6 +4722,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
 
 <Modal
     v-model:open="groupOpen"
+    destroy-on-close
     title="新建 WhatsApp 群聊"
     ok-text="创建群聊"
     :confirm-loading="groupSending"
@@ -4805,6 +4810,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
 
   <Modal
     v-model:open="pickerOpen"
+    destroy-on-close
     :title="pickerMode === 'contacts' ? '从联系人添加' : '从会话添加'"
     ok-text="添加"
     :width="520"
@@ -4839,6 +4845,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
 
     <Modal
       v-model:open="tplOpen"
+      destroy-on-close
       title="发送模板消息"
       ok-text="发送模板"
       :width="540"
@@ -4939,6 +4946,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
 
     <Modal
       v-model:open="correctModalOpen"
+      destroy-on-close
       title="纠正 AI 回复并记入长期记忆"
       :confirm-loading="correctSaving"
       ok-text="记住并生效"
