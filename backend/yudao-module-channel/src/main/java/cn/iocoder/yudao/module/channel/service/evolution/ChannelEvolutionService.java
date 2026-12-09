@@ -999,8 +999,12 @@ public class ChannelEvolutionService {
     }
 
     public EvolutionClient.Media download(ChannelWaAccountDO a, String messageId) {
+        return download(a, messageId, null, null);
+    }
+
+    public EvolutionClient.Media download(ChannelWaAccountDO a, String messageId, String remoteJid, Boolean fromMe) {
         requireEnabled();
-        return EvolutionClient.downloadMedia(cfg(), a.getPhoneNumberId(), messageId);
+        return EvolutionClient.downloadMedia(cfg(), a.getPhoneNumberId(), messageId, remoteJid, fromMe);
     }
 
 }

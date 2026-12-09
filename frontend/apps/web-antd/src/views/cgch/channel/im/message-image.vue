@@ -22,6 +22,16 @@ const failed = computed(() =>
   url.value ? url.value === failedUrl.value : downloadFailed.value,
 );
 
+function extractErrorText(error: any) {
+  return (
+    error?.response?.data?.msg ||
+    error?.data?.msg ||
+    error?.msg ||
+    error?.message ||
+    '获取图片失败'
+  );
+}
+
 async function loadImage() {
   if (loading.value) return;
   failedUrl.value = undefined;
@@ -37,7 +47,7 @@ async function loadImage() {
     downloadFailed.value = !media.fileUrl;
   } catch (error: any) {
     downloadFailed.value = true;
-    errorText.value = error?.message || '获取图片失败';
+    errorText.value = extractErrorText(error);
   } finally {
     loading.value = false;
   }
@@ -68,7 +78,7 @@ async function retry() {
     downloadFailed.value = !media.fileUrl;
   } catch (error: any) {
     downloadFailed.value = true;
-    errorText.value = error?.message || '获取图片失败';
+    errorText.value = extractErrorText(error);
   } finally {
     loading.value = false;
   }

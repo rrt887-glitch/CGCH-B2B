@@ -1157,8 +1157,14 @@ public class ChannelWhatsAppService {
             byte[] bytes;
             String infoMime;
             if (a.isEvolution() && m.getMediaId().startsWith("evo:")) { // 扫码接入：从 Evolution 下载
+                ChannelWaConversationDO conv = m.getConversationId() == null ? null : conversationMapper.selectById(m.getConversationId());
+                String remoteJid = null;
+                if (conv != null && StrUtil.isNotBlank(conv.getWaId())) {
+                    remoteJid = conv.getWaId().contains("@") ? conv.getWaId() : conv.getWaId() + "@s.whatsapp.net";
+                }
+                Boolean fromMe = m.getDirection() == null ? null : (m.getDirection() == ChannelWaMessageDO.DIRECTION_OUT);
                 cn.iocoder.yudao.module.channel.service.evolution.EvolutionClient.Media em =
-                        evolutionService.download(a, m.getMediaId().substring(4));
+                        evolutionService.download(a, m.getMediaId().substring(4), remoteJid, fromMe);
                 if (em.content().length > ChannelFileHelper.MAX_BYTES) {
                     throw new WaGraphClient.WaApiException("媒体文件过大");
                 }
@@ -1182,7 +1188,14 @@ public class ChannelWhatsAppService {
         }
     }
 
-    /** 收到的图片/贴纸入库时预存到文件服务；失败只记日志，保留 mediaId 供之后懒加载重试 */
+    private static final java.util.concurrent.ScheduledExecutorService MEDIA_RETRY_SCHEDULER =
+            java.util.concurrent.Executors.newScheduledThreadPool(2, r -> {
+                Thread t = new Thread(r, "wa-media-prestore-retry");
+                t.setDaemon(true);
+                return t;
+            });
+
+    /** 收到的图片/贴纸入库时预存到文件服务；若首次因竞态或代理抖动失败，自动在 3 秒与 15 秒后延迟重试落盘 */
     private void preStoreInboundMedia(ChannelWaAccountDO a, ChannelWaMessageDO msg) {
         if (!"image".equals(msg.getType()) && !"sticker".equals(msg.getType())) {
             return;
@@ -1193,9 +1206,37 @@ public class ChannelWhatsAppService {
         try {
             downloadAndStoreMedia(a, msg);
         } catch (Exception e) {
-            log.warn("[preStoreInboundMedia] 预存媒体失败 accountId={} msgId={} mediaId={}：{}",
+            log.warn("[preStoreInboundMedia] 首次预存媒体失败，将延迟重试 accountId={} msgId={} mediaId={}：{}",
                     a.getId(), msg.getId(), msg.getMediaId(), e.getMessage());
+            Long tenantId = cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder.getTenantId();
+            Long accountId = a.getId();
+            Long messageId = msg.getId();
+            if (tenantId != null && accountId != null && messageId != null) {
+                scheduleMediaPreStoreRetry(tenantId, accountId, messageId, 3);
+                scheduleMediaPreStoreRetry(tenantId, accountId, messageId, 15);
+            }
         }
+    }
+
+    private void scheduleMediaPreStoreRetry(Long tenantId, Long accountId, Long messageId, long delaySeconds) {
+        MEDIA_RETRY_SCHEDULER.schedule(() -> {
+            try {
+                cn.iocoder.yudao.framework.tenant.core.util.TenantUtils.execute(tenantId, () -> {
+                    ChannelWaMessageDO latest = messageMapper.selectById(messageId);
+                    if (latest == null || StrUtil.isNotBlank(latest.getFileUrl()) || StrUtil.isBlank(latest.getMediaId())) {
+                        return;
+                    }
+                    ChannelWaAccountDO acc = accountMapper.selectById(accountId);
+                    if (acc == null) {
+                        return;
+                    }
+                    downloadAndStoreMedia(acc, latest);
+                    log.info("[preStoreInboundMedia] 延迟 {}s 重试预存成功 msgId={}", delaySeconds, messageId);
+                });
+            } catch (Exception ex) {
+                log.warn("[preStoreInboundMedia] 延迟 {}s 重试预存失败 msgId={}：{}", delaySeconds, messageId, ex.getMessage());
+            }
+        }, delaySeconds, java.util.concurrent.TimeUnit.SECONDS);
     }
 
     /** 发送图片、视频、语音或文件（24 小时窗口内） */
