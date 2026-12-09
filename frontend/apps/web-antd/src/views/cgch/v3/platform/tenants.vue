@@ -6,7 +6,11 @@
  */
 import type { Dayjs } from 'dayjs';
 
-import type { EvolutionProxy, TenantConsoleRow } from '#/api/system/tenant-visit';
+import type {
+  EvolutionProxy,
+  EvolutionProxyTestResult,
+  TenantConsoleRow,
+} from '#/api/system/tenant-visit';
 
 import { onMounted, reactive, ref } from 'vue';
 
@@ -21,6 +25,7 @@ import {
   getTenantConsolePage,
   getTenantPackageSimpleList,
   saveEvolutionProxy,
+  testEvolutionProxy,
   updateTenant,
 } from '#/api/system/tenant-visit';
 import { router } from '#/router';
@@ -188,6 +193,8 @@ const PROTOCOLS = [
 ];
 const proxyOpen = ref(false);
 const proxySaving = ref(false);
+const proxyTesting = ref(false);
+const proxyTestResult = ref<EvolutionProxyTestResult | null>(null);
 const proxyRow = ref<TenantConsoleRow>();
 const proxyInfo = ref<EvolutionProxy>({ enabled: false });
 const proxyForm = reactive({ enabled: false, host: '', port: 1080 as number | undefined, protocol: 'socks5', username: '', password: '', hasPassword: false });
@@ -204,7 +211,40 @@ async function openProxy(row: any) {
     password: '',
     hasPassword: !!info.hasPassword,
   });
+  proxyTestResult.value = null;
   proxyOpen.value = true;
+}
+async function testProxyFor() {
+  if (!proxyRow.value || proxyTesting.value) return;
+  if (!proxyForm.host.trim()) {
+    message.warning('请先填写代理主机');
+    return;
+  }
+  if (!proxyForm.port) {
+    message.warning('请先填写代理端口');
+    return;
+  }
+  proxyTesting.value = true;
+  proxyTestResult.value = null;
+  try {
+    const res = await testEvolutionProxy({
+      tenantId: proxyRow.value.id,
+      enabled: true,
+      host: proxyForm.host.trim(),
+      port: proxyForm.port,
+      protocol: proxyForm.protocol,
+      username: proxyForm.username.trim() || undefined,
+      password: proxyForm.password || undefined,
+    });
+    proxyTestResult.value = res;
+    if (res.ok) {
+      message.success(res.message);
+    } else {
+      message.error(res.message);
+    }
+  } finally {
+    proxyTesting.value = false;
+  }
 }
 async function saveProxyFor() {
   if (!proxyRow.value) return;
@@ -347,32 +387,43 @@ onMounted(async () => {
       </div>
     </Modal>
 
-    <Modal v-model:open="proxyOpen" :title="`「${proxyRow?.name}」的 WhatsApp 出口代理`" :confirm-loading="proxySaving"
-           ok-text="保存并应用" width="560px" @ok="saveProxyFor">
+    <Modal v-model:open="proxyOpen" :title="`「${proxyRow?.name}」的 WhatsApp 出口代理`" width="560px">
       <p class="mt-3 text-[13px] text-[#6E6E73]">
         扫码接入的号码都跑在同一台 WhatsApp 服务上。给这家客户配一个自己的出口 IP，一家群发被风控时不会牵连同服务器上的其他客户。
         保存后会设置到这家客户已有的号码上（正在连接的号码需要重新连接才生效）。
       </p>
       <Form layout="vertical" class="mt-3">
         <FormItem label="使用自己的出口 IP">
-          <Switch v-model:checked="proxyForm.enabled" />
+          <Switch v-model:checked="proxyForm.enabled" @change="proxyTestResult = null" />
           <span class="ml-2 text-xs text-[#6E6E73]">关闭时直接从平台服务器 IP 出去</span>
         </FormItem>
         <template v-if="proxyForm.enabled">
           <div class="grid grid-cols-3 gap-3">
             <FormItem label="代理主机" required class="col-span-2">
-              <Input v-model:value="proxyForm.host" :maxlength="255" placeholder="proxy.example.com 或 1.2.3.4" />
+              <Input v-model:value="proxyForm.host" :maxlength="255" placeholder="proxy.example.com 或 1.2.3.4" @change="proxyTestResult = null" />
             </FormItem>
-            <FormItem label="端口" required><InputNumber v-model:value="proxyForm.port" :min="1" :max="65535" class="w-full" /></FormItem>
+            <FormItem label="端口" required><InputNumber v-model:value="proxyForm.port" :min="1" :max="65535" class="w-full" @change="proxyTestResult = null" /></FormItem>
           </div>
           <FormItem label="协议" required>
-            <Select v-model:value="proxyForm.protocol" :options="PROTOCOLS" />
+            <Select v-model:value="proxyForm.protocol" :options="PROTOCOLS" @change="proxyTestResult = null" />
           </FormItem>
           <div class="grid grid-cols-2 gap-3">
-            <FormItem label="代理账号"><Input v-model:value="proxyForm.username" :maxlength="128" placeholder="可空" /></FormItem>
+            <FormItem label="代理账号"><Input v-model:value="proxyForm.username" :maxlength="128" placeholder="可空" @change="proxyTestResult = null" /></FormItem>
             <FormItem label="代理密码" :extra="proxyForm.hasPassword ? '留空表示不修改' : '可空'">
-              <InputPassword v-model:value="proxyForm.password" :maxlength="255" placeholder="可空" />
+              <InputPassword v-model:value="proxyForm.password" :maxlength="255" placeholder="可空" @change="proxyTestResult = null" />
             </FormItem>
+          </div>
+
+          <div
+            v-if="proxyTestResult"
+            class="mb-2 rounded-xl px-3 py-2 text-[12.5px] font-medium"
+            :class="
+              proxyTestResult.ok
+                ? 'bg-[#EAF9EE] text-[#1E7E34]'
+                : 'bg-[#FFF1F0] text-[#CF1322]'
+            "
+          >
+            {{ proxyTestResult.ok ? '✓ ' : '✕ ' }}{{ proxyTestResult.message }}
           </div>
         </template>
         <div v-if="proxyInfo.lastAppliedTime || proxyInfo.lastError" class="mt-1 text-xs">
@@ -380,6 +431,23 @@ onMounted(async () => {
           <span v-if="proxyInfo.lastError" class="text-[#c93400]">　失败：{{ proxyInfo.lastError }}</span>
         </div>
       </Form>
+      <template #footer>
+        <div class="flex items-center justify-between gap-2">
+          <Button
+            v-if="proxyForm.enabled"
+            :loading="proxyTesting"
+            :disabled="!proxyForm.host.trim() || !proxyForm.port"
+            @click="testProxyFor"
+          >
+            {{ proxyTesting ? '测试连接中…' : '测试连接' }}
+          </Button>
+          <span v-else></span>
+          <div class="flex items-center gap-2">
+            <Button @click="proxyOpen = false">取消</Button>
+            <Button type="primary" :loading="proxySaving" @click="saveProxyFor">保存并应用</Button>
+          </div>
+        </div>
+      </template>
     </Modal>
 
   </div>

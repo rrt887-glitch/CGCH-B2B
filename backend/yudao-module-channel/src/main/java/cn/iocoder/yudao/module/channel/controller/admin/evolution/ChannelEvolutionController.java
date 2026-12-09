@@ -93,6 +93,13 @@ public class ChannelEvolutionController {
         return success(channelEvolutionProxyService.applyToTenant(tenantId));
     }
 
+    @PostMapping("/proxy/test")
+    @Operation(summary = "测试某家客户的出口代理连通性与真实出口 IP（平台）")
+    @PreAuthorize("@ss.hasPermission('system:tenant:update')")
+    public CommonResult<Map<String, Object>> testProxy(@RequestBody ChannelEvolutionProxySaveReqVO reqVO) {
+        return success(channelEvolutionProxyService.testProxy(reqVO));
+    }
+
     @GetMapping("/proxy/mine")
     @Operation(summary = "本公司是否配置了出口代理（客户管理员可见，只返回是否启用和出口主机）")
     @PreAuthorize("@ss.hasPermission('channel:wa-account:query')")

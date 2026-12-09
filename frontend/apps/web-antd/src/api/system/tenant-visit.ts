@@ -79,3 +79,20 @@ export const saveEvolutionProxy = (data: EvolutionProxy & { applyNow?: boolean; 
 /** 把已保存的代理重新应用到某家客户的全部号码 */
 export const applyEvolutionProxy = (tenantId: number) =>
   requestClient.post<string[]>('/channel/evolution/proxy/apply', null, { params: { tenantId }, ...PLATFORM });
+
+export interface EvolutionProxyTestResult {
+  ok: boolean;
+  latencyMs: number;
+  exitIp?: string;
+  message: string;
+}
+
+/** 测试出口代理连通性：返回是否连通、耗时(ms)与真实出口 IP */
+export const testEvolutionProxy = (
+  data: EvolutionProxy & { password?: string; clearPassword?: boolean },
+) =>
+  requestClient.post<EvolutionProxyTestResult>(
+    '/channel/evolution/proxy/test',
+    data,
+    PLATFORM,
+  );
