@@ -45,6 +45,7 @@ import {
   getBuyerLocalClock,
   parseDealBoard,
 } from './deal-meta';
+import { dedupEmptyHint, isDedupResultStale } from './dedup-state';
 
 const props = withDefaults(
   defineProps<{
@@ -85,6 +86,17 @@ const dedupKeyword = ref('');
 const dedupLoading = ref(false);
 const dedupSearched = ref(false);
 const dedupRows = ref<CgchCrmApi.DedupItem[]>([]);
+/** 上一次真正查过的关键词：改关键词后旧结果立即作废，避免误读成新关键词的结果 */
+const dedupSearchedFor = ref('');
+// 连续查重时，只认最后一次请求的结果，避免慢请求覆盖新结果
+let dedupSeq = 0;
+
+watch(dedupKeyword, (v) => {
+  if (isDedupResultStale(v, dedupSearchedFor.value)) {
+    dedupRows.value = [];
+    dedupSearched.value = false;
+  }
+});
 
 const FIELD_MAP: Record<string, string> = {
   name: '姓名',
@@ -195,13 +207,17 @@ async function runDedup() {
     message.warning('请输入至少 2 个字符（如公司关键字、邮箱域名或号码）');
     return;
   }
+  const seq = ++dedupSeq;
   dedupLoading.value = true;
   try {
     await ensureUsersLoaded();
-    dedupRows.value = await searchDedup(q, 'all');
+    const result = await searchDedup(q, 'all');
+    if (seq !== dedupSeq) return; // 已经有更新的查询，丢弃这次结果
+    dedupRows.value = result;
     dedupSearched.value = true;
+    dedupSearchedFor.value = q;
   } finally {
-    dedupLoading.value = false;
+    if (seq === dedupSeq) dedupLoading.value = false;
   }
 }
 
@@ -454,9 +470,7 @@ defineExpose({ reload: loadPool });
           <Empty
             :image="Empty.PRESENTED_IMAGE_SIMPLE"
             :description="
-              dedupSearched
-                ? '未发现撞单记录，可放心建档跟进'
-                : '输入公司名称、企业邮箱域名或 WhatsApp 号码排查是否已有同事在跟进'
+              dedupEmptyHint(dedupKeyword, dedupSearchedFor, dedupSearched)
             "
           />
         </template>
