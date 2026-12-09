@@ -122,6 +122,8 @@ const isAdminRole = computed(() =>
 const isSalesmind = computed(() => route.query.tab === 'salesmind');
 
 const mainTab = ref<MainTab>('pipeline');
+/** 公海面板的子视图：pool（公海客户）/ dedup（全库查重）；由 ?view=dedup 深链进入 */
+const poolView = ref<'dedup' | 'pool'>('pool');
 const savedViewPref = localStorage.getItem('cgch_crm_pipeline_view_v2');
 const viewMode = ref<ViewMode>(
   savedViewPref === 'table' || savedViewPref === 'kanban'
@@ -153,8 +155,10 @@ const extraFilterCount = computed(
  */
 function setMainTab(next: MainTab) {
   mainTab.value = next;
+  if (next === 'pool') poolView.value = 'pool';
   const query: Record<string, any> = { ...route.query };
   if (query.tab === 'salesmind') return;
+  delete query.view;
   if (next === 'pipeline') delete query.tab;
   else query.tab = next;
   if (JSON.stringify(query) === JSON.stringify(route.query)) return;
@@ -1165,8 +1169,12 @@ watch(
   () => route.query,
   (q) => {
     if (q.tab === 'salesmind') return;
-    if (q.tab === 'pool') mainTab.value = 'pool';
+    if (q.tab === 'pool' || q.tab === 'dedup') {
+      mainTab.value = 'pool';
+      poolView.value = q.tab === 'dedup' || q.view === 'dedup' ? 'dedup' : 'pool';
+    }
     else if (q.tab === 'order') mainTab.value = 'order';
+    else if (q.tab === 'pipeline' || q.tab === 'customer' || q.tab === undefined) mainTab.value = 'pipeline';
     else if (q.tab === 'settings') settingsOpen.value = true;
     else if (q.tab === 'agenda') {
       mainTab.value = 'pipeline';
@@ -2493,6 +2501,7 @@ onBeforeUnmount(() => {
     <PoolPanel
       v-else-if="mainTab === 'pool'"
       ref="poolPanelRef"
+      :initial-mode="poolView"
       @claimed="loadPipeline"
       @inspect="inspectCustomer"
     />

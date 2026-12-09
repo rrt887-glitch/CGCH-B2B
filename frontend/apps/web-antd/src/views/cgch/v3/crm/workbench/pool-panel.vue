@@ -7,7 +7,7 @@
  */
 import type { CgchCrmApi } from '#/api/crm/cgch';
 
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 
 import { IconifyIcon } from '@vben/icons';
 
@@ -46,12 +46,26 @@ import {
   parseDealBoard,
 } from './deal-meta';
 
+const props = withDefaults(
+  defineProps<{
+    /** 初始子视图：公海客户 / 全库查重（快捷跳转「客户查重」会直接落到查重） */
+    initialMode?: 'dedup' | 'pool';
+  }>(),
+  { initialMode: 'pool' },
+);
+
 const emit = defineEmits<{
   claimed: [];
   inspect: [customerId: number];
 }>();
 
-const mode = ref<'dedup' | 'pool'>('pool');
+const mode = ref<'dedup' | 'pool'>(props.initialMode);
+watch(
+  () => props.initialMode,
+  (v) => {
+    if (v) mode.value = v;
+  },
+);
 const loading = ref(false);
 const rows = ref<any[]>([]);
 const total = ref(0);
