@@ -29,7 +29,7 @@ const groups: HubGroup[] = [
     items: [
       {
         key: 'members',
-        label: '成员',
+        label: '成员与角色',
         icon: 'lucide:users',
         load: () => import('./members.vue'),
         codes: ['system:user:create'],

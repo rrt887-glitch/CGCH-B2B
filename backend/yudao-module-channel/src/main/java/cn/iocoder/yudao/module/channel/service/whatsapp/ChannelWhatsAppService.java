@@ -1149,22 +1149,24 @@ public class ChannelWhatsAppService {
      * 收到的图片会在入库时先用它预存一次，避免之后 Meta / Evolution 端媒体过期导致「图片加载失败」。
      */
     private String downloadAndStoreMedia(ChannelWaAccountDO a, ChannelWaMessageDO m) {
-        if (StrUtil.isBlank(m.getMediaId())) {
+        boolean legacyLottie = "lottieStickerMessage".equals(m.getType()) && a.isEvolution() && StrUtil.isNotBlank(m.getWaMessageId());
+        if (StrUtil.isBlank(m.getMediaId()) && !legacyLottie) {
             throw exception(WA_NO_MEDIA);
         }
         try {
             // Messenger / Instagram 推送里直接带文件地址；WhatsApp 需要先按媒体编号查地址
             byte[] bytes;
             String infoMime;
-            if (a.isEvolution() && m.getMediaId().startsWith("evo:")) { // 扫码接入：从 Evolution 下载
+            if (a.isEvolution() && (legacyLottie || m.getMediaId().startsWith("evo:"))) { // 扫码接入：从 Evolution 下载
                 ChannelWaConversationDO conv = m.getConversationId() == null ? null : conversationMapper.selectById(m.getConversationId());
                 String remoteJid = null;
                 if (conv != null && StrUtil.isNotBlank(conv.getWaId())) {
                     remoteJid = conv.getWaId().contains("@") ? conv.getWaId() : conv.getWaId() + "@s.whatsapp.net";
                 }
                 Boolean fromMe = m.getDirection() == null ? null : (m.getDirection() == ChannelWaMessageDO.DIRECTION_OUT);
+                String evoMsgId = legacyLottie ? m.getWaMessageId() : m.getMediaId().substring(4);
                 cn.iocoder.yudao.module.channel.service.evolution.EvolutionClient.Media em =
-                        evolutionService.download(a, m.getMediaId().substring(4), remoteJid, fromMe);
+                        evolutionService.download(a, evoMsgId, remoteJid, fromMe);
                 if (em.content().length > ChannelFileHelper.MAX_BYTES) {
                     throw new WaGraphClient.WaApiException("媒体文件过大");
                 }
@@ -1176,16 +1178,91 @@ public class ChannelWhatsAppService {
                 bytes = WaGraphClient.download(a, info.url(), ChannelFileHelper.MAX_BYTES);
                 infoMime = info.mimeType();
             }
-            String mime = StrUtil.blankToDefault(StrUtil.blankToDefault(m.getMimeType(), infoMime), guessMime(m.getType()));
-            String name = StrUtil.blankToDefault(m.getFileName(), m.getType() + "-" + m.getId() + extension(mime));
+            String targetType = legacyLottie ? "sticker" : m.getType();
+            String mime = StrUtil.blankToDefault(StrUtil.blankToDefault(m.getMimeType(), infoMime), guessMime(targetType));
+            if ("sticker".equals(targetType) || "application/was".equalsIgnoreCase(mime)) {
+                StickerPayload unpacked = unpackStickerIfNeeded(bytes, mime);
+                bytes = unpacked.bytes();
+                mime = unpacked.mime();
+            }
+            String name = StrUtil.blankToDefault(m.getFileName(), targetType + "-" + m.getId() + extension(mime));
             String url = fileHelper.save(bytes, name, "whatsapp", mime);
-            messageMapper.updateById(new ChannelWaMessageDO().setId(m.getId()).setFileUrl(url)
-                    .setFileSize((long) bytes.length).setMimeType(mime));
+            ChannelWaMessageDO upd = new ChannelWaMessageDO().setId(m.getId()).setFileUrl(url)
+                    .setFileSize((long) bytes.length).setMimeType(mime);
+            if (legacyLottie) {
+                upd.setType("sticker").setTextBody("").setMediaId("evo:" + m.getWaMessageId());
+                m.setType("sticker").setTextBody("").setMediaId("evo:" + m.getWaMessageId());
+            }
+            messageMapper.updateById(upd);
             m.setFileUrl(url).setFileSize((long) bytes.length).setMimeType(mime);
             return url;
         } catch (WaGraphClient.WaApiException e) {
             throw exception(WA_API_FAIL, e.getMessage());
         }
+    }
+
+    private record StickerPayload(byte[] bytes, String mime) {}
+
+    /**
+     * WhatsApp 动态贴纸（lottieStickerMessage）下载后常为 application/was（本质是 ZIP，内含 animation/animation.json 或图片）。
+     * 在落盘前自动解包为 Lottie JSON 或标准图片，前端即可直接流畅渲染。
+     */
+    private static StickerPayload unpackStickerIfNeeded(byte[] raw, String fallbackMime) {
+        if (raw == null || raw.length < 4) {
+            return new StickerPayload(raw == null ? new byte[0] : raw, fallbackMime);
+        }
+        // 1. ZIP 容器（.was / .lottie）：提取 animation.json（Lottie 动画）或内嵌图片
+        if (raw[0] == 0x50 && raw[1] == 0x4B && raw[2] == 0x03 && raw[3] == 0x04) {
+            byte[] lottieJson = null;
+            byte[] fallbackImg = null;
+            String fallbackImgMime = null;
+            try (java.util.zip.ZipInputStream zis = new java.util.zip.ZipInputStream(new java.io.ByteArrayInputStream(raw))) {
+                java.util.zip.ZipEntry entry;
+                while ((entry = zis.getNextEntry()) != null) {
+                    if (entry.isDirectory()) {
+                        continue;
+                    }
+                    String ename = entry.getName().toLowerCase();
+                    if (ename.endsWith(".json")) {
+                        byte[] data = zis.readAllBytes();
+                        if (ename.endsWith("animation.json") || lottieJson == null) {
+                            lottieJson = data;
+                        }
+                    } else if (fallbackImg == null && (ename.endsWith(".webp") || ename.endsWith(".png") || ename.endsWith(".gif"))) {
+                        fallbackImg = zis.readAllBytes();
+                        fallbackImgMime = ename.endsWith(".png") ? "image/png" : ename.endsWith(".gif") ? "image/gif" : "image/webp";
+                    }
+                }
+            } catch (Exception ignored) {
+                // 非标准 ZIP，按原样回退
+            }
+            if (lottieJson != null && lottieJson.length > 0) {
+                return new StickerPayload(lottieJson, "application/json");
+            }
+            if (fallbackImg != null && fallbackImg.length > 0) {
+                return new StickerPayload(fallbackImg, fallbackImgMime);
+            }
+        }
+        // 2. 原始 Lottie JSON（直接以 '{' 开头）
+        int first = 0;
+        while (first < raw.length && (raw[first] == ' ' || raw[first] == '\n' || raw[first] == '\r' || raw[first] == '\t')) {
+            first++;
+        }
+        if (first < raw.length && raw[first] == '{') {
+            return new StickerPayload(raw, "application/json");
+        }
+        // 3. 标准静态/动态图片贴纸（WebP / PNG / GIF）
+        if (raw.length >= 12 && raw[0] == 'R' && raw[1] == 'I' && raw[2] == 'F' && raw[3] == 'F'
+                && raw[8] == 'W' && raw[9] == 'E' && raw[10] == 'B' && raw[11] == 'P') {
+            return new StickerPayload(raw, "image/webp");
+        }
+        if (raw[0] == (byte) 0x89 && raw[1] == 0x50 && raw[2] == 0x4E && raw[3] == 0x47) {
+            return new StickerPayload(raw, "image/png");
+        }
+        if (raw[0] == 'G' && raw[1] == 'I' && raw[2] == 'F' && raw[3] == '8') {
+            return new StickerPayload(raw, "image/gif");
+        }
+        return new StickerPayload(raw, fallbackMime);
     }
 
     private static final java.util.concurrent.ScheduledExecutorService MEDIA_RETRY_SCHEDULER =
@@ -1391,6 +1468,7 @@ public class ChannelWhatsAppService {
     private static String guessMime(String type) {
         return switch (StrUtil.nullToEmpty(type)) {
             case "image" -> "image/jpeg";
+            case "sticker" -> "image/webp";
             case "video" -> "video/mp4";
             case "audio" -> "audio/mpeg";
             default -> "application/octet-stream";
@@ -1402,6 +1480,8 @@ public class ChannelWhatsAppService {
             case "image/jpeg" -> ".jpg";
             case "image/png" -> ".png";
             case "image/webp" -> ".webp";
+            case "image/gif" -> ".gif";
+            case "application/json" -> ".json";
             case "video/mp4" -> ".mp4";
             case "audio/ogg", "audio/ogg; codecs=opus" -> ".ogg";
             case "audio/mpeg" -> ".mp3";

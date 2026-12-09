@@ -1,67 +1,108 @@
 <script lang="ts" setup>
 /**
- * 成员：每家公司只有两种账号。
- * - 管理员：全部功能，看得到本公司所有人的客户和会话，可以添加成员、配置大模型和渠道等公司级设置；
- * - 成员：日常接待和跟进客户，只看自己负责的数据，以及同事「公开给团队」的会话。
- * 登录账号用邮箱或手机号（全平台唯一），登录时不用选公司。
- * 角色按「编码」识别（每家公司的角色编号都不一样）：管理员 tenant_admin（平台里是 super_admin），成员 cgch_sales。
+ * 成员与角色管理：
+ * - 成员列表：添加/编辑成员、分配公司内任意角色、停用/删除、重置密码；
+ * - 角色与权限：可视化权限矩阵，支持新建自定义角色、勾选模块/操作权限、配置数据可见范围。
+ * 安全边界：管理员账号（tenant_admin / super_admin）只能由平台运营授予，租户管理员不能修改管理员角色或给自己降权。
  */
+import type { SystemRoleApi } from '#/api/system/role';
 import type { SystemUserApi } from '#/api/system/user';
 
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, defineAsyncComponent, onMounted, reactive, ref } from 'vue';
 
+import { useAccess } from '@vben/access';
+import { IconifyIcon } from '@vben/icons';
 import { useUserStore } from '@vben/stores';
 
-import { Button, Form, FormItem, Input, InputPassword, message, Modal, Radio, RadioGroup, Switch, Table, Tag } from 'ant-design-vue';
+import { Button, Form, FormItem, Input, InputPassword, message, Modal, Select, Switch, Table, Tag } from 'ant-design-vue';
 
+import { getHandoverCheck } from '#/api/channel/whatsapp';
 import { assignUserRole, getUserRoleList } from '#/api/system/permission';
 import { getSimpleRoleList } from '#/api/system/role';
 import { createUser, deleteUser, getUserPage, resetUserPassword, updateUser, updateUserStatus } from '#/api/system/user';
-import { getHandoverCheck } from '#/api/channel/whatsapp';
-import { isStrongPassword, PASSWORD_TIP } from '#/utils/password';
-
 import { useEscapeToClose } from '#/utils/modal-escape';
+import { isStrongPassword, PASSWORD_TIP } from '#/utils/password';
 
 defineOptions({ name: 'CgchV3Members' });
 
-/** 角色编码：客户公司的管理员是 tenant_admin，平台自己是 super_admin；成员是 cgch_sales */
+const RolesPanel = defineAsyncComponent(() => import('./roles.vue'));
+
 const ADMIN_CODES = ['tenant_admin', 'super_admin'];
 const MEMBER_CODE = 'cgch_sales';
 /** 登录账号：邮箱或手机号（可带 +国家码） */
 const ACCOUNT_RE = /^(?:[\w.%+-]+@[a-z0-9.-]+\.[a-z]{2,}|\+?\d{6,20})$/i;
 
-type RoleKind = 'admin' | 'other' | 'sales';
-const ROLE_LABEL: Record<RoleKind, { color: string; label: string }> = {
-  admin: { color: 'blue', label: '管理员' },
-  sales: { color: 'default', label: '成员' },
-  other: { color: 'orange', label: '未设置角色' },
-};
-
 const userStore = useUserStore();
+const { hasAccessByCodes } = useAccess();
 const myId = computed(() => Number((userStore.userInfo as any)?.id ?? (userStore.userInfo as any)?.userId));
-/** 平台运营（超级管理员）才可以给客户创建「管理员」；客户自己只能添加成员 */
+/** 平台运营（超级管理员）才可以给客户创建「管理员」；客户自己只能分配非管理员角色 */
 const isPlatform = computed(() => (userStore.userRoles ?? []).includes('super_admin'));
+const canManageRoles = computed(
+  () => isPlatform.value || hasAccessByCodes(['system:permission:assign-role-menu', 'system:role:query']),
+);
 
-/** 本公司的管理员 / 成员角色编号（按编码查到） */
-const adminRoleIds = ref<number[]>([]);
-const adminRoleId = ref<number>();
-const memberRoleId = ref<number>();
+const activeSubTab = ref<'members' | 'roles'>('members');
+const rolesMounted = ref(false);
+
+function switchSubTab(tab: 'members' | 'roles') {
+  activeSubTab.value = tab;
+  if (tab === 'roles') rolesMounted.value = true;
+}
+
+/** 本公司全部可用角色 */
+const allRoles = ref<SystemRoleApi.Role[]>([]);
+const adminRoleIds = computed(() => allRoles.value.filter((r) => ADMIN_CODES.includes(r.code)).map((r) => r.id!));
+const defaultMemberRoleId = computed(
+  () => allRoles.value.find((r) => r.code === MEMBER_CODE)?.id ?? allRoles.value.find((r) => !ADMIN_CODES.includes(r.code))?.id,
+);
+const assignableRoles = computed(() =>
+  isPlatform.value ? allRoles.value : allRoles.value.filter((r) => !ADMIN_CODES.includes(r.code)),
+);
+
 async function loadRoles() {
-  const roles = ((await getSimpleRoleList()) ?? []) as any[];
-  adminRoleIds.value = roles.filter((r) => ADMIN_CODES.includes(r.code)).map((r) => r.id);
-  adminRoleId.value = (roles.find((r) => r.code === 'tenant_admin') ?? roles.find((r) => r.code === 'super_admin'))?.id;
-  memberRoleId.value = roles.find((r) => r.code === MEMBER_CODE)?.id;
+  const list = ((await getSimpleRoleList()) ?? []) as SystemRoleApi.Role[];
+  allRoles.value = list.sort((a, b) => {
+    const rank = (r: SystemRoleApi.Role) => (ADMIN_CODES.includes(r.code) ? 0 : r.code === MEMBER_CODE ? 1 : 2);
+    const diff = rank(a) - rank(b);
+    return diff !== 0 ? diff : (a.sort ?? 99) - (b.sort ?? 99);
+  });
+}
+
+async function onRolesChanged() {
+  await loadRoles();
+  await load();
+}
+
+interface RowRoleBadge {
+  id: number;
+  name: string;
+  color: string;
 }
 
 interface Row extends SystemUserApi.User {
-  role?: RoleKind;
+  roleIds?: number[];
+  isAdmin?: boolean;
+  roleBadges?: RowRoleBadge[];
 }
+
 const rows = ref<Row[]>([]);
 const total = ref(0);
 const page = reactive({ no: 1, size: 20 });
 const keyword = ref('');
 const loading = ref(false);
-const adminCount = computed(() => rows.value.filter((r) => r.role === 'admin').length);
+const adminCount = computed(() => rows.value.filter((r) => r.isAdmin).length);
+
+function buildRoleBadges(roleIds: number[]): RowRoleBadge[] {
+  const roleMap = new Map(allRoles.value.map((r) => [r.id!, r]));
+  const badges: RowRoleBadge[] = [];
+  for (const id of roleIds) {
+    const r = roleMap.get(id);
+    if (!r) continue;
+    const color = ADMIN_CODES.includes(r.code) ? 'blue' : r.code === MEMBER_CODE ? 'default' : 'geekblue';
+    badges.push({ id, name: r.name, color });
+  }
+  return badges;
+}
 
 async function load() {
   loading.value = true;
@@ -70,10 +111,10 @@ async function load() {
     const list = (r.list ?? []) as Row[];
     await Promise.all(
       list.map(async (u) => {
-        const roles: number[] = await getUserRoleList(u.id!).catch(() => []);
-        u.role = roles.some((id) => adminRoleIds.value.includes(id))
-          ? 'admin'
-          : memberRoleId.value && roles.includes(memberRoleId.value) ? 'sales' : 'other';
+        const roleIds: number[] = await getUserRoleList(u.id!).catch(() => []);
+        u.roleIds = roleIds;
+        u.isAdmin = roleIds.some((id) => adminRoleIds.value.includes(id));
+        u.roleBadges = buildRoleBadges(roleIds);
       }),
     );
     rows.value = list;
@@ -87,11 +128,21 @@ async function load() {
 const open = ref(false);
 useEscapeToClose(open, () => (open.value = false));
 const saving = ref(false);
-const form = reactive({ id: undefined as number | undefined, username: '', nickname: '', password: '', mobile: '', email: '', role: 'sales' as 'admin' | 'sales' });
+const form = reactive({
+  id: undefined as number | undefined,
+  username: '',
+  nickname: '',
+  password: '',
+  mobile: '',
+  email: '',
+  roleId: undefined as number | undefined,
+});
 /** 编辑前这个账号是不是管理员（客户不能改管理员账号的角色） */
-const originalRole = ref<RoleKind>('sales');
+const originalIsAdmin = ref(false);
+
 function openForm(row?: any) {
-  originalRole.value = (row?.role as RoleKind) ?? 'sales';
+  originalIsAdmin.value = !!row?.isAdmin;
+  const currentRoleId = row?.roleIds?.[0];
   Object.assign(form, {
     id: row?.id,
     username: row?.username ?? '',
@@ -99,18 +150,27 @@ function openForm(row?: any) {
     password: '',
     mobile: row?.mobile ?? '',
     email: row?.email ?? '',
-    role: row?.role === 'admin' ? 'admin' : 'sales',
+    roleId: currentRoleId ?? defaultMemberRoleId.value,
   });
   open.value = true;
 }
+
+const selectedRoleIsAdmin = computed(() => !!form.roleId && adminRoleIds.value.includes(form.roleId));
+
 async function save() {
   if (!form.nickname.trim()) return message.warning('请填写姓名');
   const account = form.username.trim();
   if (!form.id && !ACCOUNT_RE.test(account)) return message.warning('登录账号请填写邮箱或手机号');
   if (!form.id && !isStrongPassword(form.password)) return message.warning(PASSWORD_TIP);
-  if (form.id === myId.value && form.role !== 'admin') return message.warning('不能把自己改成成员，请让其他管理员操作');
-  const roleId = form.role === 'admin' ? adminRoleId.value : memberRoleId.value;
-  if (!roleId) return message.error('本公司还没有这个角色，请联系平台管理员');
+
+  const keepAdmin = !isPlatform.value && originalIsAdmin.value;
+  if (form.id === myId.value && originalIsAdmin.value && !selectedRoleIsAdmin.value) {
+    return message.warning('不能把自己改成非管理员角色，请让其他管理员操作');
+  }
+  if (!keepAdmin && !form.roleId) {
+    return message.warning('请选择成员角色');
+  }
+
   saving.value = true;
   try {
     const data = {
@@ -129,10 +189,8 @@ async function save() {
     } else {
       id = (await createUser(data)) as unknown as number;
     }
-    // 客户公司不能改「管理员」账号的角色（只能由平台设置），其它情况按选的来
-    const keepAdmin = !isPlatform.value && originalRole.value === 'admin';
-    if (!keepAdmin) {
-      await assignUserRole({ userId: id!, roleIds: [roleId] } as any);
+    if (!keepAdmin && form.roleId) {
+      await assignUserRole({ userId: id!, roleIds: [form.roleId] } as any);
     }
     message.success(form.id ? '已保存' : '已添加，可以用这个账号登录了');
     open.value = false;
@@ -146,8 +204,8 @@ async function save() {
 async function confirmHandover(row: any, action: string): Promise<boolean> {
   const r = await getHandoverCheck(row.id).catch(() => null);
   if (!r) return true;
-  const total = (r.accounts || 0) + (r.conversations || 0) + (r.customers || 0);
-  if (!total) return true;
+  const totalCount = (r.accounts || 0) + (r.conversations || 0) + (r.customers || 0);
+  if (!totalCount) return true;
   return await new Promise<boolean>((resolve) => {
     Modal.confirm({
       title: `「${row.nickname}」名下还有数据`,
@@ -207,7 +265,7 @@ async function remove(row: any) {
 const columns = [
   { title: '姓名', dataIndex: 'nickname', width: 160 },
   { title: '登录账号', dataIndex: 'username', width: 200 },
-  { title: '角色', dataIndex: 'role', width: 100 },
+  { title: '角色', dataIndex: 'role', width: 150 },
   { title: '手机', dataIndex: 'mobile', width: 140 },
   { title: '邮箱', dataIndex: 'email', ellipsis: true },
   { title: '启用', dataIndex: 'status', width: 90 },
@@ -222,58 +280,102 @@ onMounted(async () => {
 
 <template>
   <div class="flex h-full flex-col gap-4 overflow-auto rounded-xl bg-white p-3 sm:p-5">
-    <div class="flex flex-wrap items-start gap-3">
-      <div class="min-w-0 flex-1 basis-[240px]">
-        <h2 class="m-0 text-lg font-semibold text-[#1D1D1F]">成员</h2>
-        <p class="m-0 mt-1 text-[13px] text-[#6E6E73]">
-          管理员可以使用全部功能、看到本公司所有人的客户和会话；成员只看自己负责的客户和会话，以及同事公开给团队的会话，不能修改大模型、知识库等公司设置。
-          账号数量上限以开户时为准，需要增加请联系平台。这里只能添加<strong>成员</strong>，管理员账号由平台创建。
+    <!-- 顶部标题与二级分段切换 -->
+    <div class="flex flex-wrap items-center justify-between gap-3 border-b border-[#F2F2F7] pb-3.5">
+      <div class="min-w-0">
+        <h2 class="m-0 text-lg font-semibold text-[#1D1D1F]">成员与角色</h2>
+        <p class="m-0 mt-1 text-[13px] text-[#636366]">
+          管理公司成员账号，按岗位自定义角色与功能权限；管理员账号由平台创建。
         </p>
       </div>
-      <Input.Search
-        v-model:value="keyword"
-        allow-clear
-        placeholder="搜索姓名"
-        class="w-full sm:w-56"
-        @search="page.no = 1; load()"
-        @change="(e: any) => !e.target.value && ((page.no = 1), load())"
-      />
-      <Button type="primary" @click="openForm()">添加成员</Button>
+
+      <div
+        v-if="canManageRoles"
+        class="inline-flex rounded-lg bg-[#F2F2F7] p-1"
+        role="tablist"
+        aria-label="成员与角色切换"
+      >
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="activeSubTab === 'members'"
+          class="flex items-center gap-1.5 rounded-md px-3 py-1.5 text-[13px] font-medium transition-all duration-150"
+          :class="activeSubTab === 'members' ? 'bg-white text-[#1D1D1F] shadow-sm' : 'text-[#636366] hover:text-[#1D1D1F]'"
+          @click="switchSubTab('members')"
+        >
+          <IconifyIcon icon="lucide:users" class="h-3.5 w-3.5" />
+          成员列表
+        </button>
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="activeSubTab === 'roles'"
+          class="flex items-center gap-1.5 rounded-md px-3 py-1.5 text-[13px] font-medium transition-all duration-150"
+          :class="activeSubTab === 'roles' ? 'bg-white text-[#1D1D1F] shadow-sm' : 'text-[#636366] hover:text-[#1D1D1F]'"
+          @click="switchSubTab('roles')"
+        >
+          <IconifyIcon icon="lucide:shield-check" class="h-3.5 w-3.5" />
+          角色与权限
+        </button>
+      </div>
     </div>
 
-    <Table
-      row-key="id"
-      size="middle"
-      :loading="loading"
-      :data-source="rows"
-      :columns="columns"
-      :scroll="{ x: 900 }"
-      :pagination="{ current: page.no, pageSize: page.size, total, showTotal: (t: number) => `共 ${t} 人`, onChange: (n: number, s: number) => { page.no = n; page.size = s; load(); } }"
-    >
-      <template #emptyText>
-        {{ loading ? '正在加载成员…' : '还没有成员' }}
-      </template>
-      <template #bodyCell="{ column, record }">
-        <template v-if="column.dataIndex === 'nickname'">
-          {{ record.nickname }}<Tag v-if="record.id === myId" class="ml-1">我</Tag>
-        </template>
-        <template v-else-if="column.dataIndex === 'role'">
-          <Tag :color="ROLE_LABEL[record.role as RoleKind]?.color" class="m-0">{{ ROLE_LABEL[record.role as RoleKind]?.label }}</Tag>
-        </template>
-        <template v-else-if="column.dataIndex === 'status'">
-          <Switch size="small" :checked="record.status === 0" :disabled="record.id === myId" @change="(v: any) => toggleStatus(record, !!v)" />
-        </template>
-        <template v-else-if="column.key === 'actions'">
-          <div class="flex gap-1">
-            <Button type="link" size="small" @click="openForm(record)">编辑</Button>
-            <Button type="link" size="small" @click="openPwd(record)">重置密码</Button>
-            <Button type="link" size="small" danger :disabled="record.id === myId" @click="remove(record)">删除</Button>
-          </div>
-        </template>
-      </template>
-    </Table>
+    <!-- 分段一：成员列表 -->
+    <div v-show="activeSubTab === 'members'" class="flex flex-col gap-4">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <Input.Search
+          v-model:value="keyword"
+          allow-clear
+          placeholder="搜索姓名"
+          class="w-full sm:w-64"
+          @search="page.no = 1; load()"
+          @change="(e: any) => !e.target.value && ((page.no = 1), load())"
+        />
+        <Button type="primary" @click="openForm()">添加成员</Button>
+      </div>
 
+      <Table
+        row-key="id"
+        size="middle"
+        :loading="loading"
+        :data-source="rows"
+        :columns="columns"
+        :scroll="{ x: 920 }"
+        :pagination="{ current: page.no, pageSize: page.size, total, showTotal: (t: number) => `共 ${t} 人`, onChange: (n: number, s: number) => { page.no = n; page.size = s; load(); } }"
+      >
+        <template #emptyText>
+          {{ loading ? '正在加载成员…' : '还没有成员' }}
+        </template>
+        <template #bodyCell="{ column, record }">
+          <template v-if="column.dataIndex === 'nickname'">
+            {{ record.nickname }}<Tag v-if="record.id === myId" class="ml-1">我</Tag>
+          </template>
+          <template v-else-if="column.dataIndex === 'role'">
+            <div v-if="record.roleBadges?.length" class="flex flex-wrap gap-1">
+              <Tag v-for="b in record.roleBadges" :key="b.id" :color="b.color" class="m-0">{{ b.name }}</Tag>
+            </div>
+            <Tag v-else color="orange" class="m-0">未设置角色</Tag>
+          </template>
+          <template v-else-if="column.dataIndex === 'status'">
+            <Switch size="small" :checked="record.status === 0" :disabled="record.id === myId" @change="(v: any) => toggleStatus(record, !!v)" />
+          </template>
+          <template v-else-if="column.key === 'actions'">
+            <div class="flex gap-1">
+              <Button type="link" size="small" @click="openForm(record)">编辑</Button>
+              <Button type="link" size="small" @click="openPwd(record)">重置密码</Button>
+              <Button type="link" size="small" danger :disabled="record.id === myId" @click="remove(record)">删除</Button>
+            </div>
+          </template>
+        </template>
+      </Table>
+    </div>
 
+    <!-- 分段二：角色与权限矩阵（首次切入时懒加载并保活） -->
+    <div v-if="rolesMounted" v-show="activeSubTab === 'roles'" class="flex-1">
+      <RolesPanel @roles-changed="onRolesChanged" />
+    </div>
+
+    <!-- 添加 / 编辑成员弹窗 -->
     <Modal v-model:open="open" :mask-closable="true" :title="form.id ? '编辑成员' : '添加成员'" :confirm-loading="saving" ok-text="保存" @ok="save">
       <Form layout="vertical" class="mt-3">
         <FormItem label="姓名" required><Input v-model:value="form.nickname" :maxlength="30" placeholder="例如：张三" /></FormItem>
@@ -281,21 +383,32 @@ onMounted(async () => {
           <Input v-model:value="form.username" :maxlength="64" :disabled="!!form.id" placeholder="例如：zhangsan@example.com" />
         </FormItem>
         <FormItem v-if="!form.id" label="登录密码" required :extra="PASSWORD_TIP"><InputPassword v-model:value="form.password" :maxlength="64" /></FormItem>
-        <FormItem v-if="isPlatform" label="角色">
-          <RadioGroup v-model:value="form.role" :disabled="form.id === myId">
-            <Radio value="sales">成员（只看自己负责的客户和会话）</Radio>
-            <Radio value="admin">管理员（全部功能和本公司全部数据）</Radio>
-          </RadioGroup>
-          <div v-if="form.role === 'admin' && form.id !== myId && adminCount >= 1" class="mt-1 text-xs text-[#c93400]">
+
+        <FormItem v-if="!isPlatform && originalIsAdmin" label="角色">
+          <div class="text-[13px] text-[#1D1D1F]">管理员（由平台设置，不能修改）</div>
+          <div class="mt-1 text-xs text-[#636366]">需要增加或调整管理员账号请联系平台。</div>
+        </FormItem>
+        <FormItem v-else label="角色" required>
+          <Select
+            v-model:value="form.roleId"
+            placeholder="请选择成员角色"
+            :disabled="form.id === myId && originalIsAdmin"
+          >
+            <Select.Option v-for="r in assignableRoles" :key="r.id" :value="r.id">
+              <span>{{ r.name }}</span>
+              <span class="ml-2 text-xs text-[#636366]">
+                {{ ADMIN_CODES.includes(r.code) ? '全部功能与全公司数据' : r.dataScope === 1 ? '可看全公司客资与会话' : '仅看自己负责的数据' }}
+              </span>
+            </Select.Option>
+          </Select>
+          <div v-if="selectedRoleIsAdmin && form.id !== myId && adminCount >= 1" class="mt-1 text-xs text-[#C93400]">
             管理员能看到本公司所有客户和会话、修改公司设置，请只给负责人。
           </div>
-        </FormItem>
-        <FormItem v-else label="角色">
-          <div class="text-[13px] text-[#1D1D1F]">
-            {{ originalRole === 'admin' ? '管理员（由平台设置，不能修改）' : '成员（只看自己负责的客户和会话）' }}
+          <div v-else-if="canManageRoles" class="mt-1 text-xs text-[#636366]">
+            如需自定义岗位权限，可切到上方「角色与权限」新建或调整角色。
           </div>
-          <div class="mt-1 text-xs text-[#6E6E73]">需要增加管理员账号请联系平台。</div>
         </FormItem>
+
         <FormItem label="手机（可选）"><Input v-model:value="form.mobile" :maxlength="20" /></FormItem>
         <FormItem label="邮箱（可选）"><Input v-model:value="form.email" :maxlength="50" /></FormItem>
       </Form>
@@ -303,7 +416,7 @@ onMounted(async () => {
 
     <Modal v-model:open="pwdOpen" :mask-closable="true" :title="`重置「${pwdRow?.nickname}」的密码`" ok-text="确定" @ok="savePwd">
       <InputPassword v-model:value="pwd" class="mt-3" :maxlength="64" placeholder="新密码" />
-      <div class="mt-1 text-xs text-[#6E6E73]">{{ PASSWORD_TIP }}。重置后，这个账号因输错密码造成的临时锁定也会一并解除。</div>
+      <div class="mt-1 text-xs text-[#636366]">{{ PASSWORD_TIP }}。重置后，这个账号因输错密码造成的临时锁定也会一并解除。</div>
     </Modal>
   </div>
 </template>

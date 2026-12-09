@@ -882,16 +882,21 @@ public class ChannelEvolutionService {
         return d.length() >= 6 && d.chars().allMatch(Character::isDigit);
     }
 
-    /** 阅后即焚、限时消息等外层包装里取出真正的消息 */
+    /** 阅后即焚、限时消息、动态贴纸等外层包装里取出真正的消息 */
     private static final java.util.List<String> WRAPPERS = java.util.List.of("ephemeralMessage", "viewOnceMessage",
-            "viewOnceMessageV2", "viewOnceMessageV2Extension", "documentWithCaptionMessage", "editedMessage");
+            "viewOnceMessageV2", "viewOnceMessageV2Extension", "documentWithCaptionMessage", "editedMessage",
+            "lottieStickerMessage");
 
     /** Evolution（Baileys）消息转成 Meta 消息结构；不需要入库的消息（协议消息、投票等）返回 null */
     static ObjectNode toMeta(JsonNode d, String customer) {
         JsonNode msg = d.path("message");
         String type = d.path("messageType").asText("");
         for (int i = 0; i < 3 && WRAPPERS.contains(type); i++) {
-            msg = msg.path(type).path("message");
+            JsonNode wrapped = msg.path(type).path("message");
+            if (wrapped.isMissingNode() || !wrapped.isObject()) {
+                break;
+            }
+            msg = wrapped;
             String inner = null;
             for (java.util.Iterator<String> it = msg.fieldNames(); it.hasNext(); ) {
                 String f = it.next();
@@ -916,12 +921,16 @@ public class ChannelEvolutionService {
         switch (type) {
             case "conversation", "extendedTextMessage" -> text(o, StrUtil.blankToDefault(msg.path("conversation").asText(null),
                     msg.path("extendedTextMessage").path("text").asText("")));
-            case "imageMessage", "videoMessage", "audioMessage", "documentMessage", "stickerMessage" -> {
-                String kind = type.replace("Message", "");
+            case "imageMessage", "videoMessage", "audioMessage", "documentMessage", "stickerMessage", "lottieStickerMessage" -> {
+                String kind = "lottieStickerMessage".equals(type) ? "sticker" : type.replace("Message", "");
                 JsonNode src = msg.path(type);
                 ObjectNode media = o.putObject(kind);
                 media.put("id", "evo:" + id);
-                media.put("mime_type", src.path("mimetype").asText(null));
+                String mime = src.path("mimetype").asText(null);
+                if (StrUtil.isBlank(mime) && ("lottieStickerMessage".equals(type) || src.path("isLottie").asBoolean(false))) {
+                    mime = "application/was";
+                }
+                media.put("mime_type", mime);
                 if (src.hasNonNull("caption")) {
                     media.put("caption", src.path("caption").asText());
                 }
