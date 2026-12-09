@@ -325,8 +325,33 @@ public final class EvolutionClient {
 
     /** 下载收到的媒体 */
     public static Media downloadMedia(ChannelOAuthProperties.Evolution c, String name, String messageId) {
+        return downloadMedia(c, name, messageId, null, null);
+    }
+
+    /** 下载媒体（附带 remoteJid 与 fromMe 提升群聊/同步消息命中率；失败时回退仅按 id 查询） */
+    public static Media downloadMedia(ChannelOAuthProperties.Evolution c, String name, String messageId,
+                                      String remoteJid, Boolean fromMe) {
+        try {
+            return doDownloadMedia(c, name, messageId, remoteJid, fromMe);
+        } catch (WaApiException e) {
+            if (StrUtil.isNotBlank(remoteJid) || fromMe != null) {
+                return doDownloadMedia(c, name, messageId, null, null);
+            }
+            throw e;
+        }
+    }
+
+    private static Media doDownloadMedia(ChannelOAuthProperties.Evolution c, String name, String messageId,
+                                         String remoteJid, Boolean fromMe) {
         ObjectNode body = JSON.createObjectNode();
-        body.putObject("message").putObject("key").put("id", messageId);
+        ObjectNode key = body.putObject("message").putObject("key");
+        key.put("id", messageId);
+        if (StrUtil.isNotBlank(remoteJid)) {
+            key.put("remoteJid", remoteJid);
+        }
+        if (fromMe != null) {
+            key.put("fromMe", fromMe);
+        }
         body.put("convertToMp4", false);
         JsonNode r = call(c, "POST", "/chat/getBase64FromMediaMessage/" + enc(name), body, 120);
         String b64 = r.path("base64").asText("");
