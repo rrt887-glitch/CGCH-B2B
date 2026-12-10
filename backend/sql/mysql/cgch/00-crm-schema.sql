@@ -241,6 +241,8 @@ CREATE TABLE `crm_customer` (
   `industry_id` int NULL COMMENT '所属行业',
   `level` int NULL COMMENT '客户等级',
   `source` int NULL COMMENT '客户来源',
+  `demand_product` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL DEFAULT NULL COMMENT '需求产品',
+  `form_source` varchar(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL DEFAULT NULL COMMENT '表单来源',
   `remark` varchar(1024) NULL COMMENT '备注',
   `country_code` varchar(255) NULL COMMENT '国家/地区，ISO 3166-1 二字码，例如 US、DE',
   `company_name` varchar(255) NULL COMMENT '公司名称',

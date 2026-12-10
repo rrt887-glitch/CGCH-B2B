@@ -82,7 +82,6 @@ import { computed, onMounted } from 'vue';
 import { useRouter } from 'vue-router';
 
 import { IconifyIcon } from '@vben/icons';
-import { useUserStore } from '@vben/stores';
 
 const emit = defineEmits<{
   openConfig: [];
