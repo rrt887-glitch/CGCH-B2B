@@ -374,6 +374,7 @@ public class ChannelEvolutionService {
             }
         }
         refreshGroupNames(a);
+        refreshContactProfiles(a);
         log.info("[syncHistory][账号 {} 从 Evolution 拉取 {} 条，可入库 {} 条，隐藏号码无法导入 {} 条]", a.getId(), all.size(), n, noNumber);
         whatsAppService.accountMapperInternal().updateById(new ChannelWaAccountDO().setId(a.getId())
                 .setHistorySyncTime(java.time.LocalDateTime.now()).setHistoryFetched(all.size())
@@ -506,6 +507,78 @@ public class ChannelEvolutionService {
     }
 
     /**
+     * 从 Evolution 本地数据库（findContacts + findChats）补齐联系人昵称，并自动合并已拿到真实号码的 @lid 会话。
+     * 只读 Evolution 数据库，不向 WhatsApp 发起额外请求。
+     */
+    public int refreshContactProfiles(ChannelWaAccountDO a) {
+        if (!enabled() || !a.isEvolution()) {
+            return 0;
+        }
+        java.util.Map<String, String> nameByJid = new java.util.HashMap<>();
+        // 1. 从 findChats 提取 @lid -> 真实号码映射及会话名称
+        try {
+            for (EvolutionClient.ChatInfo chat : EvolutionClient.chats(cfg(), a.getPhoneNumberId())) {
+                if (chat.jid().endsWith("@lid") && chat.altJid() != null && chat.altJid().endsWith("@s.whatsapp.net")) {
+                    String lid = EvolutionClient.digits(chat.jid()) + "@lid";
+                    String phone = EvolutionClient.digits(chat.altJid());
+                    if (isCustomer(lid) && isCustomer(phone)) {
+                        whatsAppService.mergeLidConversation(a, lid, phone);
+                    }
+                }
+                String clean = cleanNickname(chat.name());
+                if (clean != null) {
+                    nameByJid.putIfAbsent(chat.jid(), clean);
+                }
+            }
+        } catch (Exception e) {
+            log.info("[refreshContactProfiles][账号 {} 读取会话列表失败] {}", a.getId(), e.getMessage());
+        }
+        // 2. 从 findContacts 提取联系人昵称（pushName 优先）
+        try {
+            EvolutionClient.contacts(cfg(), a.getPhoneNumberId()).forEach((jid, info) -> {
+                String clean = cleanNickname(info.pushName());
+                if (clean != null) {
+                    nameByJid.put(jid, clean);
+                }
+            });
+        } catch (Exception e) {
+            log.info("[refreshContactProfiles][账号 {} 读取联系人昵称失败] {}", a.getId(), e.getMessage());
+        }
+        if (nameByJid.isEmpty()) {
+            return 0;
+        }
+        java.util.List<ChannelWaConversationDO> unnamed = conversationMapper.selectList(
+                new LambdaQueryWrapperX<ChannelWaConversationDO>()
+                        .eq(ChannelWaConversationDO::getAccountId, a.getId())
+                        .and(w -> w.isNull(ChannelWaConversationDO::getProfileName).or().eq(ChannelWaConversationDO::getProfileName, "")));
+        int updated = 0;
+        for (ChannelWaConversationDO c : unnamed) {
+            if (ChannelWaConversationDO.isGroup(c.getWaId())) {
+                continue;
+            }
+            String name = nameByJid.get(jidOf(c.getWaId()));
+            if (name != null) {
+                conversationMapper.updateById(new ChannelWaConversationDO()
+                        .setId(c.getId()).setProfileName(StrUtil.maxLength(name, 200)));
+                updated++;
+            }
+        }
+        if (updated > 0) {
+            log.info("[refreshContactProfiles][账号 {} 补齐联系人昵称 {} 个]", a.getId(), updated);
+        }
+        return updated;
+    }
+
+    /** 过滤掉纯数字/纯号码占位符，保留有效昵称 */
+    private static String cleanNickname(String raw) {
+        String n = StrUtil.trim(StrUtil.nullToEmpty(raw));
+        if (n.isEmpty() || n.replaceAll("[\\s+\\-()]", "").chars().allMatch(Character::isDigit)) {
+            return null;
+        }
+        return n;
+    }
+
+    /**
      * 更新客户头像：从 Evolution 读取联系人头像地址（只读它的数据库，不向 WhatsApp 逐个查询，避免被判定为异常），
      * 由服务器下载后存到本系统，前端显示本系统地址。返回更新了头像的会话数。
      */
@@ -513,6 +586,7 @@ public class ChannelEvolutionService {
         if (!enabled() || !a.isEvolution()) {
             return 0;
         }
+        refreshContactProfiles(a);
         java.time.LocalDateTime now = java.time.LocalDateTime.now();
         java.util.List<ChannelWaConversationDO> todo = conversationMapper.selectList(new LambdaQueryWrapperX<ChannelWaConversationDO>()
                 .eq(ChannelWaConversationDO::getAccountId, a.getId())
