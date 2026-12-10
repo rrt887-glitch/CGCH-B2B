@@ -67,6 +67,7 @@ import {
   countryName,
   crmAvatarBg,
   crmInitial,
+  levelLabel,
 } from '#/views/cgch/v3/crm/components/shared';
 
 import SettingsView from '../settings.vue';
@@ -150,7 +151,10 @@ const searchInputRef = ref<any>(null);
 const pipelineTotal = ref(0);
 const moreFilterOpen = ref(false);
 const extraFilterCount = computed(
-  () => Number(Boolean(filterOwnerId.value)) + Number(Boolean(filterTagId.value)),
+  () =>
+    Number(Boolean(filterLevel.value)) +
+    Number(Boolean(filterOwnerId.value)) +
+    Number(Boolean(filterTagId.value)),
 );
 /**
  * 切换主视图时同步地址栏（?tab=order / pool），刷新、收藏、发给同事才能回到同一页签。
@@ -191,8 +195,15 @@ const sceneScope = ref<'all' | 'mine' | 'sub'>(
 const activeStage = ref<'archived' | null | number>(null);
 const quickChip = ref<QuickChip>('all');
 const keyword = ref('');
+const filterLevel = ref<number | undefined>();
 const filterTagId = ref<number | undefined>();
 const filterOwnerId = ref<number | undefined>();
+const LEVEL_FILTER_OPTIONS = [
+  { label: 'A类客户', value: 1 },
+  { label: 'B类客户', value: 2 },
+  { label: 'C类客户', value: 3 },
+  { label: 'D类客户', value: 4 },
+];
 const tablePage = ref(1);
 
 // 看板拖拽状态 & 卡片快捷浮窗
@@ -427,6 +438,10 @@ const filteredCustomers = computed(() => {
     );
   }
 
+  if (filterLevel.value) {
+    list = list.filter((c) => Number(c.level) === filterLevel.value);
+  }
+
   if (filterTagId.value) {
     list = list.filter(
       (c) => Array.isArray(c.tagIds) && c.tagIds.includes(filterTagId.value),
@@ -446,6 +461,7 @@ const filteredCustomers = computed(() => {
         c.ownerUserName,
         c.countryCode,
         countryName(c.countryCode),
+        c.level ? levelLabel(c.level) : '',
         c.demandProduct,
         c.formSource,
         c._board.productQty,
@@ -475,6 +491,7 @@ const hasActiveFilter = computed(
   () =>
     activeStage.value !== null ||
     quickChip.value !== 'all' ||
+    Boolean(filterLevel.value) ||
     Boolean(filterTagId.value) ||
     Boolean(filterOwnerId.value) ||
     Boolean(keyword.value.trim()),
@@ -497,6 +514,7 @@ const kanbanEmptyText = computed(() => {
 function resetFilters() {
   activeStage.value = null;
   quickChip.value = 'all';
+  filterLevel.value = undefined;
   filterTagId.value = undefined;
   filterOwnerId.value = undefined;
   keyword.value = '';
@@ -1130,6 +1148,7 @@ async function handleExportCustomers() {
   const data = await exportCustomer({
     sceneType,
     stage: typeof activeStage.value === 'number' ? activeStage.value : undefined,
+    level: filterLevel.value,
     name: keyword.value.trim() || undefined,
     starred: quickChip.value === 'starred' ? true : undefined,
     tagId: filterTagId.value,
@@ -1641,13 +1660,24 @@ onBeforeUnmount(() => {
           </Input>
 
           <Popover
-            v-if="simpleUsers.length > 1 || tags.length > 0"
             v-model:open="moreFilterOpen"
             trigger="click"
             placement="bottomRight"
           >
             <template #content>
               <div class="flex w-60 flex-col gap-3 p-1">
+                <div>
+                  <div class="mb-1 text-[11.5px] font-semibold text-[#3A3A3C]">
+                    按客户分类筛选
+                  </div>
+                  <Select
+                    v-model:value="filterLevel"
+                    allow-clear
+                    placeholder="全部等级（A/B/C/D）"
+                    :options="LEVEL_FILTER_OPTIONS"
+                    class="w-full"
+                  />
+                </div>
                 <div v-if="simpleUsers.length > 1">
                   <div class="mb-1 text-[11.5px] font-semibold text-[#3A3A3C]">
                     按负责人筛选
@@ -1680,6 +1710,7 @@ onBeforeUnmount(() => {
                     type="button"
                     class="cursor-pointer border-none bg-transparent p-0 text-[11.5px] font-medium text-[#0071E3] hover:underline"
                     @click="
+                      filterLevel = undefined;
                       filterOwnerId = undefined;
                       filterTagId = undefined;
                     "
@@ -1899,9 +1930,10 @@ onBeforeUnmount(() => {
                   </button>
                 </div>
 
-                <!-- 第二行：国旗与当地时间 + 负责人 + 已背调 -->
+                <!-- 第二行：客户分类 + 国旗与当地时间 + 负责人 + 已背调 -->
                 <div
                   v-if="
+                    card.level ||
                     card.countryCode ||
                     (card.ownerUserName && sceneScope !== 'mine') ||
                     researchMap[card.id]?.status === 'done' ||
@@ -1909,6 +1941,13 @@ onBeforeUnmount(() => {
                   "
                   class="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]"
                 >
+                  <span
+                    v-if="card.level"
+                    class="wb-mini-tag wb-mini-tag--level"
+                  >
+                    {{ levelLabel(card.level) }}
+                  </span>
+
                   <span
                     v-if="card.countryCode"
                     class="wb-mini-tag"
@@ -2246,6 +2285,12 @@ onBeforeUnmount(() => {
                     <div class="flex items-center gap-1.5">
                       <span class="truncate font-semibold text-[#1D1D1F]">
                         {{ record.name }}
+                      </span>
+                      <span
+                        v-if="record.level"
+                        class="wb-mini-tag wb-mini-tag--level shrink-0"
+                      >
+                        {{ levelLabel(record.level) }}
                       </span>
                       <span
                         v-if="record._peerHint"
@@ -3378,6 +3423,12 @@ onBeforeUnmount(() => {
   font-weight: 600;
   color: #c93400;
   background: #fff2ed;
+}
+
+.wb-mini-tag--level {
+  font-weight: 600;
+  color: #b25e00;
+  background: #fff4e0;
 }
 
 .wb-card-deal {

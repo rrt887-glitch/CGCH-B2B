@@ -24,8 +24,18 @@ export const STAGE_DICT = 'crm_customer_stage';
 export const stageOptions = () => getDictOptions(STAGE_DICT, 'number');
 export const stageLabel = (v?: number) => (v === undefined || v === null ? '-' : getDictLabel(STAGE_DICT, v) || '-');
 
+const LEVEL_FALLBACK: Record<number, string> = {
+  1: 'A类客户',
+  2: 'B类客户',
+  3: 'C类客户',
+  4: 'D类客户',
+};
+
 export const sourceLabel = (v?: number) => (v === undefined || v === null ? '-' : getDictLabel(DICT_TYPE.CRM_CUSTOMER_SOURCE, v) || '-');
-export const levelLabel = (v?: number) => (v === undefined || v === null ? '-' : getDictLabel(DICT_TYPE.CRM_CUSTOMER_LEVEL, v) || '-');
+export const levelLabel = (v?: number) =>
+  v === undefined || v === null
+    ? '-'
+    : getDictLabel(DICT_TYPE.CRM_CUSTOMER_LEVEL, v) || LEVEL_FALLBACK[v] || '-';
 export const industryLabel = (v?: number) => (v === undefined || v === null ? '-' : getDictLabel(DICT_TYPE.CRM_CUSTOMER_INDUSTRY, v) || '-');
 
 /** 时间显示为 2026-10-23 14:05；空值显示 - */

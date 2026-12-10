@@ -280,9 +280,41 @@ const corpDomain = computed(() =>
   corporateDomain(detail.value?.email, detail.value?.website),
 );
 
-const levelOptions = computed(() =>
-  getDictOptions(DICT_TYPE.CRM_CUSTOMER_LEVEL, 'number'),
-);
+const CUSTOMER_LEVELS = [
+  { value: 1, label: 'A', full: 'A类客户' },
+  { value: 2, label: 'B', full: 'B类客户' },
+  { value: 3, label: 'C', full: 'C类客户' },
+  { value: 4, label: 'D', full: 'D类客户' },
+];
+const levelSaving = ref(false);
+
+const levelOptions = computed(() => {
+  const opts = getDictOptions(DICT_TYPE.CRM_CUSTOMER_LEVEL, 'number');
+  return opts.length
+    ? opts
+    : CUSTOMER_LEVELS.map((lv) => ({ label: lv.full, value: lv.value }));
+});
+
+async function handleSetLevel(lvl: number) {
+  if (!detail.value || levelSaving.value) return;
+  const next = detail.value.level === lvl ? undefined : lvl;
+  const prev = detail.value.level;
+  levelSaving.value = true;
+  detail.value.level = next;
+  profileForm.level = next;
+  try {
+    await updateCustomer(
+      buildSafeCustomerPayload(detail.value, { level: next }) as any,
+    );
+    message.success(next ? `已标记为 ${levelLabel(next)}` : '已清除客户分类');
+    emit('changed');
+  } catch {
+    detail.value.level = prev;
+    profileForm.level = prev;
+  } finally {
+    levelSaving.value = false;
+  }
+}
 const sourceOptions = computed(() =>
   getDictOptions(DICT_TYPE.CRM_CUSTOMER_SOURCE, 'number'),
 );
@@ -1327,10 +1359,16 @@ defineExpose({
                 {{ crmInitial(detail.name) }}
               </span>
               <div class="min-w-0 flex-1">
-                <div class="flex items-center gap-1">
+                <div class="flex items-center gap-1.5">
                   <h2 class="m-0 truncate text-[16px] font-bold tracking-tight text-[#1D1D1F]">
                     {{ detail.name }}
                   </h2>
+                  <span
+                    v-if="detail.level"
+                    class="shrink-0 rounded-full bg-[#FFF4E0] px-1.5 py-0.5 text-[10.5px] font-semibold leading-none text-[#B25E00]"
+                  >
+                    {{ levelLabel(detail.level) }}
+                  </span>
                   <button
                     type="button"
                     class="cd-star-btn"
@@ -1360,6 +1398,25 @@ defineExpose({
                     </template>
                   </span>
                 </div>
+              </div>
+            </div>
+
+            <!-- 客户分类一键标记（与会话页 A/B/C/D 实时同步） -->
+            <div class="mt-2.5 flex items-center justify-between gap-2 rounded-lg bg-[#F5F5F7] px-2.5 py-1.5">
+              <span class="text-[11.5px] font-medium text-[#6E6E73]">客户分类</span>
+              <div class="inline-flex items-center gap-1" role="group" aria-label="标记客户分类">
+                <button
+                  v-for="lv in CUSTOMER_LEVELS"
+                  :key="lv.value"
+                  type="button"
+                  class="cd-level-pill"
+                  :class="{ on: detail.level === lv.value }"
+                  :disabled="levelSaving"
+                  :title="detail.level === lv.value ? `点击取消 ${lv.full}` : `标记为 ${lv.full}`"
+                  @click="handleSetLevel(lv.value)"
+                >
+                  {{ lv.label }}
+                </button>
               </div>
             </div>
 
@@ -2809,6 +2866,34 @@ defineExpose({
 .cd-star-btn.on,
 .cd-star-btn:hover {
   color: #ff9500;
+}
+
+.cd-level-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 22px;
+  padding: 0 7px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #6e6e73;
+  cursor: pointer;
+  background: #fff;
+  border: 1px solid rgb(0 0 0 / 8%);
+  border-radius: 999px;
+  transition: all 0.14s ease;
+}
+
+.cd-level-pill:hover {
+  color: #b25e00;
+  border-color: rgb(178 94 0 / 35%);
+}
+
+.cd-level-pill.on {
+  color: #b25e00;
+  background: #fff4e0;
+  border-color: #f5b942;
 }
 
 .cd-clock-chip {

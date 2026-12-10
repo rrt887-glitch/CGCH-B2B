@@ -146,6 +146,11 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
                     .eq(CrmCustomerDO::getId, updateReqVO.getId())
                     .set(CrmCustomerDO::getContactNextTime, null));
         }
+        if (oldCustomer.getLevel() != null && updateReqVO.getLevel() == null) {
+            customerMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<CrmCustomerDO>()
+                    .eq(CrmCustomerDO::getId, updateReqVO.getId())
+                    .set(CrmCustomerDO::getLevel, null));
+        }
 
         // 3. 记录操作日志上下文
         updateReqVO.setOwnerUserId(oldCustomer.getOwnerUserId()); // 避免操作日志出现“删除负责人”的情况
