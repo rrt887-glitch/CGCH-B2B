@@ -435,12 +435,16 @@ public final class EvolutionClient {
             throw new WaApiException("未找到该表情/媒体消息");
         }
         JsonNode msg = records.path(0).path("message");
+        boolean isLottieWrapper = false;
         // 逐层解包 lottieStickerMessage / ephemeralMessage / viewOnceMessage 等外层封装
         for (int i = 0; i < 4 && msg.isObject(); i++) {
             JsonNode inner = null;
             for (String w : new String[]{"lottieStickerMessage", "ephemeralMessage", "viewOnceMessage",
                     "viewOnceMessageV2", "viewOnceMessageV2Extension", "documentWithCaptionMessage", "editedMessage"}) {
                 if (msg.has(w) && msg.path(w).path("message").isObject()) {
+                    if ("lottieStickerMessage".equals(w)) {
+                        isLottieWrapper = true;
+                    }
                     inner = msg.path(w).path("message");
                     break;
                 }
@@ -501,7 +505,7 @@ public final class EvolutionClient {
         byte[] decrypted = decryptWaMedia(encrypted, mediaKey, hkdfInfo);
         String mime = StrUtil.emptyToNull(mediaNode.path("mimetype").asText(null));
         if (mime == null && "stickerMessage".equals(mediaKind)) {
-            mime = mediaNode.path("isLottie").asBoolean(false) ? "application/was" : "image/webp";
+            mime = (isLottieWrapper || mediaNode.path("isLottie").asBoolean(false)) ? "application/was" : "image/webp";
         }
         String fileName = StrUtil.emptyToNull(mediaNode.path("fileName").asText(null));
         return new Media(decrypted, mime, fileName);

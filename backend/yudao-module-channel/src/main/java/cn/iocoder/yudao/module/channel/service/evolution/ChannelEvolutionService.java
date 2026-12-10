@@ -248,6 +248,10 @@ public class ChannelEvolutionService {
                 log.info("[bind][租户 {} 成员 {} 扫码接入 WhatsApp {}]", p.tenantId(), p.userId(), phone);
             } else {
                 a.setId(old.getId());
+                if (!java.util.Objects.equals(old.getUserId(), targetUserId)) {
+                    // 换绑给新成员时，清空原归属人配置的接待成员列表，避免新会话继续被分到旧归属人的接待池
+                    a.setAssignUserIds("");
+                }
                 accountMapper.updateById(a);
                 String oldInstance = old.getPhoneNumberId();
                 if (!instance.equals(oldInstance)) {
