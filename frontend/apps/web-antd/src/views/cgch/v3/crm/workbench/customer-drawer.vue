@@ -452,7 +452,7 @@ function syncFormsFromDetail(d: Record<string, any>) {
   const b = parseDealBoard(d.remark);
   boardForm.currency = b.currency || 'USD';
   boardForm.amount = b.amount;
-  boardForm.productQty = b.productQty || '';
+  boardForm.productQty = d.demandProduct || b.productQty || '';
   boardForm.quoteTerms = b.quoteTerms || '';
   boardForm.sampleInfo = b.sampleInfo || '';
 
@@ -755,18 +755,31 @@ async function handleToggleAiHosted() {
   }
 }
 
-/** 保存核心交易备忘 */
+/** 保存核心交易备忘（需求产品同步写入 demandProduct，与 20 列标准资料对齐） */
 async function handleSaveBoard() {
   if (!detail.value) return;
   boardSaving.value = true;
   try {
-    await saveCustomerDealBoard(detail.value, {
-      currency: boardForm.currency,
-      amount: boardForm.amount ?? undefined,
-      productQty: boardForm.productQty,
-      quoteTerms: boardForm.quoteTerms,
-      sampleInfo: boardForm.sampleInfo,
+    const demandProduct = boardForm.productQty.trim();
+    const nextRemark = serializeDealBoard(
+      {
+        ...board.value,
+        currency: boardForm.currency,
+        amount: boardForm.amount ?? undefined,
+        productQty: demandProduct,
+        quoteTerms: boardForm.quoteTerms,
+        sampleInfo: boardForm.sampleInfo,
+      },
+      board.value.collisionHint,
+    );
+    const payload = buildSafeCustomerPayload(detail.value, {
+      demandProduct: demandProduct || undefined,
+      remark: nextRemark,
     });
+    await updateCustomer(payload as any);
+    detail.value.remark = nextRemark;
+    detail.value.demandProduct = demandProduct || undefined;
+    profileForm.demandProduct = demandProduct;
     boardEditing.value = false;
     message.success('交易备忘已保存');
     emit('changed');
@@ -1583,8 +1596,8 @@ defineExpose({
               @keydown.space.prevent="boardEditing = true"
             >
               <div class="cd-aside-kv">
-                <span class="cd-aside-k">意向产品与数量</span>
-                <span class="cd-aside-v">{{ board.productQty || '点击填写产品/数量…' }}</span>
+                <span class="cd-aside-k">需求产品</span>
+                <span class="cd-aside-v">{{ detail.demandProduct || board.productQty || '点击填写需求产品…' }}</span>
               </div>
               <div class="cd-aside-kv">
                 <span class="cd-aside-k">报价 / 寄样进度</span>
@@ -1608,11 +1621,11 @@ defineExpose({
 
             <div v-else class="flex flex-col gap-2 pt-0.5">
               <div>
-                <div class="mb-1 text-[11px] font-medium text-[#6E6E73]">意向产品与数量</div>
+                <div class="mb-1 text-[11px] font-medium text-[#6E6E73]">需求产品</div>
                 <Input
                   v-model:value="boardForm.productQty"
                   size="small"
-                  placeholder="如：高速吹风机 2000台"
+                  placeholder="如：激光生发帽 T1 500台"
                 />
               </div>
               <div>
@@ -2340,12 +2353,12 @@ defineExpose({
                   />
                 </div>
                 <div>
-                  <label class="cd-lbl">来源渠道</label>
+                  <label class="cd-lbl">线索来源</label>
                   <Select
                     v-model:value="profileForm.source"
                     allow-clear
                     :options="sourceOptions"
-                    placeholder="选择来源渠道"
+                    placeholder="选择线索来源"
                     class="w-full"
                   />
                 </div>

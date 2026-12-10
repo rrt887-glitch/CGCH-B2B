@@ -1392,6 +1392,7 @@ const tableColumns = [
   { title: '国家与当地时间', key: 'country', width: 155 },
   { title: '当前阶段', key: 'stage', width: 125 },
   { title: '需求产品 / 预估金额', key: 'board', width: 215 },
+  { title: '来源 / 创建日期', key: 'origin', width: 155 },
   { title: 'AI 背调', key: 'research', width: 110 },
   { title: '下次跟进提醒', key: 'next', width: 160 },
   { title: '负责人', key: 'owner', width: 85 },
@@ -2709,6 +2710,24 @@ onBeforeUnmount(() => {
                   >
                     {{ boardCellText(record) }}
                   </span>
+                </div>
+              </template>
+
+              <template v-else-if="column.key === 'origin'">
+                <div class="min-w-0 text-[12px]">
+                  <div class="truncate text-[#3A3A3C]">
+                    {{
+                      [
+                        record.source ? sourceLabel(record.source) : '',
+                        record.formSource || '',
+                      ]
+                        .filter((v) => v && v !== '-')
+                        .join(' · ') || '—'
+                    }}
+                  </div>
+                  <div class="tabular-nums text-[11px] text-[#86868B]">
+                    {{ record.createTime ? dayjs(record.createTime).format('YYYY-MM-DD') : '—' }}
+                  </div>
                 </div>
               </template>
 
