@@ -270,7 +270,7 @@ public final class EvolutionClient {
         JsonNode r = call(c, "POST", "/chat/findContacts/" + enc(name), body, 60);
         java.util.Map<String, ContactInfo> map = new java.util.HashMap<>();
         (r.isArray() ? r : r.path("contacts")).forEach(x -> {
-            String jid = x.path("remoteJid").asText(x.path("id").asText(""));
+            String jid = normalizeJid(x.path("remoteJid").asText(x.path("id").asText("")));
             if (jid.isEmpty()) {
                 return;
             }
@@ -292,14 +292,14 @@ public final class EvolutionClient {
         JsonNode r = call(c, "POST", "/chat/findChats/" + enc(name), body, 60);
         java.util.List<ChatInfo> list = new java.util.ArrayList<>();
         (r.isArray() ? r : r.path("chats")).forEach(x -> {
-            String jid = x.path("remoteJid").asText(x.path("id").asText(""));
+            String jid = normalizeJid(x.path("remoteJid").asText(x.path("id").asText("")));
             if (jid.isEmpty()) {
                 return;
             }
             JsonNode lastKey = x.path("lastMessage").path("key");
-            String altJid = StrUtil.blankToDefault(
+            String altJid = normalizeJid(StrUtil.blankToDefault(
                     x.path("remoteJidAlt").asText(null),
-                    StrUtil.blankToDefault(lastKey.path("remoteJidAlt").asText(null), lastKey.path("senderPn").asText("")));
+                    StrUtil.blankToDefault(lastKey.path("remoteJidAlt").asText(null), lastKey.path("senderPn").asText(""))));
             String chatName = StrUtil.trim(StrUtil.blankToDefault(
                     x.path("name").asText(null),
                     StrUtil.blankToDefault(x.path("pushName").asText(null), x.path("lastMessage").path("pushName").asText(""))));
@@ -418,6 +418,24 @@ public final class EvolutionClient {
     }
 
     // ==================== 工具 ====================
+
+    /** 规范化 JID：去掉设备后缀（如 86138...:12@s.whatsapp.net -> 86138...@s.whatsapp.net），避免查表漏匹配 */
+    public static String normalizeJid(String jid) {
+        if (StrUtil.isBlank(jid)) {
+            return "";
+        }
+        String s = jid.trim();
+        int at = s.indexOf('@');
+        if (at <= 0) {
+            return s;
+        }
+        String user = s.substring(0, at);
+        int colon = user.indexOf(':');
+        if (colon > 0) {
+            user = user.substring(0, colon);
+        }
+        return user + s.substring(at).toLowerCase();
+    }
 
     /** jid（8613800001111@s.whatsapp.net）或号码转纯数字 */
     public static String digits(String jidOrPhone) {

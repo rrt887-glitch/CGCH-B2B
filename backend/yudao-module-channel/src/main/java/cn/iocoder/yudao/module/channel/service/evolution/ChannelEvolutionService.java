@@ -350,11 +350,19 @@ public class ChannelEvolutionService {
         // 每 200 条批量查一次已入库的消息编号；以前是每条消息查一次数据库，几万条就会把数据库和 CPU 打满
         final int BATCH = 200;
         java.util.Set<String> existing = new java.util.HashSet<>();
+        java.util.Map<String, String> lidToPhone = new java.util.HashMap<>();
         for (int i = 0; i < all.size(); i += BATCH) {
             java.util.List<JsonNode> chunk = all.subList(i, Math.min(all.size(), i + BATCH));
             java.util.List<String> ids = new java.util.ArrayList<>();
             for (JsonNode d : chunk) {
-                String id = d.path("key").path("id").asText("");
+                JsonNode key = d.path("key");
+                String lid = lidKey(key);
+                String customer = contact(key);
+                if (lid != null && customer != null && !lid.equals(customer)
+                        && !customer.endsWith("@lid") && !ChannelWaConversationDO.isGroup(customer)) {
+                    lidToPhone.put(lid, customer);
+                }
+                String id = key.path("id").asText("");
                 if (!id.isEmpty()) {
                     ids.add(id);
                 }
@@ -373,6 +381,8 @@ public class ChannelEvolutionService {
                 }
             }
         }
+        // 即便消息早已入库，也补做一次历史 @lid -> 真实号码合并，修复之前漏合的老会话
+        lidToPhone.forEach((lid, phone) -> whatsAppService.mergeLidConversation(a, lid, phone));
         refreshGroupNames(a);
         refreshContactProfiles(a);
         log.info("[syncHistory][账号 {} 从 Evolution 拉取 {} 条，可入库 {} 条，隐藏号码无法导入 {} 条]", a.getId(), all.size(), n, noNumber);
