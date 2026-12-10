@@ -28,6 +28,7 @@ defineOptions({ name: 'CgchV3Members' });
 const RolesPanel = defineAsyncComponent(() => import('./roles.vue'));
 
 const ADMIN_CODES = ['tenant_admin', 'super_admin'];
+const PRESET_CODES = ['cgch_sales', 'cgch_ops', 'cgch_sales_ops'];
 const MEMBER_CODE = 'cgch_sales';
 /** 登录账号：邮箱或手机号（可带 +国家码） */
 const ACCOUNT_RE = /^(?:[\w.%+-]+@[a-z0-9.-]+\.[a-z]{2,}|\+?\d{6,20})$/i;
@@ -62,7 +63,11 @@ const assignableRoles = computed(() =>
 async function loadRoles() {
   const list = ((await getSimpleRoleList()) ?? []) as SystemRoleApi.Role[];
   allRoles.value = list.sort((a, b) => {
-    const rank = (r: SystemRoleApi.Role) => (ADMIN_CODES.includes(r.code) ? 0 : r.code === MEMBER_CODE ? 1 : 2);
+    const rank = (r: SystemRoleApi.Role) => {
+      if (ADMIN_CODES.includes(r.code)) return 0;
+      const idx = PRESET_CODES.indexOf(r.code);
+      return idx >= 0 ? idx + 1 : 10;
+    };
     const diff = rank(a) - rank(b);
     return diff !== 0 ? diff : (a.sort ?? 99) - (b.sort ?? 99);
   });
@@ -98,7 +103,11 @@ function buildRoleBadges(roleIds: number[]): RowRoleBadge[] {
   for (const id of roleIds) {
     const r = roleMap.get(id);
     if (!r) continue;
-    const color = ADMIN_CODES.includes(r.code) ? 'blue' : r.code === MEMBER_CODE ? 'default' : 'geekblue';
+    const color = ADMIN_CODES.includes(r.code)
+      ? 'blue'
+      : PRESET_CODES.includes(r.code)
+        ? 'default'
+        : 'geekblue';
     badges.push({ id, name: r.name, color });
   }
   return badges;
