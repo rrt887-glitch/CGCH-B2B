@@ -350,11 +350,19 @@ public class ChannelEvolutionService {
         // 每 200 条批量查一次已入库的消息编号；以前是每条消息查一次数据库，几万条就会把数据库和 CPU 打满
         final int BATCH = 200;
         java.util.Set<String> existing = new java.util.HashSet<>();
+        java.util.Map<String, String> lidToPhone = new java.util.HashMap<>();
         for (int i = 0; i < all.size(); i += BATCH) {
             java.util.List<JsonNode> chunk = all.subList(i, Math.min(all.size(), i + BATCH));
             java.util.List<String> ids = new java.util.ArrayList<>();
             for (JsonNode d : chunk) {
-                String id = d.path("key").path("id").asText("");
+                JsonNode key = d.path("key");
+                String lid = lidKey(key);
+                String customer = contact(key);
+                if (lid != null && customer != null && !lid.equals(customer)
+                        && !customer.endsWith("@lid") && !ChannelWaConversationDO.isGroup(customer)) {
+                    lidToPhone.put(lid, customer);
+                }
+                String id = key.path("id").asText("");
                 if (!id.isEmpty()) {
                     ids.add(id);
                 }
@@ -373,7 +381,10 @@ public class ChannelEvolutionService {
                 }
             }
         }
+        // 即便消息早已入库，也补做一次历史 @lid -> 真实号码合并，修复之前漏合的老会话
+        lidToPhone.forEach((lid, phone) -> whatsAppService.mergeLidConversation(a, lid, phone));
         refreshGroupNames(a);
+        refreshContactProfiles(a);
         log.info("[syncHistory][账号 {} 从 Evolution 拉取 {} 条，可入库 {} 条，隐藏号码无法导入 {} 条]", a.getId(), all.size(), n, noNumber);
         whatsAppService.accountMapperInternal().updateById(new ChannelWaAccountDO().setId(a.getId())
                 .setHistorySyncTime(java.time.LocalDateTime.now()).setHistoryFetched(all.size())
@@ -506,6 +517,85 @@ public class ChannelEvolutionService {
     }
 
     /**
+     * 从 Evolution 本地数据库（findContacts + findChats）补齐联系人昵称，并自动合并已拿到真实号码的 @lid 会话。
+     * 只读 Evolution 数据库，不向 WhatsApp 发起额外请求。
+     */
+    public int refreshContactProfiles(ChannelWaAccountDO a) {
+        if (!enabled() || !a.isEvolution()) {
+            return 0;
+        }
+        java.util.Map<String, String> nameByJid = new java.util.HashMap<>();
+        // 1. 从 findChats 提取 @lid <-> 真实号码双向映射及会话名称
+        try {
+            for (EvolutionClient.ChatInfo chat : EvolutionClient.chats(cfg(), a.getPhoneNumberId())) {
+                String j1 = chat.jid();
+                String j2 = chat.altJid();
+                if (j2 != null) {
+                    String lid = j1.endsWith("@lid") ? EvolutionClient.digits(j1) + "@lid"
+                            : j2.endsWith("@lid") ? EvolutionClient.digits(j2) + "@lid" : null;
+                    String phone = j1.endsWith("@s.whatsapp.net") ? EvolutionClient.digits(j1)
+                            : j2.endsWith("@s.whatsapp.net") ? EvolutionClient.digits(j2) : null;
+                    if (lid != null && phone != null && isCustomer(lid) && isCustomer(phone)) {
+                        whatsAppService.mergeLidConversation(a, lid, phone);
+                    }
+                }
+                String clean = cleanNickname(chat.name());
+                if (clean != null) {
+                    nameByJid.putIfAbsent(j1, clean);
+                    if (j2 != null) {
+                        nameByJid.putIfAbsent(j2, clean);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.info("[refreshContactProfiles][账号 {} 读取会话列表失败] {}", a.getId(), e.getMessage());
+        }
+        // 2. 从 findContacts 提取联系人昵称（pushName 优先）
+        try {
+            EvolutionClient.contacts(cfg(), a.getPhoneNumberId()).forEach((jid, info) -> {
+                String clean = cleanNickname(info.pushName());
+                if (clean != null) {
+                    nameByJid.put(jid, clean);
+                }
+            });
+        } catch (Exception e) {
+            log.info("[refreshContactProfiles][账号 {} 读取联系人昵称失败] {}", a.getId(), e.getMessage());
+        }
+        if (nameByJid.isEmpty()) {
+            return 0;
+        }
+        java.util.List<ChannelWaConversationDO> unnamed = conversationMapper.selectList(
+                new LambdaQueryWrapperX<ChannelWaConversationDO>()
+                        .eq(ChannelWaConversationDO::getAccountId, a.getId())
+                        .and(w -> w.isNull(ChannelWaConversationDO::getProfileName).or().eq(ChannelWaConversationDO::getProfileName, "")));
+        int updated = 0;
+        for (ChannelWaConversationDO c : unnamed) {
+            if (ChannelWaConversationDO.isGroup(c.getWaId())) {
+                continue;
+            }
+            String name = nameByJid.get(jidOf(c.getWaId()));
+            if (name != null) {
+                conversationMapper.updateById(new ChannelWaConversationDO()
+                        .setId(c.getId()).setProfileName(StrUtil.maxLength(name, 200)));
+                updated++;
+            }
+        }
+        if (updated > 0) {
+            log.info("[refreshContactProfiles][账号 {} 补齐联系人昵称 {} 个]", a.getId(), updated);
+        }
+        return updated;
+    }
+
+    /** 过滤掉纯数字/纯号码占位符，保留有效昵称 */
+    private static String cleanNickname(String raw) {
+        String n = StrUtil.trim(StrUtil.nullToEmpty(raw));
+        if (n.isEmpty() || n.replaceAll("[\\s+\\-()]", "").chars().allMatch(Character::isDigit)) {
+            return null;
+        }
+        return n;
+    }
+
+    /**
      * 更新客户头像：从 Evolution 读取联系人头像地址（只读它的数据库，不向 WhatsApp 逐个查询，避免被判定为异常），
      * 由服务器下载后存到本系统，前端显示本系统地址。返回更新了头像的会话数。
      */
@@ -513,6 +603,7 @@ public class ChannelEvolutionService {
         if (!enabled() || !a.isEvolution()) {
             return 0;
         }
+        refreshContactProfiles(a);
         java.time.LocalDateTime now = java.time.LocalDateTime.now();
         java.util.List<ChannelWaConversationDO> todo = conversationMapper.selectList(new LambdaQueryWrapperX<ChannelWaConversationDO>()
                 .eq(ChannelWaConversationDO::getAccountId, a.getId())
@@ -746,8 +837,8 @@ public class ChannelEvolutionService {
                 whatsAppService.evolutionInbound(a, m, group ? null : pushName(d));
             }
             ChannelWaConversationDO conv = conversationMapper.selectByAccountIdAndWaId(a.getId(), ChannelWhatsAppService.waKey(customer));
-            if (conv != null && conv.getAvatarTime() == null && !fromMe) {
-                avatarSoon(a); // 新客户：稍后取头像
+            if (conv != null && !group && (conv.getAvatarTime() == null || StrUtil.isBlank(conv.getProfileName()))) {
+                avatarSoon(a); // 新会话（含手机端主动外发）：90 秒后补齐头像、昵称与 @lid 号码映射
             }
             if (group && conv != null && StrUtil.isBlank(conv.getProfileName())) {
                 groupNamesSoon(a); // 新群：稍后取群名称
@@ -812,10 +903,18 @@ public class ChannelEvolutionService {
         return n;
     }
 
-    /** 记录是隐藏号码联系人时返回「隐藏编号@lid」，否则 null */
+    /** 记录中带有隐藏号码标识（无论在 remoteJid、remoteJidAlt 还是 senderLid）时返回「隐藏编号@lid」，否则 null */
     static String lidKey(JsonNode key) {
-        String jid = key.path("remoteJid").asText("");
-        return jid.endsWith("@lid") ? EvolutionClient.digits(jid) + "@lid" : null;
+        for (String field : new String[]{"remoteJid", "remoteJidAlt", "senderLid"}) {
+            String jid = key.path(field).asText("");
+            if (jid.endsWith("@lid")) {
+                String digits = EvolutionClient.digits(jid);
+                if (!digits.isEmpty()) {
+                    return digits + "@lid";
+                }
+            }
+        }
+        return null;
     }
 
     /** 联系人是隐藏号码（@lid）且记录里没有附带真实号码（会按隐藏编号建会话） */

@@ -256,20 +256,67 @@ public final class EvolutionClient {
         return new MessagePage(list, m.path("pages").asInt(0));
     }
 
+    public record ContactInfo(String jid, String pushName, String profilePicUrl) {}
+
+    public record ChatInfo(String jid, String altJid, String name) {}
+
+    /**
+     * Evolution 数据库里保存的联系人资料（昵称 + 头像地址），只读 Evolution 的数据库，不向 WhatsApp 发请求。
+     * 返回 jid（8613800001111@s.whatsapp.net / 123@lid）→ ContactInfo
+     */
+    public static java.util.Map<String, ContactInfo> contacts(ChannelOAuthProperties.Evolution c, String name) {
+        ObjectNode body = JSON.createObjectNode();
+        body.putObject("where");
+        JsonNode r = call(c, "POST", "/chat/findContacts/" + enc(name), body, 60);
+        java.util.Map<String, ContactInfo> map = new java.util.HashMap<>();
+        (r.isArray() ? r : r.path("contacts")).forEach(x -> {
+            String jid = normalizeJid(x.path("remoteJid").asText(x.path("id").asText("")));
+            if (jid.isEmpty()) {
+                return;
+            }
+            String pushName = StrUtil.trim(StrUtil.blankToDefault(
+                    x.path("pushName").asText(null),
+                    StrUtil.blankToDefault(x.path("name").asText(null), x.path("notify").asText(""))));
+            String url = x.path("profilePicUrl").asText("");
+            map.put(jid, new ContactInfo(jid, pushName, url.startsWith("http") ? url : null));
+        });
+        return map;
+    }
+
+    /**
+     * Evolution 数据库里保存的会话列表（只读 Evolution 数据库），用于补齐联系人昵称与 @lid ↔ 真实号码映射。
+     */
+    public static java.util.List<ChatInfo> chats(ChannelOAuthProperties.Evolution c, String name) {
+        ObjectNode body = JSON.createObjectNode();
+        body.putObject("where");
+        JsonNode r = call(c, "POST", "/chat/findChats/" + enc(name), body, 60);
+        java.util.List<ChatInfo> list = new java.util.ArrayList<>();
+        (r.isArray() ? r : r.path("chats")).forEach(x -> {
+            String jid = normalizeJid(x.path("remoteJid").asText(x.path("id").asText("")));
+            if (jid.isEmpty()) {
+                return;
+            }
+            JsonNode lastKey = x.path("lastMessage").path("key");
+            String altJid = normalizeJid(StrUtil.blankToDefault(
+                    x.path("remoteJidAlt").asText(null),
+                    StrUtil.blankToDefault(lastKey.path("remoteJidAlt").asText(null), lastKey.path("senderPn").asText(""))));
+            String chatName = StrUtil.trim(StrUtil.blankToDefault(
+                    x.path("name").asText(null),
+                    StrUtil.blankToDefault(x.path("pushName").asText(null), x.path("lastMessage").path("pushName").asText(""))));
+            list.add(new ChatInfo(jid, StrUtil.trimToNull(altJid), chatName));
+        });
+        return list;
+    }
+
     /**
      * Evolution 数据库里保存的联系人头像地址（关联后 Evolution 自己更新联系人资料时记下的），
      * 只读 Evolution 的数据库，不向 WhatsApp 发请求。返回 jid（8613800001111@s.whatsapp.net / 123@lid）→ 头像地址
      */
     public static java.util.Map<String, String> contactPictures(ChannelOAuthProperties.Evolution c, String name) {
-        ObjectNode body = JSON.createObjectNode();
-        body.putObject("where");
-        JsonNode r = call(c, "POST", "/chat/findContacts/" + enc(name), body, 60);
         java.util.Map<String, String> map = new java.util.HashMap<>();
-        (r.isArray() ? r : r.path("contacts")).forEach(x -> {
-            String jid = x.path("remoteJid").asText(x.path("id").asText(""));
-            String url = x.path("profilePicUrl").asText("");
-            if (!jid.isEmpty() && url.startsWith("http")) {
-                map.put(jid, url);
+        contacts(c, name).forEach((jid, info) -> {
+            if (info.profilePicUrl() != null) {
+                map.put(jid, info.profilePicUrl());
             }
         });
         return map;
@@ -371,6 +418,24 @@ public final class EvolutionClient {
     }
 
     // ==================== 工具 ====================
+
+    /** 规范化 JID：去掉设备后缀（如 86138...:12@s.whatsapp.net -> 86138...@s.whatsapp.net），避免查表漏匹配 */
+    public static String normalizeJid(String jid) {
+        if (StrUtil.isBlank(jid)) {
+            return "";
+        }
+        String s = jid.trim();
+        int at = s.indexOf('@');
+        if (at <= 0) {
+            return s;
+        }
+        String user = s.substring(0, at);
+        int colon = user.indexOf(':');
+        if (colon > 0) {
+            user = user.substring(0, colon);
+        }
+        return user + s.substring(at).toLowerCase();
+    }
 
     /** jid（8613800001111@s.whatsapp.net）或号码转纯数字 */
     public static String digits(String jidOrPhone) {
