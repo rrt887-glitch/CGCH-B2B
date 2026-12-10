@@ -1767,6 +1767,7 @@ onBeforeUnmount(() => {
                 处理待甄别 ({{ triageCount }})
               </button>
               <button
+                v-if="canImportCustomer"
                 type="button"
                 class="wb-ghost-btn"
                 @click="importOpen = true"
@@ -1943,9 +1944,14 @@ onBeforeUnmount(() => {
                   </span>
                 </div>
 
-                <!-- 第三行：意向产品与预估金额（有填写才显示，不占空位） -->
+                <!-- 第三行：需求产品与预估金额（有填写才显示，不占空位） -->
                 <div
-                  v-if="card._board.amount || card._board.productQty || card._board.quoteTerms"
+                  v-if="
+                    card._board.amount ||
+                    card.demandProduct ||
+                    card._board.productQty ||
+                    card._board.quoteTerms
+                  "
                   class="wb-card-deal"
                 >
                   <span
@@ -1955,7 +1961,7 @@ onBeforeUnmount(() => {
                     {{ formatDealMoney(card._board.amount, card._board.currency) }}
                   </span>
                   <span class="truncate text-[#3A3A3C]">
-                    {{ card._board.productQty || card._board.quoteTerms }}
+                    {{ card.demandProduct || card._board.productQty || card._board.quoteTerms }}
                   </span>
                 </div>
 

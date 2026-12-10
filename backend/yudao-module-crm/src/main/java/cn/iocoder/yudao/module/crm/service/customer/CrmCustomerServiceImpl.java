@@ -377,8 +377,8 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
     @Override
     public CrmCustomerImportRespVO importCustomerList(List<CrmCustomerImportExcelVO> importCustomers,
                                                       CrmCustomerImportReqVO importReqVO) {
-        // 校验非空
-        importCustomers = filterList(importCustomers, item -> Objects.nonNull(item.getName()));
+        // 校验非空（同时过滤仅含空白字符的空行）
+        importCustomers = filterList(importCustomers, item -> StrUtil.isNotBlank(item.getName()));
         if (CollUtil.isEmpty(importCustomers)) {
             throw exception(CUSTOMER_IMPORT_LIST_IS_EMPTY);
         }
@@ -399,6 +399,26 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
         CrmCustomerImportRespVO respVO = CrmCustomerImportRespVO.builder().createCustomerNames(new ArrayList<>())
                 .updateCustomerNames(new ArrayList<>()).failureCustomerNames(new LinkedHashMap<>()).build();
         importCustomers.forEach(importCustomer -> {
+            // 清洗首尾空白并规范国家二字码为大写，避免匹配与展示异常
+            importCustomer.setName(StrUtil.trim(importCustomer.getName()));
+            if (StrUtil.isNotBlank(importCustomer.getCountryCode())) {
+                importCustomer.setCountryCode(importCustomer.getCountryCode().trim().toUpperCase());
+            }
+            if (importCustomer.getDemandProduct() != null) {
+                importCustomer.setDemandProduct(StrUtil.trim(importCustomer.getDemandProduct()));
+            }
+            if (importCustomer.getFormSource() != null) {
+                importCustomer.setFormSource(StrUtil.trim(importCustomer.getFormSource()));
+            }
+            if (importCustomer.getCompanyName() != null) {
+                importCustomer.setCompanyName(StrUtil.trim(importCustomer.getCompanyName()));
+            }
+            if (importCustomer.getWebsite() != null) {
+                importCustomer.setWebsite(StrUtil.trim(importCustomer.getWebsite()));
+            }
+            if (importCustomer.getWhatsapp() != null) {
+                importCustomer.setWhatsapp(StrUtil.trim(importCustomer.getWhatsapp()));
+            }
             // 校验，判断是否有不符合的原因
             try {
                 validateCustomerForCreate(importCustomer);
@@ -465,11 +485,12 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
                             .setUserId(rowOwnerUserId)
                             .setLevel(CrmPermissionLevelEnum.OWNER.getLevel()));
                 } else {
-                    permissionService.transferPermission(new CrmPermissionTransferReqBO()
-                            .setBizType(CrmBizTypeEnum.CRM_CUSTOMER.getType())
-                            .setBizId(existCustomer.getId())
-                            .setUserId(existCustomer.getOwnerUserId())
-                            .setNewOwnerUserId(rowOwnerUserId));
+                    permissionService.transferPermission(new CrmPermissionTransferReqBO(
+                            existCustomer.getOwnerUserId(),
+                            CrmBizTypeEnum.CRM_CUSTOMER.getType(),
+                            existCustomer.getId(),
+                            rowOwnerUserId,
+                            null));
                 }
             }
             customerMapper.updateById(updateCustomer);
