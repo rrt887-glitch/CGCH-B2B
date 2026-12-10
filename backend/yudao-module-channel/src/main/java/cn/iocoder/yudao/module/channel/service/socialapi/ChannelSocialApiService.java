@@ -134,10 +134,10 @@ public class ChannelSocialApiService {
                 }
                 if (matched != null) {
                     String currentName = StrUtil.trim(matched.path("name").asText(""));
-                    if (currentName.equals("tenant-" + tenantId) && !desiredName.equals(currentName)) {
+                    if (!desiredName.equals(currentName) && !desiredName.equals("tenant-" + tenantId)) {
                         try {
                             SocialApiClient.updateBrand(props, saved.getBrandId(), desiredName);
-                            log.info("[ensureBrand][已将 SocialAPI 品牌 {} 重命名为「{}」]", saved.getBrandId(), desiredName);
+                            log.info("[ensureBrand][已将 SocialAPI 品牌 {} 同步命名为「{}」]", saved.getBrandId(), desiredName);
                         } catch (Exception ignored) {
                             // SocialAPI 侧不支持或暂不可改名时静默保留原名，不影响授权流程
                         }
