@@ -73,10 +73,11 @@ export function useTenantAiStatus() {
 </script>
 
 <script lang="ts" setup>
-import { onMounted } from 'vue';
+import { computed, onMounted } from 'vue';
 import { useRouter } from 'vue-router';
 
 import { IconifyIcon } from '@vben/icons';
+import { useUserStore } from '@vben/stores';
 
 const emit = defineEmits<{
   openConfig: [];
@@ -92,6 +93,10 @@ const props = withDefaults(
 );
 
 const router = useRouter();
+const userStore = useUserStore();
+const isAiAdmin = computed(() =>
+  (userStore.userRoles ?? []).some((r) => r === 'tenant_admin' || r === 'super_admin'),
+);
 const { aiHealth, dismissAlert } = useTenantAiStatus();
 
 onMounted(() => {
@@ -122,12 +127,14 @@ function goFix() {
     </div>
     <div class="flex shrink-0 items-center gap-2">
       <button
+        v-if="isAiAdmin"
         type="button"
         class="cursor-pointer rounded-full border-0 bg-[#D97706] px-2.5 py-1 text-[11.5px] font-medium text-white transition hover:bg-[#B45309]"
         @click="goFix"
       >
-        检查 API Key ›
+        检查模型配置 ›
       </button>
+      <span v-else class="text-[11.5px] text-[#B45309]">请联系管理员检查模型配置</span>
       <button
         type="button"
         class="cursor-pointer border-0 bg-transparent px-1 text-[11.5px] text-[#92400E]/75 hover:text-[#92400E]"

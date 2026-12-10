@@ -189,10 +189,9 @@ const MATRIX_SCHEMA: ModuleDef[] = [
     rows: [
       {
         key: 'ai-agent',
-        label: 'AI 助手配置',
+        label: 'AI 助手',
         actions: [
           { key: 'ai-draft', label: 'AI 起草与润色', perms: ['channel:ai:draft'], isView: true },
-          { key: 'ai-config', label: '人设与模型配置', perms: ['channel:ai:config'] },
           { key: 'ai-forbidden', label: '违禁词配置', perms: ['channel:ai:forbidden'] },
         ],
       },
