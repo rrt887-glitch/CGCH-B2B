@@ -59,6 +59,7 @@
     "fast-xml-parser": "catalog:",
     "highlight.js": "catalog:",
     "livekit-client": "catalog:",
+    "lottie-web": "^5.13.0",
     "pinia": "catalog:",
     "sortablejs": "catalog:",
     "steady-xml": "catalog:",
