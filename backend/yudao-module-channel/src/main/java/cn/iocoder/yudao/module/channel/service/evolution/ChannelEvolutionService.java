@@ -515,19 +515,26 @@ public class ChannelEvolutionService {
             return 0;
         }
         java.util.Map<String, String> nameByJid = new java.util.HashMap<>();
-        // 1. 从 findChats 提取 @lid -> 真实号码映射及会话名称
+        // 1. 从 findChats 提取 @lid <-> 真实号码双向映射及会话名称
         try {
             for (EvolutionClient.ChatInfo chat : EvolutionClient.chats(cfg(), a.getPhoneNumberId())) {
-                if (chat.jid().endsWith("@lid") && chat.altJid() != null && chat.altJid().endsWith("@s.whatsapp.net")) {
-                    String lid = EvolutionClient.digits(chat.jid()) + "@lid";
-                    String phone = EvolutionClient.digits(chat.altJid());
-                    if (isCustomer(lid) && isCustomer(phone)) {
+                String j1 = chat.jid();
+                String j2 = chat.altJid();
+                if (j2 != null) {
+                    String lid = j1.endsWith("@lid") ? EvolutionClient.digits(j1) + "@lid"
+                            : j2.endsWith("@lid") ? EvolutionClient.digits(j2) + "@lid" : null;
+                    String phone = j1.endsWith("@s.whatsapp.net") ? EvolutionClient.digits(j1)
+                            : j2.endsWith("@s.whatsapp.net") ? EvolutionClient.digits(j2) : null;
+                    if (lid != null && phone != null && isCustomer(lid) && isCustomer(phone)) {
                         whatsAppService.mergeLidConversation(a, lid, phone);
                     }
                 }
                 String clean = cleanNickname(chat.name());
                 if (clean != null) {
-                    nameByJid.putIfAbsent(chat.jid(), clean);
+                    nameByJid.putIfAbsent(j1, clean);
+                    if (j2 != null) {
+                        nameByJid.putIfAbsent(j2, clean);
+                    }
                 }
             }
         } catch (Exception e) {
@@ -886,10 +893,18 @@ public class ChannelEvolutionService {
         return n;
     }
 
-    /** 记录是隐藏号码联系人时返回「隐藏编号@lid」，否则 null */
+    /** 记录中带有隐藏号码标识（无论在 remoteJid、remoteJidAlt 还是 senderLid）时返回「隐藏编号@lid」，否则 null */
     static String lidKey(JsonNode key) {
-        String jid = key.path("remoteJid").asText("");
-        return jid.endsWith("@lid") ? EvolutionClient.digits(jid) + "@lid" : null;
+        for (String field : new String[]{"remoteJid", "remoteJidAlt", "senderLid"}) {
+            String jid = key.path(field).asText("");
+            if (jid.endsWith("@lid")) {
+                String digits = EvolutionClient.digits(jid);
+                if (!digits.isEmpty()) {
+                    return digits + "@lid";
+                }
+            }
+        }
+        return null;
     }
 
     /** 联系人是隐藏号码（@lid）且记录里没有附带真实号码（会按隐藏编号建会话） */
