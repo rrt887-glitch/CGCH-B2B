@@ -13,7 +13,6 @@ import {
   Checkbox,
   DatePicker,
   Input,
-  InputNumber,
   message,
   Modal,
   Select,
@@ -29,6 +28,7 @@ import {
 } from '#/api/crm/customer';
 
 import type { CurrencyCode } from './deal-meta';
+import { parseOrderAmount } from './order-amount';
 import { CURRENCIES, parseDealBoard } from './deal-meta';
 
 const props = defineProps<{
@@ -44,6 +44,8 @@ const emit = defineEmits<{
 
 const userStore = useUserStore();
 const saving = ref(false);
+/** 订单金额的校验错误文案（显示在输入框下方，而不是只弹一句话） */
+const amountError = ref('');
 const customerList = ref<{ id: number; name: string }[]>([]);
 
 const isEditing = computed(() => Boolean(props.order?.id));
@@ -52,7 +54,8 @@ const form = reactive({
   customerId: undefined as number | undefined,
   name: '',
   currency: 'USD' as CurrencyCode,
-  amount: undefined as number | undefined,
+  /** 金额输入框里的原始文本：保留用户输入，提交时才校验（输错不能悄悄改值） */
+  amountText: '',
   orderDate: dayjs().format('YYYY-MM-DD'),
   paymentTerm: '30% T/T 定金，70% 出货前付清',
   note: '',
@@ -95,12 +98,14 @@ function parseOrderRemark(raw?: string) {
 }
 
 function initForm() {
+  amountError.value = '';
   if (props.order?.id) {
     const parsed = parseOrderRemark(props.order.remark);
     form.customerId = props.order.customerId;
     form.name = props.order.name || props.order.no || '';
     form.currency = parsed.currency;
-    form.amount = props.order.totalPrice !== undefined ? Number(props.order.totalPrice) : undefined;
+    form.amountText =
+      props.order.totalPrice !== undefined ? String(props.order.totalPrice) : '';
     form.orderDate = props.order.orderDate
       ? dayjs(props.order.orderDate).format('YYYY-MM-DD')
       : dayjs().format('YYYY-MM-DD');
@@ -116,7 +121,7 @@ function initForm() {
     const board = parseDealBoard(cust.remark);
     form.customerId = cust.id;
     form.currency = board.currency || 'USD';
-    form.amount = board.amount;
+    form.amountText = board.amount !== undefined && board.amount !== null ? String(board.amount) : '';
     const prodHint = board.productQty
       ? board.productQty.slice(0, 28)
       : cust.companyName || cust.name;
@@ -125,7 +130,7 @@ function initForm() {
   } else {
     form.customerId = undefined;
     form.currency = 'USD';
-    form.amount = undefined;
+    form.amountText = '';
     form.name = `PI-${todayTag} · 外贸订单`;
     form.note = '';
   }
@@ -155,8 +160,10 @@ async function handleSubmit() {
     message.warning('请填写订单名称或 PI 编号');
     return;
   }
-  if (form.amount === undefined || form.amount === null || Number(form.amount) < 0) {
-    message.warning('请填写订单金额');
+  const amount = parseOrderAmount(form.amountText);
+  if (!amount.ok) {
+    amountError.value = amount.error || '订单金额不正确';
+    message.warning(amountError.value);
     return;
   }
 
@@ -183,8 +190,8 @@ async function handleSubmit() {
       signUserId: props.order?.signUserId || userStore.userInfo?.id || ownerUserId,
       orderDate: orderDateMs,
       discountPercent: props.order?.discountPercent ?? 0,
-      totalProductPrice: Number(form.amount),
-      totalPrice: Number(form.amount),
+      totalProductPrice: amount.value,
+      totalPrice: amount.value,
       remark: remarkParts.join(' | '),
       products: props.order?.products ?? [],
     };
@@ -281,13 +288,16 @@ async function handleSubmit() {
         </div>
         <div class="qo-field col-span-4">
           <label class="qo-label">订单总金额 <span>*</span></label>
-          <InputNumber
-            v-model:value="form.amount"
-            :min="0"
-            :precision="2"
-            placeholder="例如 18500"
-            class="w-full"
+          <Input
+            v-model:value="form.amountText"
+            inputmode="decimal"
+            :status="amountError ? 'error' : undefined"
+            :placeholder="`例如 18500（${form.currency}）`"
+            @input="amountError = ''"
           />
+          <div v-if="amountError" class="qo-amount-error" role="alert">
+            {{ amountError }}
+          </div>
         </div>
         <div class="qo-field col-span-4">
           <label class="qo-label">签单日期 <span>*</span></label>
@@ -372,6 +382,12 @@ async function handleSubmit() {
 }
 
 .qo-label span {
+  color: #ff3b30;
+}
+
+.qo-amount-error {
+  font-size: 11.5px;
+  line-height: 1.35;
   color: #ff3b30;
 }
 
