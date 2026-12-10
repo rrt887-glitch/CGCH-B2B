@@ -3,6 +3,8 @@ import type { TenantAiHealth } from '#/api/channel/ai';
 
 import { ref } from 'vue';
 
+import { useUserStore } from '@vben/stores';
+
 import { dismissAiHealth, getAiConfig, getAiHealth } from '#/api/channel/ai';
 
 const state = ref<TenantAiHealth>({
@@ -36,8 +38,11 @@ export async function refreshTenantAiHealth(force = false) {
         return;
       }
     } catch {
-      // 兼容远端预览尚未部署 /health 接口时平滑降级读取 getAiConfig
+      // 仅管理员在 /health 不可用时降级读取 getAiConfig；普通成员跳过避免触发 403 报错弹窗
       try {
+        const roles = useUserStore().userRoles ?? [];
+        const isAdmin = roles.some((r) => r === 'tenant_admin' || r === 'super_admin');
+        if (!isAdmin) return;
         const cfg = await getAiConfig();
         state.value = {
           configured: Boolean(cfg.hasApiKey && cfg.llmModel),
