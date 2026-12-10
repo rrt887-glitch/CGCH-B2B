@@ -56,6 +56,12 @@ export function buildSafeCustomerPayload(
     contactNextTime = undefined;
   }
 
+  let createTime: number | undefined;
+  if (patch.createTime) {
+    const cd = dayjs(patch.createTime);
+    createTime = cd.isValid() ? cd.valueOf() : undefined;
+  }
+
   return {
     id: merged.id,
     name: String(merged.name || merged.companyName || '未命名客户').trim(),
@@ -78,6 +84,7 @@ export function buildSafeCustomerPayload(
     tagIds: Array.isArray(merged.tagIds) ? merged.tagIds : undefined,
     aiHosted: merged.aiHosted ?? undefined,
     contactNextTime,
+    ...(createTime ? { createTime } : {}),
     remark: merged.remark ?? '',
   };
 }

@@ -57,6 +57,14 @@ public class ChannelRoutingRuleDO extends TenantBaseDO {
      */
     private String countries;
     /**
+     * 产品分类条件：in 包含、not_in 不包含；为空表示不限产品分类
+     */
+    private String productOp;
+    /**
+     * 产品分类关键词，逗号分隔
+     */
+    private String productCategories;
+    /**
      * 负责人编号列表（多人时轮流分配）
      */
     @TableField(typeHandler = LongListTypeHandler.class)

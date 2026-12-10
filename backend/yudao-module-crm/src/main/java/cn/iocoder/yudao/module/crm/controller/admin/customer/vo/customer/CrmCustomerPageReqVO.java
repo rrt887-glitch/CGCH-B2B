@@ -10,6 +10,7 @@ import lombok.ToString;
 import org.springframework.format.annotation.DateTimeFormat;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 import static cn.iocoder.yudao.framework.common.util.date.DateUtils.FORMAT_YEAR_MONTH_DAY_HOUR_MINUTE_SECOND;
 
@@ -65,6 +66,22 @@ public class CrmCustomerPageReqVO extends PageParam {
 
     @Schema(description = "国家/地区二字码", example = "US")
     private String countryCode;
+
+    @Schema(description = "国家/地区二字码列表（多选筛选）", example = "[\"US\", \"DE\"]")
+    private List<String> countryCodes;
+
+    @Schema(description = "跟进负责人编号", example = "1")
+    private Long ownerUserId;
+
+    @Schema(description = "需求产品（模糊匹配）", example = "生发帽")
+    private String demandProduct;
+
+    @Schema(description = "表单来源（模糊匹配）", example = "独立站")
+    private String formSource;
+
+    @Schema(description = "创建时间区间", example = "[2026-01-01 00:00:00, 2026-01-31 23:59:59]")
+    @DateTimeFormat(pattern = FORMAT_YEAR_MONTH_DAY_HOUR_MINUTE_SECOND)
+    private LocalDateTime[] createTime;
 
     @Schema(description = "客户分组编号", example = "1")
     private Long groupId;

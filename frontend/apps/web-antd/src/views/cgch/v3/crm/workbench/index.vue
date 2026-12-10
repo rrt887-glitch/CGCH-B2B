@@ -23,11 +23,14 @@ import {
 import { useRoute, useRouter } from 'vue-router';
 
 import { useAccess } from '@vben/access';
+import { DICT_TYPE } from '@vben/constants';
+import { getDictOptions } from '@vben/hooks';
 import { IconifyIcon } from '@vben/icons';
 import { downloadFileFromBlobPart } from '@vben/utils';
 import { useUserStore } from '@vben/stores';
 
 import {
+  AutoComplete,
   DatePicker,
   Drawer,
   Empty,
@@ -36,6 +39,7 @@ import {
   message,
   Modal,
   Popover,
+  RangePicker,
   Select,
   Spin,
   Table,
@@ -68,6 +72,7 @@ import {
   crmAvatarBg,
   crmInitial,
   levelLabel,
+  sourceLabel,
 } from '#/views/cgch/v3/crm/components/shared';
 
 import SettingsView from '../settings.vue';
@@ -152,8 +157,13 @@ const pipelineTotal = ref(0);
 const moreFilterOpen = ref(false);
 const extraFilterCount = computed(
   () =>
-    Number(Boolean(filterLevel.value)) +
+    Number(filterCountries.value.length > 0) +
+    Number(Boolean(filterProduct.value.trim())) +
+    Number(Boolean(filterDateRange.value?.[0] && filterDateRange.value?.[1])) +
     Number(Boolean(filterOwnerId.value)) +
+    Number(Boolean(filterSource.value)) +
+    Number(Boolean(filterFormSource.value.trim())) +
+    Number(Boolean(filterLevel.value)) +
     Number(Boolean(filterTagId.value)),
 );
 /**
@@ -195,6 +205,11 @@ const sceneScope = ref<'all' | 'mine' | 'sub'>(
 const activeStage = ref<'archived' | null | number>(null);
 const quickChip = ref<QuickChip>('all');
 const keyword = ref('');
+const filterCountries = ref<string[]>([]);
+const filterProduct = ref('');
+const filterDateRange = ref<[string, string] | undefined>();
+const filterSource = ref<number | undefined>();
+const filterFormSource = ref('');
 const filterLevel = ref<number | undefined>();
 const filterTagId = ref<number | undefined>();
 const filterOwnerId = ref<number | undefined>();
@@ -204,6 +219,38 @@ const LEVEL_FILTER_OPTIONS = [
   { label: 'C类客户', value: 3 },
   { label: 'D类客户', value: 4 },
 ];
+const sourceOptions = computed(() =>
+  getDictOptions(DICT_TYPE.CRM_CUSTOMER_SOURCE, 'number'),
+);
+const demandProductOptions = computed(() => {
+  const set = new Set<string>();
+  for (const c of allCustomers.value) {
+    const p = String(c.demandProduct || c._board?.productQty || '').trim();
+    if (p) set.add(p);
+  }
+  return [...set].slice(0, 40).map((value) => ({ value }));
+});
+const formSourceOptions = computed(() => {
+  const set = new Set<string>();
+  for (const c of allCustomers.value) {
+    const fs = String(c.formSource || '').trim();
+    if (fs) set.add(fs);
+  }
+  return [...set].slice(0, 40).map((value) => ({ value }));
+});
+function applyQuickDateRange(kind: 'month' | 'today' | 'week' | '30d') {
+  const now = dayjs();
+  if (kind === 'today') {
+    const d = now.format('YYYY-MM-DD');
+    filterDateRange.value = [d, d];
+  } else if (kind === 'week') {
+    filterDateRange.value = [now.subtract(6, 'day').format('YYYY-MM-DD'), now.format('YYYY-MM-DD')];
+  } else if (kind === '30d') {
+    filterDateRange.value = [now.subtract(29, 'day').format('YYYY-MM-DD'), now.format('YYYY-MM-DD')];
+  } else {
+    filterDateRange.value = [now.startOf('month').format('YYYY-MM-DD'), now.format('YYYY-MM-DD')];
+  }
+}
 const tablePage = ref(1);
 
 // 看板拖拽状态 & 卡片快捷浮窗
@@ -248,7 +295,7 @@ const importFileList = ref<any[]>([]);
 const importUpdate = ref(false);
 const importing = ref(false);
 
-// 极简新建外贸客户弹窗（瘦身为最直观的 7 个字段，默认美金、默认进新询盘）
+// 新建外贸客户弹窗（与标准 20 列字段对齐）
 const createOpen = ref(false);
 const creating = ref(false);
 const newCustForm = reactive({
@@ -259,8 +306,12 @@ const newCustForm = reactive({
   email: '',
   ownerUserId: undefined as number | undefined,
   amount: undefined as number | undefined,
-  productQty: '',
+  demandProduct: '',
+  source: undefined as number | undefined,
   formSource: '',
+  level: undefined as number | undefined,
+  createDate: dayjs().format('YYYY-MM-DD'),
+  remark: '',
 });
 
 /** 用户手动选过国家后，不再用电话/邮箱自动覆盖 */
@@ -438,6 +489,41 @@ const filteredCustomers = computed(() => {
     );
   }
 
+  if (filterCountries.value.length > 0) {
+    const set = new Set(filterCountries.value.map((cc) => cc.toUpperCase()));
+    list = list.filter((c) => c.countryCode && set.has(String(c.countryCode).toUpperCase()));
+  }
+
+  const pq = filterProduct.value.trim().toLowerCase();
+  if (pq) {
+    list = list.filter((c) =>
+      [c.demandProduct, c._board?.productQty]
+        .filter(Boolean)
+        .some((v) => String(v).toLowerCase().includes(pq)),
+    );
+  }
+
+  if (filterDateRange.value?.[0] && filterDateRange.value?.[1]) {
+    const startMs = dayjs(filterDateRange.value[0]).startOf('day').valueOf();
+    const endMs = dayjs(filterDateRange.value[1]).endOf('day').valueOf();
+    list = list.filter((c) => {
+      if (!c.createTime) return false;
+      const t = dayjs(c.createTime).valueOf();
+      return t >= startMs && t <= endMs;
+    });
+  }
+
+  if (filterSource.value) {
+    list = list.filter((c) => Number(c.source) === filterSource.value);
+  }
+
+  const fq = filterFormSource.value.trim().toLowerCase();
+  if (fq) {
+    list = list.filter((c) =>
+      String(c.formSource || '').toLowerCase().includes(fq),
+    );
+  }
+
   if (filterLevel.value) {
     list = list.filter((c) => Number(c.level) === filterLevel.value);
   }
@@ -491,11 +577,91 @@ const hasActiveFilter = computed(
   () =>
     activeStage.value !== null ||
     quickChip.value !== 'all' ||
-    Boolean(filterLevel.value) ||
-    Boolean(filterTagId.value) ||
-    Boolean(filterOwnerId.value) ||
+    extraFilterCount.value > 0 ||
     Boolean(keyword.value.trim()),
 );
+
+const activeFilterChips = computed(() => {
+  const chips: Array<{ clear: () => void; key: string; label: string }> = [];
+  if (filterCountries.value.length > 0) {
+    const names = filterCountries.value
+      .slice(0, 2)
+      .map((cc) => countryName(cc) || cc)
+      .join('、');
+    chips.push({
+      key: 'countries',
+      label: `国家/地区：${names}${filterCountries.value.length > 2 ? ` +${filterCountries.value.length - 2}` : ''}`,
+      clear: () => {
+        filterCountries.value = [];
+      },
+    });
+  }
+  if (filterProduct.value.trim()) {
+    chips.push({
+      key: 'product',
+      label: `需求产品：${filterProduct.value.trim()}`,
+      clear: () => {
+        filterProduct.value = '';
+      },
+    });
+  }
+  if (filterDateRange.value?.[0] && filterDateRange.value?.[1]) {
+    chips.push({
+      key: 'date',
+      label: `创建日期：${filterDateRange.value[0]} ~ ${filterDateRange.value[1]}`,
+      clear: () => {
+        filterDateRange.value = undefined;
+      },
+    });
+  }
+  if (filterOwnerId.value) {
+    const u = simpleUsers.value.find((x) => x.id === filterOwnerId.value);
+    chips.push({
+      key: 'owner',
+      label: `跟进负责人：${u?.nickname || `#${filterOwnerId.value}`}`,
+      clear: () => {
+        filterOwnerId.value = undefined;
+      },
+    });
+  }
+  if (filterSource.value) {
+    chips.push({
+      key: 'source',
+      label: `线索来源：${sourceLabel(filterSource.value)}`,
+      clear: () => {
+        filterSource.value = undefined;
+      },
+    });
+  }
+  if (filterFormSource.value.trim()) {
+    chips.push({
+      key: 'formSource',
+      label: `表单来源：${filterFormSource.value.trim()}`,
+      clear: () => {
+        filterFormSource.value = '';
+      },
+    });
+  }
+  if (filterLevel.value) {
+    chips.push({
+      key: 'level',
+      label: `客户分类：${levelLabel(filterLevel.value)}`,
+      clear: () => {
+        filterLevel.value = undefined;
+      },
+    });
+  }
+  if (filterTagId.value) {
+    chips.push({
+      key: 'tag',
+      label: `客户标签：${tagNameById(filterTagId.value) || `#${filterTagId.value}`}`,
+      clear: () => {
+        filterTagId.value = undefined;
+      },
+    });
+  }
+  return chips;
+});
 
 /** 看板空态文案：搜索没匹配 / 星标与到期提醒说明 / 筛选没结果，说清楚是哪一种 */
 const kanbanEmptyText = computed(() => {
@@ -514,10 +680,26 @@ const kanbanEmptyText = computed(() => {
 function resetFilters() {
   activeStage.value = null;
   quickChip.value = 'all';
+  filterCountries.value = [];
+  filterProduct.value = '';
+  filterDateRange.value = undefined;
+  filterSource.value = undefined;
+  filterFormSource.value = '';
   filterLevel.value = undefined;
   filterTagId.value = undefined;
   filterOwnerId.value = undefined;
   keyword.value = '';
+}
+
+function clearExtraFilters() {
+  filterCountries.value = [];
+  filterProduct.value = '';
+  filterDateRange.value = undefined;
+  filterSource.value = undefined;
+  filterFormSource.value = '';
+  filterLevel.value = undefined;
+  filterTagId.value = undefined;
+  filterOwnerId.value = undefined;
 }
 
 function onSelectOwnerFilter(uid?: number) {
@@ -856,6 +1038,9 @@ watch(
 
 function openCreateCustomerModal() {
   newCustForm.ownerUserId = userStore.userInfo?.id;
+  if (!newCustForm.createDate) {
+    newCustForm.createDate = dayjs().format('YYYY-MM-DD');
+  }
   createErrors.contact = '';
   createErrors.email = '';
   createErrors.phone = '';
@@ -912,11 +1097,16 @@ async function doCreateCustomer() {
     const remark = serializeDealBoard({
       currency: 'USD',
       amount: newCustForm.amount,
-      productQty: newCustForm.productQty,
+      productQty: '',
       quoteTerms: '',
       sampleInfo: '',
-      note: '',
+      note: newCustForm.remark.trim(),
     });
+    const todayStr = dayjs().format('YYYY-MM-DD');
+    let createTime: number | undefined;
+    if (newCustForm.createDate && newCustForm.createDate !== todayStr) {
+      createTime = dayjs(newCustForm.createDate).hour(12).minute(0).second(0).valueOf();
+    }
     const payload = buildSafeCustomerPayload(
       {},
       {
@@ -925,8 +1115,11 @@ async function doCreateCustomer() {
         countryCode: newCustForm.countryCode,
         whatsapp: newCustForm.whatsapp.trim() || undefined,
         email: newCustForm.email.trim() || undefined,
-        demandProduct: newCustForm.productQty.trim() || undefined,
+        demandProduct: newCustForm.demandProduct.trim() || undefined,
+        source: newCustForm.source,
         formSource: newCustForm.formSource.trim() || undefined,
+        level: newCustForm.level,
+        createTime,
         remark,
         ownerUserId: targetOwner,
       },
@@ -952,8 +1145,12 @@ async function doCreateCustomer() {
       email: '',
       ownerUserId: userStore.userInfo?.id,
       amount: undefined,
-      productQty: '',
+      demandProduct: '',
+      source: undefined,
       formSource: '',
+      level: undefined,
+      createDate: dayjs().format('YYYY-MM-DD'),
+      remark: '',
     });
     countryTouched.value = false;
     await loadPipeline();
@@ -1148,7 +1345,16 @@ async function handleExportCustomers() {
   const data = await exportCustomer({
     sceneType,
     stage: typeof activeStage.value === 'number' ? activeStage.value : undefined,
+    countryCodes: filterCountries.value.length ? filterCountries.value : undefined,
+    demandProduct: filterProduct.value.trim() || undefined,
+    ownerUserId: filterOwnerId.value,
+    source: filterSource.value,
+    formSource: filterFormSource.value.trim() || undefined,
     level: filterLevel.value,
+    createTime:
+      filterDateRange.value?.[0] && filterDateRange.value?.[1]
+        ? [`${filterDateRange.value[0]} 00:00:00`, `${filterDateRange.value[1]} 23:59:59`]
+        : undefined,
     name: keyword.value.trim() || undefined,
     starred: quickChip.value === 'starred' ? true : undefined,
     tagId: filterTagId.value,
@@ -1665,58 +1871,174 @@ onBeforeUnmount(() => {
             placement="bottomRight"
           >
             <template #content>
-              <div class="flex w-60 flex-col gap-3 p-1">
-                <div>
-                  <div class="mb-1 text-[11.5px] font-semibold text-[#3A3A3C]">
-                    按客户分类筛选
-                  </div>
-                  <Select
-                    v-model:value="filterLevel"
-                    allow-clear
-                    placeholder="全部等级（A/B/C/D）"
-                    :options="LEVEL_FILTER_OPTIONS"
-                    class="w-full"
-                  />
-                </div>
-                <div v-if="simpleUsers.length > 1">
-                  <div class="mb-1 text-[11.5px] font-semibold text-[#3A3A3C]">
-                    按负责人筛选
-                  </div>
-                  <Select
-                    :value="filterOwnerId"
-                    allow-clear
-                    show-search
-                    option-filter-prop="label"
-                    placeholder="全部负责人"
-                    :options="simpleUsers.map((u) => ({ label: u.nickname, value: u.id }))"
-                    class="w-full"
-                    @change="(v: any) => onSelectOwnerFilter(v ? Number(v) : undefined)"
-                  />
-                </div>
-                <div v-if="tags.length">
-                  <div class="mb-1 text-[11.5px] font-semibold text-[#3A3A3C]">
-                    按客户标签筛选
-                  </div>
-                  <Select
-                    v-model:value="filterTagId"
-                    allow-clear
-                    placeholder="全部标签"
-                    :options="tags.map((t) => ({ label: t.name, value: t.id }))"
-                    class="w-full"
-                  />
-                </div>
-                <div v-if="extraFilterCount > 0" class="text-right">
+              <div class="flex w-[520px] max-w-[90vw] flex-col gap-3 p-1">
+                <div class="flex items-center justify-between border-b border-black/[0.06] pb-2">
+                  <span class="text-[13px] font-bold text-[#1D1D1F]">多维条件筛选</span>
                   <button
+                    v-if="extraFilterCount > 0"
                     type="button"
-                    class="cursor-pointer border-none bg-transparent p-0 text-[11.5px] font-medium text-[#0071E3] hover:underline"
-                    @click="
-                      filterLevel = undefined;
-                      filterOwnerId = undefined;
-                      filterTagId = undefined;
-                    "
+                    class="cursor-pointer border-none bg-transparent p-0 text-[12px] font-medium text-[#0071E3] hover:underline"
+                    @click="clearExtraFilters"
                   >
-                    清空条件
+                    清空全部（{{ extraFilterCount }}）
                   </button>
+                </div>
+
+                <div class="grid grid-cols-2 gap-3">
+                  <div>
+                    <div class="mb-1 text-[11.5px] font-semibold text-[#3A3A3C]">
+                      国家 / 地区
+                    </div>
+                    <Select
+                      v-model:value="filterCountries"
+                      mode="multiple"
+                      :max-tag-count="2"
+                      allow-clear
+                      show-search
+                      option-filter-prop="label"
+                      placeholder="全部国家/地区"
+                      :options="COUNTRY_OPTIONS"
+                      class="w-full"
+                    />
+                  </div>
+
+                  <div>
+                    <div class="mb-1 text-[11.5px] font-semibold text-[#3A3A3C]">
+                      需求产品
+                    </div>
+                    <AutoComplete
+                      v-model:value="filterProduct"
+                      allow-clear
+                      :options="demandProductOptions"
+                      :filter-option="
+                        (input: string, opt: any) =>
+                          String(opt?.value || '')
+                            .toLowerCase()
+                            .includes(input.toLowerCase())
+                      "
+                      placeholder="选择或输入需求产品关键词"
+                      class="w-full"
+                    />
+                  </div>
+
+                  <div>
+                    <div class="mb-1 text-[11.5px] font-semibold text-[#3A3A3C]">
+                      跟进负责人
+                    </div>
+                    <Select
+                      :value="filterOwnerId"
+                      allow-clear
+                      show-search
+                      option-filter-prop="label"
+                      placeholder="全部负责人"
+                      :options="simpleUsers.map((u) => ({ label: u.nickname, value: u.id }))"
+                      class="w-full"
+                      @change="(v: any) => onSelectOwnerFilter(v ? Number(v) : undefined)"
+                    />
+                  </div>
+
+                  <div>
+                    <div class="mb-1 text-[11.5px] font-semibold text-[#3A3A3C]">
+                      线索来源
+                    </div>
+                    <Select
+                      v-model:value="filterSource"
+                      allow-clear
+                      placeholder="全部线索来源"
+                      :options="sourceOptions"
+                      class="w-full"
+                    />
+                  </div>
+
+                  <div>
+                    <div class="mb-1 text-[11.5px] font-semibold text-[#3A3A3C]">
+                      表单来源
+                    </div>
+                    <AutoComplete
+                      v-model:value="filterFormSource"
+                      allow-clear
+                      :options="formSourceOptions"
+                      :filter-option="
+                        (input: string, opt: any) =>
+                          String(opt?.value || '')
+                            .toLowerCase()
+                            .includes(input.toLowerCase())
+                      "
+                      placeholder="选择或输入表单来源"
+                      class="w-full"
+                    />
+                  </div>
+
+                  <div>
+                    <div class="mb-1 text-[11.5px] font-semibold text-[#3A3A3C]">
+                      客户分类
+                    </div>
+                    <Select
+                      v-model:value="filterLevel"
+                      allow-clear
+                      placeholder="全部等级（A/B/C/D）"
+                      :options="LEVEL_FILTER_OPTIONS"
+                      class="w-full"
+                    />
+                  </div>
+
+                  <div class="col-span-2">
+                    <div class="mb-1 flex items-center justify-between">
+                      <span class="text-[11.5px] font-semibold text-[#3A3A3C]">
+                        创建日期
+                      </span>
+                      <div class="flex items-center gap-2 text-[11px] text-[#0071E3]">
+                        <button
+                          type="button"
+                          class="cursor-pointer border-none bg-transparent p-0 hover:underline"
+                          @click="applyQuickDateRange('today')"
+                        >
+                          今天
+                        </button>
+                        <button
+                          type="button"
+                          class="cursor-pointer border-none bg-transparent p-0 hover:underline"
+                          @click="applyQuickDateRange('week')"
+                        >
+                          近7天
+                        </button>
+                        <button
+                          type="button"
+                          class="cursor-pointer border-none bg-transparent p-0 hover:underline"
+                          @click="applyQuickDateRange('30d')"
+                        >
+                          近30天
+                        </button>
+                        <button
+                          type="button"
+                          class="cursor-pointer border-none bg-transparent p-0 hover:underline"
+                          @click="applyQuickDateRange('month')"
+                        >
+                          本月
+                        </button>
+                      </div>
+                    </div>
+                    <RangePicker
+                      v-model:value="filterDateRange"
+                      value-format="YYYY-MM-DD"
+                      format="YYYY-MM-DD"
+                      :placeholder="['开始日期', '结束日期']"
+                      class="w-full"
+                    />
+                  </div>
+
+                  <div v-if="tags.length" class="col-span-2">
+                    <div class="mb-1 text-[11.5px] font-semibold text-[#3A3A3C]">
+                      客户标签
+                    </div>
+                    <Select
+                      v-model:value="filterTagId"
+                      allow-clear
+                      placeholder="全部标签"
+                      :options="tags.map((t) => ({ label: t.name, value: t.id }))"
+                      class="w-full"
+                    />
+                  </div>
                 </div>
               </div>
             </template>
@@ -1754,6 +2076,36 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </section>
+
+      <!-- 已选多维筛选条件回显条（有筛选才出现，一键单个移除） -->
+      <div
+        v-if="activeFilterChips.length > 0"
+        class="flex flex-wrap items-center gap-1.5 px-0.5 text-[12px]"
+      >
+        <span class="text-[#86868B]">已选筛选：</span>
+        <span
+          v-for="chip in activeFilterChips"
+          :key="chip.key"
+          class="inline-flex items-center gap-1 rounded-full border border-[#0071E3]/20 bg-[#EBF5FF] px-2.5 py-0.5 font-medium text-[#005BB5]"
+        >
+          <span>{{ chip.label }}</span>
+          <button
+            type="button"
+            class="inline-flex cursor-pointer items-center border-none bg-transparent p-0 text-[#005BB5]/70 hover:text-[#005BB5]"
+            :aria-label="`移除${chip.label}`"
+            @click="chip.clear"
+          >
+            <IconifyIcon icon="lucide:x" class="size-3" />
+          </button>
+        </span>
+        <button
+          type="button"
+          class="ml-1 cursor-pointer border-none bg-transparent p-0 text-[12px] text-[#6E6E73] hover:text-[#1D1D1F] hover:underline"
+          @click="clearExtraFilters"
+        >
+          清空全部
+        </button>
+      </div>
 
       <!-- 新手零客户引导态 -->
       <div
@@ -2632,11 +2984,11 @@ onBeforeUnmount(() => {
       @success="handleOrderSaved"
     />
 
-    <!-- 极简新建客户弹窗（只保留最常用的核心字段） -->
+    <!-- 新建客户弹窗（对齐 20 列标准客户资料） -->
     <Modal
       v-model:open="createOpen"
       title="新建客户"
-      :width="500"
+      :width="560"
       centered
       :confirm-loading="creating"
       ok-text="保存建档"
@@ -2709,11 +3061,12 @@ onBeforeUnmount(() => {
           <p v-if="createErrors.email" class="wb-modal-err">{{ createErrors.email }}</p>
         </div>
         <div>
-          <label class="wb-modal-lbl">需求产品（选填）</label>
+          <label class="wb-modal-lbl">需求产品</label>
           <Input
-            v-model:value="newCustForm.productQty"
+            v-model:value="newCustForm.demandProduct"
             aria-label="需求产品"
-            placeholder="如：高速吹风机 1000台"
+            :maxlength="255"
+            placeholder="如：激光生发帽 T1 / OEM 定制"
           />
         </div>
         <div>
@@ -2726,12 +3079,55 @@ onBeforeUnmount(() => {
             class="w-full"
           />
         </div>
-        <div class="col-span-2">
-          <label class="wb-modal-lbl">表单来源（选填）</label>
+        <div>
+          <label class="wb-modal-lbl">线索来源</label>
+          <Select
+            v-model:value="newCustForm.source"
+            aria-label="线索来源"
+            allow-clear
+            placeholder="选择线索来源"
+            :options="sourceOptions"
+            class="w-full"
+          />
+        </div>
+        <div>
+          <label class="wb-modal-lbl">表单来源</label>
           <Input
             v-model:value="newCustForm.formSource"
             aria-label="表单来源"
-            placeholder="如：独立站表单 / 广交会名片 / Facebook 广告"
+            :maxlength="128"
+            placeholder="如：独立站表单 / 广交会 / Facebook 广告"
+          />
+        </div>
+        <div>
+          <label class="wb-modal-lbl">创建日期</label>
+          <DatePicker
+            v-model:value="newCustForm.createDate"
+            aria-label="创建日期"
+            value-format="YYYY-MM-DD"
+            format="YYYY-MM-DD"
+            :allow-clear="false"
+            class="w-full"
+          />
+        </div>
+        <div>
+          <label class="wb-modal-lbl">客户分类（选填）</label>
+          <Select
+            v-model:value="newCustForm.level"
+            aria-label="客户分类"
+            allow-clear
+            placeholder="A / B / C / D 类客户"
+            :options="LEVEL_FILTER_OPTIONS"
+            class="w-full"
+          />
+        </div>
+        <div class="col-span-2">
+          <label class="wb-modal-lbl">备注</label>
+          <Input.TextArea
+            v-model:value="newCustForm.remark"
+            aria-label="客户备注"
+            :rows="2"
+            placeholder="记录客户背景、采购意向、沟通要点等备注…"
           />
         </div>
       </div>

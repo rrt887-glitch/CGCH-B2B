@@ -545,7 +545,8 @@ public class ChannelLeadService {
             case SOURCE_TIKTOK -> "tiktok";
             default -> "mail";
         };
-        Long routed = channelRoutingService.pickOwner(key, clue.getCountryCode());
+        String productText = StrUtil.nullToEmpty(clue.getRemark()) + " " + StrUtil.nullToEmpty(clue.getContactLastContent());
+        Long routed = channelRoutingService.pickOwner(key, clue.getCountryCode(), productText);
         if (routed != null) {
             clue.setOwnerUserId(routed);
         }

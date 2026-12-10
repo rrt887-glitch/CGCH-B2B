@@ -35,6 +35,12 @@ public class ChannelRoutingService {
         if (op != null && countries.isEmpty()) {
             throw exception(AI_LLM_FAIL, "请选择客户国家");
         }
+        String prodOp = "in".equals(req.getProductOp()) || "not_in".equals(req.getProductOp()) ? req.getProductOp() : null;
+        List<String> productCategories = StrUtil.split(StrUtil.nullToEmpty(req.getProductCategories()), ',', true, true).stream()
+                .map(StrUtil::trim).filter(StrUtil::isNotBlank).distinct().toList();
+        if (prodOp != null && productCategories.isEmpty()) {
+            throw exception(AI_LLM_FAIL, "请选择或输入产品分类");
+        }
         List<Long> assignees = req.getAssigneeIds() == null ? List.of() : req.getAssigneeIds().stream().filter(Objects::nonNull).distinct().toList();
         if (assignees.isEmpty()) {
             throw exception(AI_LLM_FAIL, "请选择负责人");
@@ -43,7 +49,11 @@ public class ChannelRoutingService {
                 .name(StrUtil.maxLength(StrUtil.blankToDefault(StrUtil.trim(req.getName()), "未命名分配规则"), 100))
                 .enabled(req.getEnabled() == null || req.getEnabled())
                 .sort(req.getSort() == null ? 0 : req.getSort())
-                .sources(String.join(",", sources)).countryOp(op).countries(op == null ? "" : String.join(",", countries))
+                .sources(String.join(",", sources))
+                .countryOp(op == null ? "" : op)
+                .countries(op == null ? "" : String.join(",", countries))
+                .productOp(prodOp == null ? "" : prodOp)
+                .productCategories(prodOp == null ? "" : StrUtil.maxLength(String.join(",", productCategories), 500))
                 .assigneeIds(assignees).build();
         if (req.getId() == null) {
             r.setNextIndex(0);
@@ -70,7 +80,19 @@ public class ChannelRoutingService {
      * @param countryCode 客户国家二字码，可能为空
      */
     public synchronized Long pickOwner(String source, String countryCode) {
+        return pickOwner(source, countryCode, null);
+    }
+
+    /**
+     * 新询盘的负责人：第一条命中的启用规则里轮到的业务员；没有命中返回 null（沿用渠道账号所属业务员）。
+     *
+     * @param source      whatsapp / messenger / instagram / mail / platform
+     * @param countryCode 客户国家二字码，可能为空
+     * @param productText 询盘涉及的产品名、邮件主题或留言全文，用于匹配产品分类条件，可能为空
+     */
+    public synchronized Long pickOwner(String source, String countryCode, String productText) {
         String cc = StrUtil.nullToEmpty(countryCode).toUpperCase(Locale.ROOT);
+        String textLower = StrUtil.nullToEmpty(productText).toLowerCase(Locale.ROOT);
         for (ChannelRoutingRuleDO r : channelRoutingRuleMapper.selectOrdered()) {
             if (!Boolean.TRUE.equals(r.getEnabled()) || r.getAssigneeIds() == null || r.getAssigneeIds().isEmpty()) {
                 continue;
@@ -84,6 +106,14 @@ public class ChannelRoutingService {
                 boolean in = !cc.isEmpty() && countries.contains(cc);
                 if ("in".equals(r.getCountryOp()) != in) {
                     continue; // 属于：国家必须在列表里；不属于：国家不在列表里（国家未知时不算属于）
+                }
+            }
+            if (r.getProductOp() != null && !r.getProductOp().isEmpty()) {
+                List<String> cats = StrUtil.split(StrUtil.nullToEmpty(r.getProductCategories()), ',', true, true);
+                boolean matched = !textLower.isEmpty() && cats.stream()
+                        .anyMatch(c -> StrUtil.isNotBlank(c) && textLower.contains(c.trim().toLowerCase(Locale.ROOT)));
+                if ("in".equals(r.getProductOp()) != matched) {
+                    continue; // 属于：询盘文本须命中任一产品分类；不属于：未命中（文本为空不算属于）
                 }
             }
             int idx = Math.floorMod(r.getNextIndex() == null ? 0 : r.getNextIndex(), r.getAssigneeIds().size());

@@ -12,6 +12,9 @@ export namespace RoutingApi {
     /** in 属于 / not_in 不属于；为空 = 不限国家 */
     countryOp?: '' | 'in' | 'not_in';
     countries: string;
+    /** in 包含 / not_in 不包含；为空 = 不限产品分类 */
+    productOp?: '' | 'in' | 'not_in';
+    productCategories?: string;
     assigneeIds: number[];
   }
 }
