@@ -132,8 +132,8 @@ public class ChannelAiController {
     // ===== 配置 =====
 
     @GetMapping("/config/get")
-    @Operation(summary = "获取数字员工配置（不含明文 API Key，含脱敏预览）")
-    @PreAuthorize("@ss.hasPermission('channel:ai:config')")
+    @Operation(summary = "获取数字员工配置（不含明文 API Key，含脱敏预览；仅租户管理员可访问）")
+    @PreAuthorize("@ss.hasAnyRoles('tenant_admin', 'super_admin')")
     public CommonResult<ChannelAiConfigVO> getConfig() {
         ChannelAiConfigDO c = aiService.getConfig();
         ChannelAiConfigVO vo = BeanUtils.toBean(c, ChannelAiConfigVO.class);
@@ -145,8 +145,8 @@ public class ChannelAiController {
     }
 
     @GetMapping("/config/api-key")
-    @Operation(summary = "按需查看当前已保存的大模型 API Key（需配置权限）")
-    @PreAuthorize("@ss.hasPermission('channel:ai:config')")
+    @Operation(summary = "按需查看当前已保存的大模型 API Key（仅租户管理员可访问）")
+    @PreAuthorize("@ss.hasAnyRoles('tenant_admin', 'super_admin')")
     public CommonResult<String> getSavedApiKey() {
         ChannelAiConfigDO c = aiService.getConfig();
         return success(StrUtil.nullToEmpty(c.getLlmApiKey()));
@@ -165,8 +165,8 @@ public class ChannelAiController {
     }
 
     @PutMapping("/config/save")
-    @Operation(summary = "保存数字员工配置")
-    @PreAuthorize("@ss.hasPermission('channel:ai:config')")
+    @Operation(summary = "保存数字员工配置（仅租户管理员可修改）")
+    @PreAuthorize("@ss.hasAnyRoles('tenant_admin', 'super_admin')")
     public CommonResult<Boolean> saveConfig(@Valid @RequestBody ChannelAiConfigVO req) {
         aiService.saveConfig(BeanUtils.toBean(req, ChannelAiConfigDO.class));
         if (req.getDeepModel() != null) {
@@ -176,8 +176,8 @@ public class ChannelAiController {
     }
 
     @PostMapping("/config/test")
-    @Operation(summary = "测试大模型连接，返回模型的回答")
-    @PreAuthorize("@ss.hasPermission('channel:ai:config')")
+    @Operation(summary = "测试大模型连接，返回模型的回答（仅租户管理员可访问）")
+    @PreAuthorize("@ss.hasAnyRoles('tenant_admin', 'super_admin')")
     public CommonResult<String> testConfig(@RequestBody ChannelAiConfigVO req) {
         return success(aiService.testConfig(BeanUtils.toBean(req, ChannelAiConfigDO.class)));
     }

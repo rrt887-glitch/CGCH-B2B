@@ -56,6 +56,12 @@ export function buildSafeCustomerPayload(
     contactNextTime = undefined;
   }
 
+  let createTime: number | undefined;
+  if (patch.createTime) {
+    const cd = dayjs(patch.createTime);
+    createTime = cd.isValid() ? cd.valueOf() : undefined;
+  }
+
   return {
     id: merged.id,
     name: String(merged.name || merged.companyName || '未命名客户').trim(),
@@ -72,15 +78,18 @@ export function buildSafeCustomerPayload(
     industryId: merged.industryId ?? undefined,
     level: merged.level ?? undefined,
     source: merged.source ?? undefined,
+    demandProduct: merged.demandProduct ? String(merged.demandProduct).trim() : undefined,
+    formSource: merged.formSource ? String(merged.formSource).trim() : undefined,
     groupId: merged.groupId ?? undefined,
     tagIds: Array.isArray(merged.tagIds) ? merged.tagIds : undefined,
     aiHosted: merged.aiHosted ?? undefined,
     contactNextTime,
+    ...(createTime ? { createTime } : {}),
     remark: merged.remark ?? '',
   };
 }
 
-/** 更新客户 4 格商务黑板（合并写回 customer.remark） */
+/** 更新客户交易备忘（合并写回 customer.remark，产品同步写回 demandProduct） */
 export async function saveCustomerDealBoard(
   customer: Record<string, any>,
   boardPatch: Partial<DealBoard>,
@@ -91,9 +100,16 @@ export async function saveCustomerDealBoard(
     ...boardPatch,
   };
   const nextRemark = serializeDealBoard(nextBoard, current.collisionHint);
-  const payload = buildSafeCustomerPayload(customer, { remark: nextRemark });
+  const extraPatch: Record<string, any> = { remark: nextRemark };
+  if (boardPatch.productQty !== undefined) {
+    extraPatch.demandProduct = boardPatch.productQty.trim() || undefined;
+  }
+  const payload = buildSafeCustomerPayload(customer, extraPatch);
   await updateCustomer(payload as any);
   customer.remark = nextRemark;
+  if (boardPatch.productQty !== undefined) {
+    customer.demandProduct = extraPatch.demandProduct;
+  }
   return nextRemark;
 }
 

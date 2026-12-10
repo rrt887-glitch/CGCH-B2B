@@ -112,6 +112,16 @@ public class CrmCustomerSaveReqVO {
     @Schema(description = "WhatsApp 号码，含国际区号", example = "+14155550100")
     private String whatsapp;
 
+    @Schema(description = "需求产品", example = "激光生发帽 T1")
+    @DiffLogField(name = "需求产品")
+    @Size(max = 255, message = "需求产品长度不能超过 255 个字符")
+    private String demandProduct;
+
+    @Schema(description = "表单来源", example = "2026广交会表单")
+    @DiffLogField(name = "表单来源")
+    @Size(max = 128, message = "表单来源长度不能超过 128 个字符")
+    private String formSource;
+
     @Schema(description = "客户分组编号", example = "1")
     private Long groupId;
 
@@ -120,5 +130,9 @@ public class CrmCustomerSaveReqVO {
 
     @Schema(description = "是否由 AI 数字员工托管接待", example = "true")
     private Boolean aiHosted;
+
+    @Schema(description = "创建日期（新建补录历史客户时可选填，不填则默认当前时间）")
+    @DateTimeFormat(pattern = FORMAT_YEAR_MONTH_DAY_HOUR_MINUTE_SECOND)
+    private LocalDateTime createTime;
 
 }

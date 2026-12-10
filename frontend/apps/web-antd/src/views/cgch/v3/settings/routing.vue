@@ -12,11 +12,13 @@ import { IconifyIcon } from '@vben/icons';
 import { Button, Empty, Input, message, Popconfirm, Select, Switch } from 'ant-design-vue';
 
 import { deleteRoutingRule, getRoutingRules, ROUTING_SOURCES, saveRoutingRule, setRoutingRuleEnabled } from '#/api/channel/routing';
+import { getProductCategoryList } from '#/api/crm/product/category';
 import { getSimpleUserList } from '#/api/system/user';
 import { COUNTRY_OPTIONS } from '#/views/cgch/crm/shared/countries';
 
 const rules = ref<RoutingApi.Rule[]>([]);
 const users = ref<{ id: number; nickname: string }[]>([]);
+const productCategoryOptions = ref<{ label: string; value: string }[]>([]);
 const current = ref<null | RoutingApi.Rule>(null);
 const saving = ref(false);
 
@@ -32,6 +34,9 @@ const sources = ref<string[]>([]);
 const hasCountry = ref(false);
 const countryOp = ref<'in' | 'not_in'>('in');
 const countries = ref<string[]>([]);
+const hasProduct = ref(false);
+const productOp = ref<'in' | 'not_in'>('in');
+const productCategories = ref<string[]>([]);
 
 async function load() {
   rules.value = await getRoutingRules();
@@ -40,18 +45,33 @@ async function load() {
 function edit(r?: RoutingApi.Rule) {
   const v: RoutingApi.Rule = r
     ? JSON.parse(JSON.stringify(r))
-    : { name: `分配规则 ${rules.value.length + 1}`, enabled: true, sources: '', countryOp: '', countries: '', assigneeIds: [], sort: rules.value.length };
+    : {
+        name: `分配规则 ${rules.value.length + 1}`,
+        enabled: true,
+        sources: '',
+        countryOp: '',
+        countries: '',
+        productOp: '',
+        productCategories: '',
+        assigneeIds: [],
+        sort: rules.value.length,
+      };
   current.value = v;
   sources.value = split(v.sources);
   hasCountry.value = !!v.countryOp;
   countryOp.value = v.countryOp === 'not_in' ? 'not_in' : 'in';
   countries.value = split(v.countries);
+  hasProduct.value = !!v.productOp;
+  productOp.value = v.productOp === 'not_in' ? 'not_in' : 'in';
+  productCategories.value = split(v.productCategories);
 }
 
 async function save() {
   const v = current.value!;
   if (!v.assigneeIds.length) return message.warning('请选择负责人');
   if (hasCountry.value && !countries.value.length) return message.warning('请选择客户国家');
+  const cleanedProducts = productCategories.value.map((s) => s.trim()).filter(Boolean);
+  if (hasProduct.value && !cleanedProducts.length) return message.warning('请选择或输入产品分类');
   saving.value = true;
   try {
     const id = await saveRoutingRule({
@@ -59,6 +79,8 @@ async function save() {
       sources: sources.value.join(','),
       countryOp: hasCountry.value ? countryOp.value : '',
       countries: hasCountry.value ? countries.value.join(',') : '',
+      productOp: hasProduct.value ? productOp.value : '',
+      productCategories: hasProduct.value ? cleanedProducts.join(',') : '',
     });
     message.success('已保存');
     await load();
@@ -81,7 +103,20 @@ async function remove(r: RoutingApi.Rule) {
 }
 
 onMounted(async () => {
-  users.value = (await getSimpleUserList()) as any;
+  const [userList, cats] = await Promise.all([
+    getSimpleUserList().catch(() => []),
+    getProductCategoryList().catch(() => []),
+  ]);
+  users.value = userList as any;
+  const seen = new Set<string>();
+  productCategoryOptions.value = (cats || [])
+    .map((c: any) => String(c?.name || '').trim())
+    .filter((name: string) => {
+      if (!name || seen.has(name)) return false;
+      seen.add(name);
+      return true;
+    })
+    .map((name: string) => ({ label: name, value: name }));
   await load();
   if (rules.value[0]) edit(rules.value[0]);
 });
@@ -91,7 +126,7 @@ onMounted(async () => {
   <div class="rt">
     <h2 class="m-0 text-xl font-bold text-gray-900">消息分流设置</h2>
     <p class="mb-4 mt-1 text-sm text-gray-500">
-      按渠道与客户国家，把新询盘自动分配给对应负责人；已被转派的客户，将不再执行任何自动分配规则
+      按渠道、客户国家与产品分类，把新询盘自动分配给对应负责人；已被转派的客户，将不再执行任何自动分配规则
     </p>
 
     <div class="rt__wrap">
@@ -141,37 +176,89 @@ onMounted(async () => {
 
           <div class="rt__step">
             <span class="rt__tag">如果</span>
-            <div class="flex-1">
-              <div class="rt__hint">满足以下全部条件</div>
-              <div v-if="hasCountry" class="flex flex-wrap items-center gap-2">
-                <span class="rt__field">客户国家</span>
-                <Select
-                  v-model:value="countryOp"
-                  class="w-24"
-                  :options="[{ value: 'in', label: '属于' }, { value: 'not_in', label: '不属于' }]"
-                />
-                <Select
-                  v-model:value="countries"
-                  mode="multiple"
-                  class="min-w-[240px] flex-1"
-                  show-search
-                  option-filter-prop="label"
-                  placeholder="请选择国家"
-                  :options="COUNTRY_OPTIONS"
-                />
+            <div class="flex flex-1 flex-col gap-2.5">
+              <div class="rt__hint !mb-0">满足以下全部条件</div>
+              <div v-if="hasCountry">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="rt__field">客户国家</span>
+                  <Select
+                    v-model:value="countryOp"
+                    class="w-24"
+                    :options="[{ value: 'in', label: '属于' }, { value: 'not_in', label: '不属于' }]"
+                  />
+                  <Select
+                    v-model:value="countries"
+                    mode="multiple"
+                    class="min-w-[240px] flex-1"
+                    show-search
+                    option-filter-prop="label"
+                    placeholder="请选择国家"
+                    :options="COUNTRY_OPTIONS"
+                  />
+                  <Button
+                    type="text"
+                    size="small"
+                    class="text-gray-400"
+                    aria-label="移除客户国家条件"
+                    title="移除客户国家条件"
+                    @click="hasCountry = false"
+                  >
+                    <IconifyIcon icon="lucide:trash-2" class="size-4" />
+                  </Button>
+                </div>
+                <div class="mt-1 text-xs text-gray-400">客户国家由 AI 从对话、邮箱域名或手机号识别；识别不到国家时不算「属于」</div>
+              </div>
+
+              <div v-if="hasProduct">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="rt__field">产品分类</span>
+                  <Select
+                    v-model:value="productOp"
+                    class="w-24"
+                    :options="[{ value: 'in', label: '包含' }, { value: 'not_in', label: '不包含' }]"
+                  />
+                  <Select
+                    v-model:value="productCategories"
+                    mode="tags"
+                    :token-separators="[',', '，']"
+                    class="min-w-[240px] flex-1"
+                    placeholder="选择产品分类或直接输入关键词按回车（如：生发帽、美容仪）"
+                    :options="productCategoryOptions"
+                  />
+                  <Button
+                    type="text"
+                    size="small"
+                    class="text-gray-400"
+                    aria-label="移除产品分类条件"
+                    title="移除产品分类条件"
+                    @click="hasProduct = false"
+                  >
+                    <IconifyIcon icon="lucide:trash-2" class="size-4" />
+                  </Button>
+                </div>
+                <div class="mt-1 text-xs text-gray-400">匹配询盘原文、邮件主题及平台询盘产品名称（不区分大小写，命中任一分类即生效）</div>
+              </div>
+
+              <div v-if="!hasCountry || !hasProduct" class="flex flex-wrap items-center gap-3">
                 <Button
+                  v-if="!hasCountry"
                   type="text"
                   size="small"
-                  class="text-gray-400"
-                  aria-label="移除客户国家条件"
-                  title="移除客户国家条件"
-                  @click="hasCountry = false"
+                  class="px-0 text-sm text-[#0071E3]"
+                  @click="hasCountry = true"
                 >
-                  <IconifyIcon icon="lucide:trash-2" class="size-4" />
+                  <IconifyIcon icon="lucide:plus" class="mr-1 inline size-3.5" />添加客户国家
+                </Button>
+                <Button
+                  v-if="!hasProduct"
+                  type="text"
+                  size="small"
+                  class="px-0 text-sm text-[#0071E3]"
+                  @click="hasProduct = true"
+                >
+                  <IconifyIcon icon="lucide:plus" class="mr-1 inline size-3.5" />添加产品分类
                 </Button>
               </div>
-              <Button v-else type="text" size="small" class="px-0 text-sm" @click="hasCountry = true"><IconifyIcon icon="lucide:plus" class="mr-1 inline size-3.5" />添加条件</Button>
-              <div v-if="hasCountry" class="mt-1 text-xs text-gray-400">客户国家由 AI 从对话、邮箱域名或手机号识别；识别不到国家时不算「属于」</div>
             </div>
           </div>
 

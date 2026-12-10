@@ -15,7 +15,12 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.Base64;
+import javax.crypto.Cipher;
+import javax.crypto.Mac;
+import javax.crypto.spec.IvParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
 
 /**
  * Evolution API v2 接口（https://github.com/evolution-foundation/evolution-api）：建实例、取二维码 / 配对码、查连接状态、
@@ -256,6 +261,19 @@ public final class EvolutionClient {
         return new MessagePage(list, m.path("pages").asInt(0));
     }
 
+    /** 按指定 remoteJid 从 Evolution 数据库补拉该会话最近 limit 条消息（用于补齐被全局条数上限截断的老会话） */
+    public static java.util.List<JsonNode> findMessagesByRemoteJid(ChannelOAuthProperties.Evolution c, String name,
+                                                                   String remoteJid, int limit) {
+        ObjectNode body = JSON.createObjectNode();
+        body.putObject("where").putObject("key").put("remoteJid", remoteJid);
+        body.put("page", 1);
+        body.put("offset", Math.max(1, limit));
+        JsonNode m = call(c, "POST", "/chat/findMessages/" + enc(name), body, 30).path("messages");
+        java.util.List<JsonNode> list = new java.util.ArrayList<>();
+        m.path("records").forEach(list::add);
+        return list;
+    }
+
     public record ContactInfo(String jid, String pushName, String profilePicUrl) {}
 
     public record ChatInfo(String jid, String altJid, String name) {}
@@ -375,16 +393,183 @@ public final class EvolutionClient {
         return downloadMedia(c, name, messageId, null, null);
     }
 
-    /** 下载媒体（附带 remoteJid 与 fromMe 提升群聊/同步消息命中率；失败时回退仅按 id 查询） */
+    /** 下载媒体（附带 remoteJid 与 fromMe 提升群聊/同步消息命中率；Evolution 不识别 lottieStickerMessage 等封装类型时自动直连 WhatsApp CDN 解密） */
     public static Media downloadMedia(ChannelOAuthProperties.Evolution c, String name, String messageId,
                                       String remoteJid, Boolean fromMe) {
         try {
             return doDownloadMedia(c, name, messageId, remoteJid, fromMe);
         } catch (WaApiException e) {
+            if (isUnsupportedMediaType(e)) {
+                return downloadMediaDirect(c, name, messageId);
+            }
             if (StrUtil.isNotBlank(remoteJid) || fromMe != null) {
-                return doDownloadMedia(c, name, messageId, null, null);
+                try {
+                    return doDownloadMedia(c, name, messageId, null, null);
+                } catch (WaApiException e2) {
+                    if (isUnsupportedMediaType(e2)) {
+                        return downloadMediaDirect(c, name, messageId);
+                    }
+                    throw e2;
+                }
             }
             throw e;
+        }
+    }
+
+    private static boolean isUnsupportedMediaType(WaApiException e) {
+        String msg = StrUtil.nullToEmpty(e.getMessage()).toLowerCase(java.util.Locale.ROOT);
+        return msg.contains("not of the media type") || msg.contains("media type");
+    }
+
+    /**
+     * 绕过 Evolution getBase64FromMediaMessage 的类型白名单（如 lottieStickerMessage）：
+     * 从 Evolution 数据库读取原始消息里的 url + mediaKey，按 WhatsApp 标准 HKDF-SHA256 + AES-256-CBC 直接下载解密。
+     */
+    private static Media downloadMediaDirect(ChannelOAuthProperties.Evolution c, String name, String messageId) {
+        ObjectNode body = JSON.createObjectNode();
+        body.putObject("where").putObject("key").put("id", messageId);
+        body.put("page", 1);
+        body.put("offset", 1);
+        JsonNode records = call(c, "POST", "/chat/findMessages/" + enc(name), body, 30).path("messages").path("records");
+        if (!records.isArray() || records.isEmpty()) {
+            throw new WaApiException("未找到该表情/媒体消息");
+        }
+        JsonNode msg = records.path(0).path("message");
+        boolean isLottieWrapper = false;
+        // 逐层解包 lottieStickerMessage / ephemeralMessage / viewOnceMessage 等外层封装
+        for (int i = 0; i < 4 && msg.isObject(); i++) {
+            JsonNode inner = null;
+            for (String w : new String[]{"lottieStickerMessage", "ephemeralMessage", "viewOnceMessage",
+                    "viewOnceMessageV2", "viewOnceMessageV2Extension", "documentWithCaptionMessage", "editedMessage"}) {
+                if (msg.has(w) && msg.path(w).path("message").isObject()) {
+                    if ("lottieStickerMessage".equals(w)) {
+                        isLottieWrapper = true;
+                    }
+                    inner = msg.path(w).path("message");
+                    break;
+                }
+            }
+            if (inner == null) {
+                break;
+            }
+            msg = inner;
+        }
+        String mediaKind = null;
+        JsonNode mediaNode = null;
+        for (String k : new String[]{"stickerMessage", "imageMessage", "videoMessage", "ptvMessage", "audioMessage", "documentMessage"}) {
+            if (msg.has(k) && msg.path(k).isObject()) {
+                mediaKind = k;
+                mediaNode = msg.path(k);
+                break;
+            }
+        }
+        if (mediaNode == null) {
+            throw new WaApiException("消息中不包含可下载的媒体内容");
+        }
+        String url = StrUtil.trim(mediaNode.path("url").asText(""));
+        if (!url.startsWith("http")) {
+            String directPath = StrUtil.trim(mediaNode.path("directPath").asText(""));
+            if (directPath.startsWith("/")) {
+                url = "https://mmg.whatsapp.net" + directPath;
+            }
+        }
+        if (!url.startsWith("http")) {
+            throw new WaApiException("表情/媒体地址已失效");
+        }
+        byte[] mediaKey = extractBytes(mediaNode.path("mediaKey"));
+        if (mediaKey == null || mediaKey.length == 0) {
+            throw new WaApiException("缺少媒体解密密钥");
+        }
+        byte[] encrypted;
+        try {
+            HttpRequest req = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(60)).GET().build();
+            HttpResponse<byte[]> resp = HTTP.send(req, HttpResponse.BodyHandlers.ofByteArray());
+            if (resp.statusCode() >= 300 || resp.body() == null || resp.body().length <= 10) {
+                throw new WaApiException("表情/媒体文件已过期或无法下载（HTTP " + resp.statusCode() + "）");
+            }
+            encrypted = resp.body();
+        } catch (WaApiException e) {
+            throw e;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new WaApiException("下载被中断");
+        } catch (Exception e) {
+            throw new WaApiException("下载 WhatsApp 媒体失败：" + e.getMessage());
+        }
+        String hkdfInfo = switch (mediaKind) {
+            case "videoMessage", "ptvMessage" -> "WhatsApp Video Keys";
+            case "audioMessage" -> "WhatsApp Audio Keys";
+            case "documentMessage" -> "WhatsApp Document Keys";
+            default -> "WhatsApp Image Keys"; // stickerMessage / imageMessage 均使用 Image Keys
+        };
+        byte[] decrypted = decryptWaMedia(encrypted, mediaKey, hkdfInfo);
+        String mime = StrUtil.emptyToNull(mediaNode.path("mimetype").asText(null));
+        if (mime == null && "stickerMessage".equals(mediaKind)) {
+            mime = (isLottieWrapper || mediaNode.path("isLottie").asBoolean(false)) ? "application/was" : "image/webp";
+        }
+        String fileName = StrUtil.emptyToNull(mediaNode.path("fileName").asText(null));
+        return new Media(decrypted, mime, fileName);
+    }
+
+    /** 兼容 Base64 字符串、Node Buffer JSON（{"type":"Buffer","data":[...]}）及 Baileys 下标映射（{"0":12,"1":34,...}） */
+    private static byte[] extractBytes(JsonNode node) {
+        if (node == null || node.isMissingNode() || node.isNull()) {
+            return null;
+        }
+        if (node.isTextual()) {
+            return Base64.getDecoder().decode(node.asText().trim());
+        }
+        if (node.isObject() && node.has("data") && node.path("data").isArray()) {
+            JsonNode arr = node.path("data");
+            byte[] out = new byte[arr.size()];
+            for (int i = 0; i < arr.size(); i++) {
+                out[i] = (byte) arr.path(i).asInt(0);
+            }
+            return out;
+        }
+        if (node.isObject() && node.size() > 0) {
+            byte[] out = new byte[node.size()];
+            for (int i = 0; i < node.size(); i++) {
+                JsonNode v = node.get(String.valueOf(i));
+                if (v == null) {
+                    return null;
+                }
+                out[i] = (byte) v.asInt(0);
+            }
+            return out;
+        }
+        return null;
+    }
+
+    /** 标准 WhatsApp 媒体解密：HKDF-SHA256 派生 112 字节（iv[0..16] + cipherKey[16..48]），去掉末尾 10 字节 MAC 后 AES-256-CBC 解密 */
+    private static byte[] decryptWaMedia(byte[] encrypted, byte[] mediaKey, String info) {
+        try {
+            Mac extract = Mac.getInstance("HmacSHA256");
+            extract.init(new SecretKeySpec(new byte[32], "HmacSHA256"));
+            byte[] prk = extract.doFinal(mediaKey);
+
+            byte[] infoBytes = info.getBytes(StandardCharsets.UTF_8);
+            byte[] expanded = new byte[112];
+            byte[] prev = new byte[0];
+            int offset = 0;
+            for (int counter = 1; offset < expanded.length; counter++) {
+                Mac expand = Mac.getInstance("HmacSHA256");
+                expand.init(new SecretKeySpec(prk, "HmacSHA256"));
+                expand.update(prev);
+                expand.update(infoBytes);
+                expand.update((byte) counter);
+                prev = expand.doFinal();
+                int take = Math.min(prev.length, expanded.length - offset);
+                System.arraycopy(prev, 0, expanded, offset, take);
+                offset += take;
+            }
+            byte[] iv = Arrays.copyOfRange(expanded, 0, 16);
+            byte[] cipherKey = Arrays.copyOfRange(expanded, 16, 48);
+            Cipher cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");
+            cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(cipherKey, "AES"), new IvParameterSpec(iv));
+            return cipher.doFinal(encrypted, 0, encrypted.length - 10);
+        } catch (Exception e) {
+            throw new WaApiException("媒体解密失败：" + e.getMessage());
         }
     }
 

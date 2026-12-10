@@ -296,7 +296,9 @@ public class ChannelPlatformLeadService {
                 remark.append("\n（平台未提供买家联系方式，请在平台后台回复）");
             }
             Long owner = account == null ? null : account.getUserId();
-            Long routed = channelRoutingService.pickOwner("platform", lead.countryCode());
+            String productText = StrUtil.nullToEmpty(lead.product()) + " " + StrUtil.nullToEmpty(m.getSubject())
+                    + " " + StrUtil.nullToEmpty(lead.message());
+            Long routed = channelRoutingService.pickOwner("platform", lead.countryCode(), productText);
             if (routed != null) {
                 owner = routed; // 命中「消息分流设置」的规则
             }

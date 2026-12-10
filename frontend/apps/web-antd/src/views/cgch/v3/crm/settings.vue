@@ -36,6 +36,7 @@ import {
   getTagList,
   updateTreeNode,
 } from '#/api/crm/cgch';
+import { getProductCategoryList } from '#/api/crm/product/category';
 import { getSimpleUserList } from '#/api/system/user';
 import { COUNTRY_OPTIONS } from '#/views/cgch/crm/shared/countries';
 
@@ -54,11 +55,15 @@ const routingLoading = ref(false);
 const routingSaving = ref(false);
 const rules = ref<RoutingApi.Rule[]>([]);
 const users = ref<{ id: number; nickname: string }[]>([]);
+const productCategoryOptions = ref<{ label: string; value: string }[]>([]);
 const editingRule = ref<null | RoutingApi.Rule>(null);
 const editSources = ref<string[]>([]);
 const editHasCountry = ref(false);
 const editCountryOp = ref<'in' | 'not_in'>('in');
 const editCountries = ref<string[]>([]);
+const editHasProduct = ref(false);
+const editProductOp = ref<'in' | 'not_in'>('in');
+const editProductCategories = ref<string[]>([]);
 
 const splitCsv = (s?: string) => (s ? s.split(',').filter(Boolean) : []);
 const userOptions = computed(() =>
@@ -79,6 +84,13 @@ function ruleCountrySummary(r: RoutingApi.Rule) {
   return `${opLabel} ${codes.slice(0, 4).join('/')}${codes.length > 4 ? ` 等${codes.length}国` : ''}`;
 }
 
+function ruleProductSummary(r: RoutingApi.Rule) {
+  if (!r.productOp || !r.productCategories) return '';
+  const cats = splitCsv(r.productCategories);
+  const opLabel = r.productOp === 'not_in' ? '不含产品' : '产品';
+  return `${opLabel}：${cats.slice(0, 3).join('、')}${cats.length > 3 ? ` 等${cats.length}类` : ''}`;
+}
+
 function ruleAssigneeSummary(r: RoutingApi.Rule) {
   const names = (r.assigneeIds || []).map(
     (id) => users.value.find((u) => u.id === id)?.nickname ?? `#${id}`,
@@ -90,12 +102,22 @@ function ruleAssigneeSummary(r: RoutingApi.Rule) {
 async function loadRouting() {
   routingLoading.value = true;
   try {
-    const [uList, rList] = await Promise.all([
+    const [uList, rList, cats] = await Promise.all([
       getSimpleUserList().catch(() => []),
       getRoutingRules().catch(() => []),
+      getProductCategoryList().catch(() => []),
     ]);
     users.value = (uList as any[]) || [];
     rules.value = rList || [];
+    const seen = new Set<string>();
+    productCategoryOptions.value = (cats || [])
+      .map((c: any) => String(c?.name || '').trim())
+      .filter((name: string) => {
+        if (!name || seen.has(name)) return false;
+        seen.add(name);
+        return true;
+      })
+      .map((name: string) => ({ label: name, value: name }));
   } finally {
     routingLoading.value = false;
   }
@@ -110,6 +132,8 @@ function startEditRule(r?: RoutingApi.Rule) {
         sources: '',
         countryOp: '',
         countries: '',
+        productOp: '',
+        productCategories: '',
         assigneeIds: [],
         sort: rules.value.length,
       };
@@ -118,6 +142,9 @@ function startEditRule(r?: RoutingApi.Rule) {
   editHasCountry.value = Boolean(copy.countryOp);
   editCountryOp.value = copy.countryOp === 'not_in' ? 'not_in' : 'in';
   editCountries.value = splitCsv(copy.countries);
+  editHasProduct.value = Boolean(copy.productOp);
+  editProductOp.value = copy.productOp === 'not_in' ? 'not_in' : 'in';
+  editProductCategories.value = splitCsv(copy.productCategories);
 }
 
 /** 接单业务员必填：没选就置灰保存按钮，而不是点了才提示（ROUTING-01） */
@@ -126,6 +153,7 @@ const canSaveRule = computed(() => {
   if (!r) return false;
   if (!r.assigneeIds?.length) return false;
   if (editHasCountry.value && !editCountries.value.length) return false;
+  if (editHasProduct.value && !editProductCategories.value.some((s) => s.trim())) return false;
   return true;
 });
 
@@ -139,6 +167,11 @@ async function handleSaveRule() {
     message.warning('请选择适用国家，或关闭国家筛选条件');
     return;
   }
+  const cleanedProducts = editProductCategories.value.map((s) => s.trim()).filter(Boolean);
+  if (editHasProduct.value && !cleanedProducts.length) {
+    message.warning('请选择或输入产品分类，或关闭产品分类条件');
+    return;
+  }
   routingSaving.value = true;
   try {
     await saveRoutingRule({
@@ -146,6 +179,8 @@ async function handleSaveRule() {
       sources: editSources.value.join(','),
       countryOp: editHasCountry.value ? editCountryOp.value : '',
       countries: editHasCountry.value ? editCountries.value.join(',') : '',
+      productOp: editHasProduct.value ? editProductOp.value : '',
+      productCategories: editHasProduct.value ? cleanedProducts.join(',') : '',
     });
     message.success('询盘分流规则已保存');
     editingRule.value = null;
@@ -404,8 +439,38 @@ onMounted(() => {
           </div>
 
           <div class="rounded-xl bg-white p-3">
+            <div class="mb-1.5 flex items-center justify-between">
+              <span class="text-[12px] font-semibold text-[#1D1D1F]">
+                ③ 按产品分类过滤（可选）
+              </span>
+              <Switch v-model:checked="editHasProduct" size="small" />
+            </div>
+            <div v-if="editHasProduct" class="flex gap-2 pt-1">
+              <Select
+                v-model:value="editProductOp"
+                class="w-28"
+                :options="[
+                  { value: 'in', label: '包含产品' },
+                  { value: 'not_in', label: '排除产品' },
+                ]"
+              />
+              <Select
+                v-model:value="editProductCategories"
+                mode="tags"
+                :token-separators="[',', '，']"
+                placeholder="选择分类或直接输入产品词按回车（如：生发帽、美容仪）"
+                :options="productCategoryOptions"
+                class="flex-1"
+              />
+            </div>
+            <div v-else class="text-[11.5px] text-[#86868B]">
+              不限制产品分类，所有询盘产品均适用
+            </div>
+          </div>
+
+          <div class="rounded-xl bg-white p-3">
             <div class="mb-1.5 text-[12px] font-semibold text-[#1D1D1F]">
-              ③ 自动分配给负责人（选多人时按顺序轮流派单）*
+              ④ 自动分配给负责人（选多人时按顺序轮流派单）*
             </div>
             <Select
               v-model:value="editingRule.assigneeIds"
@@ -478,6 +543,12 @@ onMounted(() => {
                 </span>
                 <span class="rounded bg-[#F2F2F7] px-1.5 py-0.5 text-[11px] text-[#3A3A3C]">
                   {{ ruleCountrySummary(r) }}
+                </span>
+                <span
+                  v-if="ruleProductSummary(r)"
+                  class="rounded bg-[#EBF5FF] px-1.5 py-0.5 text-[11px] text-[#005BB5]"
+                >
+                  {{ ruleProductSummary(r) }}
                 </span>
                 <span class="text-[#0071E3] font-medium">
                   → {{ ruleAssigneeSummary(r) }}

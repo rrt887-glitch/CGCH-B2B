@@ -230,12 +230,15 @@ public class ChannelEvolutionService {
         ChannelWaAccountDO[] result = new ChannelWaAccountDO[1];
         TenantUtils.execute(p.tenantId(), () -> {
             ChannelWaAccountDO old = p.accountId() == null ? null : accountMapper.selectById(p.accountId());
-            if (old == null || !old.isEvolution()) {
+            boolean explicitReconnect = p.accountId() != null && old != null && old.isEvolution();
+            if (!explicitReconnect) {
                 old = accountMapper.selectOne(new LambdaQueryWrapperX<ChannelWaAccountDO>()
                         .eq(ChannelWaAccountDO::getAuthType, ChannelWaAccountDO.AUTH_EVOLUTION)
                         .eq(ChannelWaAccountDO::getDisplayPhone, phone).last("LIMIT 1"));
             }
-            ChannelWaAccountDO a = ChannelWaAccountDO.builder().userId(old == null ? p.userId() : old.getUserId())
+            // 仅在显式点击「重新连接」原账号时保留旧归属人；成员全新扫码绑定已解绑/历史号码时，归属人必须更新为当前扫码成员 p.userId()
+            Long targetUserId = explicitReconnect ? old.getUserId() : p.userId();
+            ChannelWaAccountDO a = ChannelWaAccountDO.builder().userId(targetUserId)
                     .name(StrUtil.blankToDefault(profileName, "WhatsApp " + phone))
                     .platform(ChannelWaAccountDO.PLATFORM_WHATSAPP).authType(ChannelWaAccountDO.AUTH_EVOLUTION)
                     .phoneNumberId(instance).displayPhone(phone).accessToken(p.hash()).appSecret(p.token())
@@ -245,12 +248,17 @@ public class ChannelEvolutionService {
                 log.info("[bind][租户 {} 成员 {} 扫码接入 WhatsApp {}]", p.tenantId(), p.userId(), phone);
             } else {
                 a.setId(old.getId());
+                if (!java.util.Objects.equals(old.getUserId(), targetUserId)) {
+                    // 换绑给新成员时，清空原归属人配置的接待成员列表，避免新会话继续被分到旧归属人的接待池
+                    a.setAssignUserIds("");
+                }
                 accountMapper.updateById(a);
                 String oldInstance = old.getPhoneNumberId();
                 if (!instance.equals(oldInstance)) {
                     CompletableFuture.runAsync(() -> quietDelete(oldInstance));
                 }
-                log.info("[bind][租户 {} 账号 {} 重新扫码连接 WhatsApp {}]", p.tenantId(), old.getId(), phone);
+                log.info("[bind][租户 {} 账号 {} 绑定 WhatsApp {}，归属成员 {} -> {}]",
+                        p.tenantId(), old.getId(), phone, old.getUserId(), targetUserId);
             }
             result[0] = a;
         });
@@ -272,9 +280,13 @@ public class ChannelEvolutionService {
     // ==================== 聊天记录 ====================
 
     /** 最多导入的历史消息条数 */
-    /** 一次最多补多少条历史消息（20 万会把 CPU/数据库打满；改成可配置，默认 5000） */
-    @org.springframework.beans.factory.annotation.Value("${cgch.evolution.history-max:5000}")
+    /** 一次最多补多少条历史消息（20 万会把 CPU/数据库打满；改成可配置，默认 15000） */
+    @org.springframework.beans.factory.annotation.Value("${cgch.evolution.history-max:15000}")
     private int historyMax;
+    /** 按会话补拉缺失老会话时，单次同步最多补拉多少个会话（避免超大账号一次拖慢任务） */
+    @org.springframework.beans.factory.annotation.Value("${cgch.evolution.missing-chat-max:300}")
+    private int missingChatMax;
+    private static final int MISSING_CHAT_MSG_LIMIT = 20;
     private static final int HISTORY_PAGE = 200;
     private final java.util.concurrent.ScheduledExecutorService historyExecutor =
             java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
@@ -381,6 +393,8 @@ public class ChannelEvolutionService {
                 }
             }
         }
+        // 按会话维度补拉系统里缺失的老会话（避免活跃账号被全局 historyMax 截断而漏掉早期会话）
+        n += backfillMissingChats(a, lidToPhone);
         // 即便消息早已入库，也补做一次历史 @lid -> 真实号码合并，修复之前漏合的老会话
         lidToPhone.forEach((lid, phone) -> whatsAppService.mergeLidConversation(a, lid, phone));
         refreshGroupNames(a);
@@ -390,6 +404,123 @@ public class ChannelEvolutionService {
                 .setHistorySyncTime(java.time.LocalDateTime.now()).setHistoryFetched(all.size())
                 .setHistoryImported(n).setHistoryNoNumber(noNumber).setHistorySyncError(""));
         return n;
+    }
+
+    /**
+     * 对比 Evolution 全量会话列表（findChats）与系统已入库会话：
+     * 对缺失的会话逐个补拉最近 20 条消息入库，彻底解决活跃账号被全局条数上限截断导致部分会话同步不到的问题。
+     */
+    private int backfillMissingChats(ChannelWaAccountDO a, java.util.Map<String, String> lidToPhone) {
+        if (missingChatMax <= 0) {
+            return 0;
+        }
+        java.util.List<EvolutionClient.ChatInfo> remoteChats;
+        try {
+            remoteChats = EvolutionClient.chats(cfg(), a.getPhoneNumberId());
+        } catch (Exception e) {
+            log.info("[backfillMissingChats][账号 {} 拉取会话列表失败，跳过按会话补拉] {}", a.getId(), e.getMessage());
+            return 0;
+        }
+        if (remoteChats.isEmpty()) {
+            return 0;
+        }
+        java.util.Set<String> existingWaIds = new java.util.HashSet<>();
+        for (ChannelWaConversationDO c : conversationMapper.selectList(
+                new LambdaQueryWrapperX<ChannelWaConversationDO>()
+                        .select(ChannelWaConversationDO::getWaId)
+                        .eq(ChannelWaConversationDO::getAccountId, a.getId()))) {
+            if (StrUtil.isNotBlank(c.getWaId())) {
+                existingWaIds.add(c.getWaId());
+            }
+        }
+        int missingTotal = 0;
+        int backfilledChats = 0;
+        int importedMsgs = 0;
+        for (EvolutionClient.ChatInfo chat : remoteChats) {
+            String wa1 = chatJidToWaId(chat.jid());
+            String wa2 = chatJidToWaId(chat.altJid());
+            if (wa1 == null) {
+                continue;
+            }
+            if (existingWaIds.contains(wa1) || (wa2 != null && existingWaIds.contains(wa2))) {
+                continue;
+            }
+            missingTotal++;
+            if (backfilledChats >= missingChatMax) {
+                continue;
+            }
+            try {
+                java.util.List<JsonNode> msgs = EvolutionClient.findMessagesByRemoteJid(
+                        cfg(), a.getPhoneNumberId(), chat.jid(), MISSING_CHAT_MSG_LIMIT);
+                if (msgs.isEmpty() && StrUtil.isNotBlank(chat.altJid())) {
+                    msgs = EvolutionClient.findMessagesByRemoteJid(
+                            cfg(), a.getPhoneNumberId(), chat.altJid(), MISSING_CHAT_MSG_LIMIT);
+                }
+                if (msgs.isEmpty()) {
+                    continue;
+                }
+                msgs.sort(java.util.Comparator.comparingLong(d -> d.path("messageTimestamp").asLong(0)));
+                java.util.List<String> ids = new java.util.ArrayList<>(msgs.size());
+                for (JsonNode d : msgs) {
+                    JsonNode key = d.path("key");
+                    String lid = lidKey(key);
+                    String customer = contact(key);
+                    if (lid != null && customer != null && !lid.equals(customer)
+                            && !customer.endsWith("@lid") && !ChannelWaConversationDO.isGroup(customer)) {
+                        lidToPhone.put(lid, customer);
+                    }
+                    String id = key.path("id").asText("");
+                    if (!id.isEmpty()) {
+                        ids.add(id);
+                    }
+                }
+                java.util.Set<String> dupIds = whatsAppService.existingMessageIds(a.getId(), ids);
+                int chatImported = 0;
+                for (JsonNode d : msgs) {
+                    String id = d.path("key").path("id").asText("");
+                    if (!id.isEmpty() && dupIds.contains(id)) {
+                        continue;
+                    }
+                    if (history(a, d)) {
+                        chatImported++;
+                    }
+                }
+                if (chatImported > 0) {
+                    importedMsgs += chatImported;
+                    backfilledChats++;
+                    existingWaIds.add(wa1);
+                    if (wa2 != null) {
+                        existingWaIds.add(wa2);
+                    }
+                }
+            } catch (Exception e) {
+                log.debug("[backfillMissingChats][账号 {} 补拉会话 {} 失败] {}", a.getId(), chat.jid(), e.getMessage());
+            }
+        }
+        if (missingTotal > 0) {
+            log.info("[backfillMissingChats][账号 {} 发现 {} 个未入库会话，本次补拉 {} 个会话共 {} 条消息]",
+                    a.getId(), missingTotal, backfilledChats, importedMsgs);
+        }
+        return importedMsgs;
+    }
+
+    /** 将 Evolution chat.jid 转为系统会话 waId（支持单聊号码、@lid 隐藏号、@g.us 群聊；过滤广播/频道） */
+    private static String chatJidToWaId(String jid) {
+        if (StrUtil.isBlank(jid) || jid.contains("status@broadcast") || jid.endsWith("@newsletter") || jid.endsWith("@broadcast")) {
+            return null;
+        }
+        if (jid.endsWith("@g.us")) {
+            return jid;
+        }
+        if (jid.endsWith("@lid")) {
+            String d = EvolutionClient.digits(jid);
+            return d.isEmpty() ? null : d + "@lid";
+        }
+        if (jid.endsWith("@s.whatsapp.net")) {
+            String d = EvolutionClient.digits(jid);
+            return isCustomer(d) ? d : null;
+        }
+        return null;
     }
 
     // ==================== 自动同步 ====================

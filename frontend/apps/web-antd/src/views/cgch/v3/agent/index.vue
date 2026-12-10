@@ -10,6 +10,7 @@ import { computed, defineAsyncComponent, markRaw, onMounted, reactive, ref, watc
 import { useRoute, useRouter } from 'vue-router';
 
 import { IconifyIcon } from '@vben/icons';
+import { useUserStore } from '@vben/stores';
 
 import { AutoComplete, Button, Drawer, Input, InputPassword, message, Modal, Select, Tooltip } from 'ant-design-vue';
 
@@ -21,7 +22,10 @@ import {
   testAiConfig,
 } from '#/api/channel/ai';
 import { ApSkeleton } from '#/components/apple';
-import AiHealthBanner, { refreshTenantAiHealth } from '#/components/apple/AiHealthBanner.vue';
+import AiHealthBanner, {
+  refreshTenantAiHealth,
+  useTenantAiStatus,
+} from '#/components/apple/AiHealthBanner.vue';
 import { useSlidingIndicator } from '#/utils/motion';
 
 import TestChat from './test-chat.vue';
@@ -36,6 +40,12 @@ defineOptions({ name: 'CgchV3Agent' });
 
 const route = useRoute();
 const router = useRouter();
+const userStore = useUserStore();
+const { aiHealth } = useTenantAiStatus();
+/** 仅租户管理员 / 平台超级管理员可配置公司大模型、背调模型与企业知识库；普通成员自动共用管理员配置的 AI */
+const isAiAdmin = computed(() =>
+  (userStore.userRoles ?? []).some((r) => r === 'tenant_admin' || r === 'super_admin'),
+);
 const mobileTestOpen = ref(false);
 
 const lazy = (loader: () => Promise<any>) =>
@@ -126,9 +136,12 @@ function resolveTabKey(raw?: unknown) {
   return ALL_STEPS.some((s) => s.key === k) ? k : 'setup';
 }
 
-const step = computed(
-  () => ALL_STEPS.find((s) => s.key === resolveTabKey(route.query.tab)) ?? CORE_STEPS[0]!,
-);
+const step = computed(() => {
+  if (!isAiAdmin.value) {
+    return POST_LAUNCH_STEPS.find((s) => s.key === 'memory') ?? POST_LAUNCH_STEPS[0]!;
+  }
+  return ALL_STEPS.find((s) => s.key === resolveTabKey(route.query.tab)) ?? CORE_STEPS[0]!;
+});
 const activeStepKey = computed(() => step.value.key);
 const stepsRef = ref<HTMLElement>();
 const { style: indicatorStyle } = useSlidingIndicator(
@@ -393,6 +406,7 @@ async function loadModelConfig() {
 }
 
 function openModelDrawer() {
+  if (!isAiAdmin.value) return;
   loadModelConfig();
   modelDrawerOpen.value = true;
 }
@@ -486,6 +500,10 @@ async function handleSaveModel() {
 }
 
 onMounted(async () => {
+  if (!isAiAdmin.value) {
+    await refreshTenantAiHealth(true);
+    return;
+  }
   await Promise.all([loadModelConfig(), refreshAgentReadiness()]);
   if (route.query.openModel === '1') {
     modelDrawerOpen.value = true;
@@ -493,13 +511,13 @@ onMounted(async () => {
 });
 
 watch(openModelConfigSignal, () => {
-  openModelDrawer();
+  if (isAiAdmin.value) openModelDrawer();
 });
 
 watch(
   () => route.query.openModel,
   (v) => {
-    if (v === '1') openModelDrawer();
+    if (v === '1' && isAiAdmin.value) openModelDrawer();
   },
 );
 
@@ -520,11 +538,13 @@ function goStep(key: string) {
           <div class="agent__brand-name" :title="sharedAgentName">
             {{ sharedAgentName }}
           </div>
-          <div class="agent__brand-sub">AI 数字员工 · 3 步配置上岗</div>
+          <div class="agent__brand-sub">
+            {{ isAiAdmin ? 'AI 数字员工 · 3 步配置上岗' : 'AI 数字员工 · 我的专属调教' }}
+          </div>
         </div>
       </div>
 
-      <div ref="stepsRef" class="agent__steps">
+      <div v-if="isAiAdmin" ref="stepsRef" class="agent__steps">
         <div
           class="agent__indicator"
           :style="indicatorStyle"
@@ -578,8 +598,23 @@ function goStep(key: string) {
         </button>
       </div>
 
+      <!-- 成员精简步骤轨：仅保留个人调教与记忆 -->
+      <div v-else class="agent__steps">
+        <div class="agent__group">个人专属</div>
+        <button type="button" class="agent__step on">
+          <span class="agent__num">
+            <IconifyIcon icon="lucide:brain" class="size-3.5" />
+          </span>
+          <span class="agent__step-text">
+            <b>调教与记忆</b>
+            <small>只对我负责的会话生效</small>
+          </span>
+        </button>
+      </div>
+
       <div class="agent__rail-foot">
         <button
+          v-if="isAiAdmin"
           type="button"
           class="mb-2 flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-solid border-black/[0.07] bg-white/80 px-3 py-2 text-left text-[12px] transition hover:border-[#0071E3]/40 hover:bg-white"
           title="查看或更换 AI 模型设置"
@@ -600,6 +635,21 @@ function goStep(key: string) {
           </span>
           <span class="shrink-0 text-[11px] font-medium text-[#0071E3]">引擎 ›</span>
         </button>
+        <div
+          v-else
+          class="mb-2 flex w-full items-center justify-between gap-2 rounded-xl border border-solid border-black/[0.06] bg-white/75 px-3 py-2 text-[12px]"
+        >
+          <span class="min-w-0 truncate">
+            <span
+              class="mr-1.5 inline-block size-1.5 rounded-full align-middle"
+              :class="aiHealth.configured ? 'bg-[#34C759]' : 'bg-[#FF9500]'"
+            ></span>
+            <span class="font-medium text-[#1D1D1F]">
+              {{ aiHealth.configured ? (aiHealth.model || '公司 AI 已就绪') : '待管理员接入' }}
+            </span>
+          </span>
+          <span class="shrink-0 text-[11px] text-[#636366]">全员共用</span>
+        </div>
       </div>
     </aside>
 
@@ -608,8 +658,37 @@ function goStep(key: string) {
       <div class="mx-auto max-w-[860px]">
         <AiHealthBanner inline-config @open-config="openModelDrawer" />
 
-        <!-- 顶部 AI 上岗状态条：已正式上岗后自动收起为一行极简运行状态 -->
-        <div v-if="readyCount === 3 && isLive" class="agent__ready-bar">
+        <!-- 成员只读状态条：展示公司统一 AI 引擎接入状态 -->
+        <div v-if="!isAiAdmin" class="agent__ready-bar">
+          <div class="flex flex-wrap items-center gap-2">
+            <span
+              class="inline-flex items-center gap-1.5 text-[12px] font-semibold"
+              :class="aiHealth.configured ? 'text-[#1E7E34]' : 'text-[#B45309]'"
+            >
+              <span
+                class="inline-block size-2 rounded-full"
+                :class="aiHealth.configured ? 'bg-[#34C759]' : 'bg-[#FF9500]'"
+              ></span>
+              <span>
+                {{
+                  aiHealth.configured
+                    ? `已共用公司 AI 引擎（${aiHealth.model || '已就绪'}${aiHealth.deepModel ? ` · 背调 ${aiHealth.deepModel}` : ''}）`
+                    : '公司 AI 引擎尚未配置'
+                }}
+              </span>
+            </span>
+            <span class="text-[11.5px] text-[#636366]">
+              {{
+                aiHealth.configured
+                  ? '由管理员统一配置，下方调教内容仅对你自己生效'
+                  : '请联系公司管理员在「AI 助手」完成模型接入'
+              }}
+            </span>
+          </div>
+        </div>
+
+        <!-- 顶部 AI 上岗状态条（管理员可见）：已正式上岗后自动收起为一行极简运行状态 -->
+        <div v-else-if="readyCount === 3 && isLive" class="agent__ready-bar">
           <div class="flex flex-wrap items-center gap-2">
             <span class="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[#1E7E34]">
               <span class="inline-block size-2 rounded-full bg-[#34C759]"></span>

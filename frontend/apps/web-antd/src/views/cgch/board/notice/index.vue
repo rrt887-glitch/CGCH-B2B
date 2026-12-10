@@ -7,7 +7,7 @@ import { computed, onMounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 
 import { Page } from '@vben/common-ui';
-import { useAccess } from '@vben/access';
+import { useUserStore } from '@vben/stores';
 
 import { Badge, Button, Card, Empty, message, Pagination, Radio, RadioGroup, Space, Spin, Switch, Tag } from 'ant-design-vue';
 
@@ -18,8 +18,10 @@ import { getMyNotifyMessagePage, updateAllNotifyMessageRead, updateNotifyMessage
 defineOptions({ name: 'CgchBoardNotice' });
 
 const router = useRouter();
-const { hasAccessByCodes } = useAccess();
-const canConfig = computed(() => hasAccessByCodes(['channel:ai:config']));
+const userStore = useUserStore();
+const canConfig = computed(() =>
+  (userStore.userRoles || []).some((r) => ['super_admin', 'tenant_admin'].includes(r)),
+);
 
 const TYPES: Record<string, { color: string; desc: string; label: string }> = {
   handoff: { color: 'red', label: '需人工处理', desc: 'AI 转人工、回复含违禁词被拦截、自动发送失败' },

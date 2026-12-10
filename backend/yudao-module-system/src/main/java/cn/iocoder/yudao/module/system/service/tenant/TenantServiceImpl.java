@@ -44,7 +44,9 @@ import org.springframework.validation.annotation.Validated;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -113,8 +115,8 @@ public class TenantServiceImpl implements TenantService {
         validTenantWebsiteDuplicate(createReqVO.getWebsites(), null);
         // 校验套餐被禁用
         TenantPackageDO tenantPackage = tenantPackageService.validTenantPackage(createReqVO.getPackageId());
-        // 「成员」角色的权限以平台里的「业务员」角色为模板（在平台租户里读取），再与套餐取交集
-        Set<Long> memberTemplateMenuIds = getMemberTemplateMenuIds();
+        // 预设的 3 套默认角色（业务员、运营、业务员+运营）以平台租户里的同名模板角色为准，再与租户套餐取交集
+        Map<String, Set<Long>> presetTemplateMenus = getPresetTemplateMenuIds();
 
         // 创建租户
         TenantDO tenant = BeanUtils.toBean(createReqVO, TenantDO.class);
@@ -125,8 +127,8 @@ public class TenantServiceImpl implements TenantService {
             Long roleId = createRole(tenantPackage);
             // 创建用户，并分配角色
             Long userId = createUser(roleId, createReqVO);
-            // 创建「成员」角色：客户管理员给自己的员工开账号时选它，只看自己的数据
-            createMemberRole(tenantPackage, memberTemplateMenuIds);
+            // 创建 3 套预设默认角色：业务员、运营、业务员+运营（均默认仅看自己负责的数据）
+            createPresetRoles(tenantPackage, presetTemplateMenus);
             // 修改租户的管理员
             tenantMapper.updateById(new TenantDO().setId(tenant.getId()).setContactUserId(userId));
             // 通知其他模块准备新公司的初始数据
@@ -135,26 +137,44 @@ public class TenantServiceImpl implements TenantService {
         return tenant.getId();
     }
 
-    /** 客户公司里「成员」角色的编码（与平台里的业务员角色相同，前端按编码识别） */
+    /** 客户公司预设的 3 套默认角色编码（前端按编码识别，租户管理员可调整权限但不可删除） */
     public static final String MEMBER_ROLE_CODE = "cgch_sales";
+    public static final String OPS_ROLE_CODE = "cgch_ops";
+    public static final String SALES_OPS_ROLE_CODE = "cgch_sales_ops";
 
-    private Set<Long> getMemberTemplateMenuIds() {
-        return roleService.getRoleList().stream()
-                .filter(r -> MEMBER_ROLE_CODE.equals(r.getCode()))
-                .findFirst()
-                .map(r -> permissionService.getRoleMenuListByRoleId(r.getId()))
-                .orElseGet(() -> {
-                    log.warn("[getMemberTemplateMenuIds][平台里没有编码为 {} 的业务员角色，新公司的成员角色将没有任何权限]", MEMBER_ROLE_CODE);
-                    return Collections.emptySet();
-                });
+    private Map<String, Set<Long>> getPresetTemplateMenuIds() {
+        Map<String, Set<Long>> map = new HashMap<>();
+        List<RoleDO> platformRoles = roleService.getRoleList();
+        for (String code : List.of(MEMBER_ROLE_CODE, OPS_ROLE_CODE, SALES_OPS_ROLE_CODE)) {
+            Set<Long> menus = platformRoles.stream()
+                    .filter(r -> code.equals(r.getCode()))
+                    .findFirst()
+                    .map(r -> permissionService.getRoleMenuListByRoleId(r.getId()))
+                    .orElseGet(() -> {
+                        log.warn("[getPresetTemplateMenuIds][平台里没有编码为 {} 的预设角色模板]", code);
+                        return Collections.emptySet();
+                    });
+            map.put(code, menus);
+        }
+        return map;
     }
 
-    private void createMemberRole(TenantPackageDO tenantPackage, Set<Long> templateMenuIds) {
+    private void createPresetRoles(TenantPackageDO tenantPackage, Map<String, Set<Long>> templateMenus) {
+        createPresetRole(tenantPackage, MEMBER_ROLE_CODE, "业务员", 1,
+                "系统预设：日常接待、跟进客户与商机订单；仅看自己负责的客资与会话", templateMenus.get(MEMBER_ROLE_CODE));
+        createPresetRole(tenantPackage, OPS_ROLE_CODE, "运营", 2,
+                "系统预设：客资导入导出、公海分配与渠道号码维护；仅看自己负责的客资与会话", templateMenus.get(OPS_ROLE_CODE));
+        createPresetRole(tenantPackage, SALES_OPS_ROLE_CODE, "业务员+运营", 3,
+                "系统预设：兼具业务员与运营全部权限；仅看自己负责的客资与会话", templateMenus.get(SALES_OPS_ROLE_CODE));
+    }
+
+    private void createPresetRole(TenantPackageDO tenantPackage, String code, String name, int sort,
+                                  String remark, Set<Long> templateMenuIds) {
         RoleSaveReqVO reqVO = new RoleSaveReqVO();
-        reqVO.setName("成员").setCode(MEMBER_ROLE_CODE).setSort(1)
-                .setRemark("系统自动生成：日常接待、跟进客户；只看自己负责的数据和公开给团队的会话");
+        reqVO.setName(name).setCode(code).setSort(sort).setRemark(remark);
         Long roleId = roleService.createRole(reqVO, RoleTypeEnum.SYSTEM.getType(), DataScopeEnum.SELF.getScope());
-        permissionService.assignRoleMenu(roleId, CollUtil.intersectionDistinct(templateMenuIds, tenantPackage.getMenuIds()));
+        permissionService.assignRoleMenu(roleId,
+                CollUtil.intersectionDistinct(CollUtil.emptyIfNull(templateMenuIds), tenantPackage.getMenuIds()));
     }
 
     @Override

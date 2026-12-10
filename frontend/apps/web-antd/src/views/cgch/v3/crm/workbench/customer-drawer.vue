@@ -238,6 +238,8 @@ const profileForm = reactive({
   website: '',
   level: undefined as number | undefined,
   source: undefined as number | undefined,
+  demandProduct: '',
+  formSource: '',
   tagIds: [] as number[],
   note: '',
 });
@@ -278,9 +280,41 @@ const corpDomain = computed(() =>
   corporateDomain(detail.value?.email, detail.value?.website),
 );
 
-const levelOptions = computed(() =>
-  getDictOptions(DICT_TYPE.CRM_CUSTOMER_LEVEL, 'number'),
-);
+const CUSTOMER_LEVELS = [
+  { value: 1, label: 'A', full: 'A类客户' },
+  { value: 2, label: 'B', full: 'B类客户' },
+  { value: 3, label: 'C', full: 'C类客户' },
+  { value: 4, label: 'D', full: 'D类客户' },
+];
+const levelSaving = ref(false);
+
+const levelOptions = computed(() => {
+  const opts = getDictOptions(DICT_TYPE.CRM_CUSTOMER_LEVEL, 'number');
+  return opts.length
+    ? opts
+    : CUSTOMER_LEVELS.map((lv) => ({ label: lv.full, value: lv.value }));
+});
+
+async function handleSetLevel(lvl: number) {
+  if (!detail.value || levelSaving.value) return;
+  const next = detail.value.level === lvl ? undefined : lvl;
+  const prev = detail.value.level;
+  levelSaving.value = true;
+  detail.value.level = next;
+  profileForm.level = next;
+  try {
+    await updateCustomer(
+      buildSafeCustomerPayload(detail.value, { level: next }) as any,
+    );
+    message.success(next ? `已标记为 ${levelLabel(next)}` : '已清除客户分类');
+    emit('changed');
+  } catch {
+    detail.value.level = prev;
+    profileForm.level = prev;
+  } finally {
+    levelSaving.value = false;
+  }
+}
 const sourceOptions = computed(() =>
   getDictOptions(DICT_TYPE.CRM_CUSTOMER_SOURCE, 'number'),
 );
@@ -418,7 +452,7 @@ function syncFormsFromDetail(d: Record<string, any>) {
   const b = parseDealBoard(d.remark);
   boardForm.currency = b.currency || 'USD';
   boardForm.amount = b.amount;
-  boardForm.productQty = b.productQty || '';
+  boardForm.productQty = d.demandProduct || b.productQty || '';
   boardForm.quoteTerms = b.quoteTerms || '';
   boardForm.sampleInfo = b.sampleInfo || '';
 
@@ -435,6 +469,8 @@ function syncFormsFromDetail(d: Record<string, any>) {
   profileForm.website = d.website || '';
   profileForm.level = d.level ?? undefined;
   profileForm.source = d.source ?? undefined;
+  profileForm.demandProduct = d.demandProduct || '';
+  profileForm.formSource = d.formSource || '';
   profileForm.tagIds = Array.isArray(d.tagIds) ? [...d.tagIds] : [];
   profileForm.note = b.note || '';
 }
@@ -719,18 +755,31 @@ async function handleToggleAiHosted() {
   }
 }
 
-/** 保存核心交易备忘 */
+/** 保存核心交易备忘（需求产品同步写入 demandProduct，与 20 列标准资料对齐） */
 async function handleSaveBoard() {
   if (!detail.value) return;
   boardSaving.value = true;
   try {
-    await saveCustomerDealBoard(detail.value, {
-      currency: boardForm.currency,
-      amount: boardForm.amount ?? undefined,
-      productQty: boardForm.productQty,
-      quoteTerms: boardForm.quoteTerms,
-      sampleInfo: boardForm.sampleInfo,
+    const demandProduct = boardForm.productQty.trim();
+    const nextRemark = serializeDealBoard(
+      {
+        ...board.value,
+        currency: boardForm.currency,
+        amount: boardForm.amount ?? undefined,
+        productQty: demandProduct,
+        quoteTerms: boardForm.quoteTerms,
+        sampleInfo: boardForm.sampleInfo,
+      },
+      board.value.collisionHint,
+    );
+    const payload = buildSafeCustomerPayload(detail.value, {
+      demandProduct: demandProduct || undefined,
+      remark: nextRemark,
     });
+    await updateCustomer(payload as any);
+    detail.value.remark = nextRemark;
+    detail.value.demandProduct = demandProduct || undefined;
+    profileForm.demandProduct = demandProduct;
     boardEditing.value = false;
     message.success('交易备忘已保存');
     emit('changed');
@@ -961,6 +1010,8 @@ async function handleSaveProfile() {
       website: profileForm.website.trim() || undefined,
       level: profileForm.level,
       source: profileForm.source,
+      demandProduct: profileForm.demandProduct.trim() || undefined,
+      formSource: profileForm.formSource.trim() || undefined,
       tagIds: profileForm.tagIds,
     });
     await updateCustomer(payload as any);
@@ -1321,10 +1372,16 @@ defineExpose({
                 {{ crmInitial(detail.name) }}
               </span>
               <div class="min-w-0 flex-1">
-                <div class="flex items-center gap-1">
+                <div class="flex items-center gap-1.5">
                   <h2 class="m-0 truncate text-[16px] font-bold tracking-tight text-[#1D1D1F]">
                     {{ detail.name }}
                   </h2>
+                  <span
+                    v-if="detail.level"
+                    class="shrink-0 rounded-full bg-[#FFF4E0] px-1.5 py-0.5 text-[10.5px] font-semibold leading-none text-[#B25E00]"
+                  >
+                    {{ levelLabel(detail.level) }}
+                  </span>
                   <button
                     type="button"
                     class="cd-star-btn"
@@ -1354,6 +1411,25 @@ defineExpose({
                     </template>
                   </span>
                 </div>
+              </div>
+            </div>
+
+            <!-- 客户分类一键标记（与会话页 A/B/C/D 实时同步） -->
+            <div class="mt-2.5 flex items-center justify-between gap-2 rounded-lg bg-[#F5F5F7] px-2.5 py-1.5">
+              <span class="text-[11.5px] font-medium text-[#6E6E73]">客户分类</span>
+              <div class="inline-flex items-center gap-1" role="group" aria-label="标记客户分类">
+                <button
+                  v-for="lv in CUSTOMER_LEVELS"
+                  :key="lv.value"
+                  type="button"
+                  class="cd-level-pill"
+                  :class="{ on: detail.level === lv.value }"
+                  :disabled="levelSaving"
+                  :title="detail.level === lv.value ? `点击取消 ${lv.full}` : `标记为 ${lv.full}`"
+                  @click="handleSetLevel(lv.value)"
+                >
+                  {{ lv.label }}
+                </button>
               </div>
             </div>
 
@@ -1520,8 +1596,8 @@ defineExpose({
               @keydown.space.prevent="boardEditing = true"
             >
               <div class="cd-aside-kv">
-                <span class="cd-aside-k">意向产品与数量</span>
-                <span class="cd-aside-v">{{ board.productQty || '点击填写产品/数量…' }}</span>
+                <span class="cd-aside-k">需求产品</span>
+                <span class="cd-aside-v">{{ detail.demandProduct || board.productQty || '点击填写需求产品…' }}</span>
               </div>
               <div class="cd-aside-kv">
                 <span class="cd-aside-k">报价 / 寄样进度</span>
@@ -1545,11 +1621,11 @@ defineExpose({
 
             <div v-else class="flex flex-col gap-2 pt-0.5">
               <div>
-                <div class="mb-1 text-[11px] font-medium text-[#6E6E73]">意向产品与数量</div>
+                <div class="mb-1 text-[11px] font-medium text-[#6E6E73]">需求产品</div>
                 <Input
                   v-model:value="boardForm.productQty"
                   size="small"
-                  placeholder="如：高速吹风机 2000台"
+                  placeholder="如：激光生发帽 T1 500台"
                 />
               </div>
               <div>
@@ -2277,13 +2353,29 @@ defineExpose({
                   />
                 </div>
                 <div>
-                  <label class="cd-lbl">来源渠道</label>
+                  <label class="cd-lbl">线索来源</label>
                   <Select
                     v-model:value="profileForm.source"
                     allow-clear
                     :options="sourceOptions"
-                    placeholder="选择来源渠道"
+                    placeholder="选择线索来源"
                     class="w-full"
+                  />
+                </div>
+                <div>
+                  <label class="cd-lbl">需求产品</label>
+                  <Input
+                    v-model:value="profileForm.demandProduct"
+                    :maxlength="255"
+                    placeholder="如：激光生发帽 T1 / OEM 定制"
+                  />
+                </div>
+                <div>
+                  <label class="cd-lbl">表单来源</label>
+                  <Input
+                    v-model:value="profileForm.formSource"
+                    :maxlength="128"
+                    placeholder="如：官网询盘表单 / 广交会"
                   />
                 </div>
                 <div class="col-span-2">
@@ -2787,6 +2879,34 @@ defineExpose({
 .cd-star-btn.on,
 .cd-star-btn:hover {
   color: #ff9500;
+}
+
+.cd-level-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 22px;
+  padding: 0 7px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #6e6e73;
+  cursor: pointer;
+  background: #fff;
+  border: 1px solid rgb(0 0 0 / 8%);
+  border-radius: 999px;
+  transition: all 0.14s ease;
+}
+
+.cd-level-pill:hover {
+  color: #b25e00;
+  border-color: rgb(178 94 0 / 35%);
+}
+
+.cd-level-pill.on {
+  color: #b25e00;
+  background: #fff4e0;
+  border-color: #f5b942;
 }
 
 .cd-clock-chip {

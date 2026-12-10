@@ -20,7 +20,7 @@ const emit = defineEmits<{
 }>();
 
 const LOCKED_ROLE_CODES = ['tenant_admin', 'super_admin'];
-const BUILTIN_EDITABLE_CODES = ['cgch_sales'];
+const BUILTIN_EDITABLE_CODES = ['cgch_sales', 'cgch_ops', 'cgch_sales_ops'];
 
 /** 数据范围常量：5 = 仅看本人，1 = 查看全公司 */
 const DATA_SCOPE_SELF = 5;
@@ -189,10 +189,9 @@ const MATRIX_SCHEMA: ModuleDef[] = [
     rows: [
       {
         key: 'ai-agent',
-        label: 'AI 助手配置',
+        label: 'AI 助手',
         actions: [
           { key: 'ai-draft', label: 'AI 起草与润色', perms: ['channel:ai:draft'], isView: true },
-          { key: 'ai-config', label: '人设与模型配置', perms: ['channel:ai:config'] },
           { key: 'ai-forbidden', label: '违禁词配置', perms: ['channel:ai:forbidden'] },
         ],
       },
@@ -584,9 +583,13 @@ function confirmDeleteRole(role: SystemRoleApi.Role) {
 
 async function refreshRoles(selectId?: number) {
   const list = ((await getSimpleRoleList()) ?? []) as SystemRoleApi.Role[];
-  // 排序：管理员在前，业务员次之，自定义角色按创建顺序
+  // 排序：管理员在前，其次 业务员 / 运营 / 业务员+运营，自定义角色排在后面
   roles.value = list.sort((a, b) => {
-    const rank = (r: SystemRoleApi.Role) => (LOCKED_ROLE_CODES.includes(r.code) ? 0 : r.code === 'cgch_sales' ? 1 : 2);
+    const rank = (r: SystemRoleApi.Role) => {
+      if (LOCKED_ROLE_CODES.includes(r.code)) return 0;
+      const idx = BUILTIN_EDITABLE_CODES.indexOf(r.code);
+      return idx >= 0 ? idx + 1 : 10;
+    };
     const diff = rank(a) - rank(b);
     return diff !== 0 ? diff : (a.sort ?? 99) - (b.sort ?? 99);
   });
@@ -657,10 +660,10 @@ onMounted(async () => {
                 全部权限
               </span>
               <span
-                v-else-if="role.code === 'cgch_sales'"
+                v-else-if="BUILTIN_EDITABLE_CODES.includes(role.code)"
                 class="shrink-0 rounded bg-black/[0.05] px-1.5 py-0.5 text-[11px] text-[#636366]"
               >
-                默认
+                预设
               </span>
             </div>
 
@@ -702,7 +705,7 @@ onMounted(async () => {
                 <div class="flex items-center gap-2">
                   <h3 class="m-0 text-[15px] font-semibold text-[#1D1D1F]">{{ currentRole.name }}</h3>
                   <Tag v-if="isLockedRole" color="blue" class="m-0">系统管理员 · 拥有全部权限</Tag>
-                  <Tag v-else-if="currentRole.code === 'cgch_sales'" class="m-0">默认角色 · 可自由调整权限</Tag>
+                  <Tag v-else-if="BUILTIN_EDITABLE_CODES.includes(currentRole.code)" class="m-0">预设角色 · 可自由调整权限</Tag>
                   <Tag v-else color="geekblue" class="m-0">自定义角色</Tag>
                 </div>
 

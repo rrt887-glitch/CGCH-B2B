@@ -1,11 +1,11 @@
 package cn.iocoder.yudao.module.crm.controller.admin.customer.vo.customer;
 
+import cn.idev.excel.annotation.ExcelProperty;
 import cn.iocoder.yudao.framework.excel.core.annotations.DictFormat;
 import cn.iocoder.yudao.framework.excel.core.annotations.ExcelColumnSelect;
 import cn.iocoder.yudao.framework.excel.core.convert.AreaConvert;
 import cn.iocoder.yudao.framework.excel.core.convert.DictConvert;
 import cn.iocoder.yudao.module.crm.framework.excel.core.AreaExcelColumnSelectFunction;
-import cn.idev.excel.annotation.ExcelProperty;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -14,7 +14,7 @@ import lombok.NoArgsConstructor;
 import static cn.iocoder.yudao.module.crm.enums.DictTypeConstants.*;
 
 /**
- * 客户 Excel 导入 VO
+ * 客户 Excel 标准导入 / 导出 / 模板 VO（严格对齐 20 列标准表头）
  */
 @Data
 @Builder
@@ -62,11 +62,20 @@ public class CrmCustomerImportExcelVO {
     @ExcelColumnSelect(dictType = CRM_CUSTOMER_SOURCE)
     private Integer source;
 
+    @ExcelProperty("需求产品")
+    private String demandProduct;
+
+    @ExcelProperty("负责人")
+    private String ownerUserName;
+
     @ExcelProperty("备注")
     private String remark;
 
+    @ExcelProperty("跟进情况")
+    private String contactLastContent;
 
-    // ========== CGCH 外贸字段 ==========
+    @ExcelProperty("表单来源")
+    private String formSource;
 
     @ExcelProperty("公司名称")
     private String companyName;

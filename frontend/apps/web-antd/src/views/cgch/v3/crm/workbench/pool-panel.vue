@@ -111,7 +111,7 @@ const FIELD_MAP: Record<string, string> = {
 const poolColumns = [
   { title: '海外买家 / 公司', key: 'buyer' },
   { title: '国家与当地时间', key: 'country', width: 185 },
-  { title: '意向产品与历史备注', key: 'board', width: 250 },
+  { title: '需求产品与历史备注', key: 'board', width: 250 },
   { title: '等级 / 来源', key: 'meta', width: 140 },
   { title: '上次联系', key: 'lastTime', width: 130 },
   { title: '操作', key: 'action', width: 150, align: 'right' as const },
@@ -412,6 +412,7 @@ defineExpose({ reload: loadPool });
                 </span>
                 <span class="text-[#3A3A3C]">
                   {{
+                    record.demandProduct ||
                     parseDealBoard(record.remark).productQty ||
                     parseDealBoard(record.remark).note ||
                     record.contactLastContent ||

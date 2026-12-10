@@ -135,6 +135,7 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
     public void updateCustomer(CrmCustomerSaveReqVO updateReqVO) {
         Assert.notNull(updateReqVO.getId(), "客户编号不能为空");
         updateReqVO.setOwnerUserId(null);  // 更新的时候，要把 updateReqVO 负责人设置为空，避免修改
+        updateReqVO.setCreateTime(null);   // 更新不修改创建时间
         // 1. 校验存在
         CrmCustomerDO oldCustomer = validateCustomerExists(updateReqVO.getId());
 
@@ -145,6 +146,11 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
             customerMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<CrmCustomerDO>()
                     .eq(CrmCustomerDO::getId, updateReqVO.getId())
                     .set(CrmCustomerDO::getContactNextTime, null));
+        }
+        if (oldCustomer.getLevel() != null && updateReqVO.getLevel() == null) {
+            customerMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<CrmCustomerDO>()
+                    .eq(CrmCustomerDO::getId, updateReqVO.getId())
+                    .set(CrmCustomerDO::getLevel, null));
         }
 
         // 3. 记录操作日志上下文
@@ -377,16 +383,48 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
     @Override
     public CrmCustomerImportRespVO importCustomerList(List<CrmCustomerImportExcelVO> importCustomers,
                                                       CrmCustomerImportReqVO importReqVO) {
-        // 校验非空
-        importCustomers = filterList(importCustomers, item -> Objects.nonNull(item.getName()));
+        // 校验非空（同时过滤仅含空白字符的空行）
+        importCustomers = filterList(importCustomers, item -> StrUtil.isNotBlank(item.getName()));
         if (CollUtil.isEmpty(importCustomers)) {
             throw exception(CUSTOMER_IMPORT_LIST_IS_EMPTY);
+        }
+
+        // 预加载本公司全部启用成员（姓名 -> 用户编号），用于解析 Excel「负责人」列
+        Map<String, Long> userByNickname = new HashMap<>();
+        List<AdminUserRespDTO> activeUsers = adminUserApi.getUserListByStatus(
+                cn.iocoder.yudao.framework.common.enums.CommonStatusEnum.ENABLE.getStatus());
+        if (CollUtil.isNotEmpty(activeUsers)) {
+            for (AdminUserRespDTO u : activeUsers) {
+                if (StrUtil.isNotBlank(u.getNickname())) {
+                    userByNickname.putIfAbsent(u.getNickname().trim().toLowerCase(), u.getId());
+                }
+            }
         }
 
         // 逐条处理
         CrmCustomerImportRespVO respVO = CrmCustomerImportRespVO.builder().createCustomerNames(new ArrayList<>())
                 .updateCustomerNames(new ArrayList<>()).failureCustomerNames(new LinkedHashMap<>()).build();
         importCustomers.forEach(importCustomer -> {
+            // 清洗首尾空白并规范国家二字码为大写，避免匹配与展示异常
+            importCustomer.setName(StrUtil.trim(importCustomer.getName()));
+            if (StrUtil.isNotBlank(importCustomer.getCountryCode())) {
+                importCustomer.setCountryCode(importCustomer.getCountryCode().trim().toUpperCase());
+            }
+            if (importCustomer.getDemandProduct() != null) {
+                importCustomer.setDemandProduct(StrUtil.trim(importCustomer.getDemandProduct()));
+            }
+            if (importCustomer.getFormSource() != null) {
+                importCustomer.setFormSource(StrUtil.trim(importCustomer.getFormSource()));
+            }
+            if (importCustomer.getCompanyName() != null) {
+                importCustomer.setCompanyName(StrUtil.trim(importCustomer.getCompanyName()));
+            }
+            if (importCustomer.getWebsite() != null) {
+                importCustomer.setWebsite(StrUtil.trim(importCustomer.getWebsite()));
+            }
+            if (importCustomer.getWhatsapp() != null) {
+                importCustomer.setWhatsapp(StrUtil.trim(importCustomer.getWhatsapp()));
+            }
             // 校验，判断是否有不符合的原因
             try {
                 validateCustomerForCreate(importCustomer);
@@ -394,36 +432,85 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
                 respVO.getFailureCustomerNames().put(importCustomer.getName(), ex.getMessage());
                 return;
             }
-            // 情况一：判断如果不存在，在进行插入
-            CrmCustomerDO existCustomer = customerMapper.selectByCustomerName(importCustomer.getName());
-            if (existCustomer == null) {
-                // 1.1 插入客户信息
-                CrmCustomerDO customer = initCustomer(importCustomer, importReqVO.getOwnerUserId());
-                customerMapper.insert(customer);
-                respVO.getCreateCustomerNames().add(importCustomer.getName());
-                // 1.2 创建数据权限
-                if (importReqVO.getOwnerUserId() != null) {
-                    permissionService.createPermission(new CrmPermissionCreateReqBO().setBizType(CrmBizTypeEnum.CRM_CUSTOMER.getType())
-                            .setBizId(customer.getId()).setUserId(importReqVO.getOwnerUserId()).setLevel(CrmPermissionLevelEnum.OWNER.getLevel()));
+            // 解析每行负责人：优先按 Excel「负责人」姓名匹配，留空则回退导入表单选择的默认负责人
+            Long rowOwnerUserId = importReqVO.getOwnerUserId();
+            String excelOwner = StrUtil.trim(importCustomer.getOwnerUserName());
+            if (StrUtil.isNotBlank(excelOwner)) {
+                Long matchedId = userByNickname.get(excelOwner.toLowerCase());
+                if (matchedId == null) {
+                    respVO.getFailureCustomerNames().put(importCustomer.getName(),
+                            "未找到负责人「" + excelOwner + "」，请核对公司成员姓名");
+                    return;
                 }
-                // 1.3 记录操作日志
-                getSelf().importCustomerLog(customer, false);
-                return;
+                rowOwnerUserId = matchedId;
             }
 
-            // 情况二：如果存在，判断是否允许更新
-            if (!importReqVO.getUpdateSupport()) {
-                respVO.getFailureCustomerNames().put(importCustomer.getName(),
-                        StrUtil.format(CUSTOMER_NAME_EXISTS.getMsg(), importCustomer.getName()));
-                return;
+            try {
+                // 情况一：判断如果不存在，再进行插入（使用 selectList 取首条，避免历史同名数据导致 selectOne 抛异常）
+                CrmCustomerDO existCustomer = CollUtil.getFirst(
+                        customerMapper.selectList(CrmCustomerDO::getName, importCustomer.getName()));
+                if (existCustomer == null) {
+                    // 1.1 插入客户信息
+                    CrmCustomerDO customer = initCustomer(importCustomer, rowOwnerUserId);
+                    if (StrUtil.isNotBlank(importCustomer.getContactLastContent())) {
+                        customer.setContactLastContent(importCustomer.getContactLastContent().trim())
+                                .setFollowUpStatus(true)
+                                .setContactLastTime(LocalDateTime.now());
+                    }
+                    customerMapper.insert(customer);
+                    respVO.getCreateCustomerNames().add(importCustomer.getName());
+                    // 1.2 创建数据权限
+                    if (rowOwnerUserId != null) {
+                        permissionService.createPermission(new CrmPermissionCreateReqBO().setBizType(CrmBizTypeEnum.CRM_CUSTOMER.getType())
+                                .setBizId(customer.getId()).setUserId(rowOwnerUserId).setLevel(CrmPermissionLevelEnum.OWNER.getLevel()));
+                    }
+                    // 1.3 记录操作日志
+                    getSelf().importCustomerLog(customer, false);
+                    return;
+                }
+
+                // 情况二：如果存在，判断是否允许更新
+                if (!importReqVO.getUpdateSupport()) {
+                    respVO.getFailureCustomerNames().put(importCustomer.getName(),
+                            StrUtil.format(CUSTOMER_NAME_EXISTS.getMsg(), importCustomer.getName()));
+                    return;
+                }
+                // 2.1 更新客户信息
+                CrmCustomerDO updateCustomer = BeanUtils.toBean(importCustomer, CrmCustomerDO.class)
+                        .setId(existCustomer.getId());
+                if (StrUtil.isNotBlank(importCustomer.getContactLastContent())) {
+                    updateCustomer.setContactLastContent(importCustomer.getContactLastContent().trim())
+                            .setFollowUpStatus(true)
+                            .setContactLastTime(LocalDateTime.now());
+                }
+                if (StrUtil.isNotBlank(excelOwner) && rowOwnerUserId != null
+                        && !Objects.equals(rowOwnerUserId, existCustomer.getOwnerUserId())) {
+                    updateCustomer.setOwnerUserId(rowOwnerUserId).setOwnerTime(LocalDateTime.now());
+                    if (existCustomer.getOwnerUserId() == null) {
+                        permissionService.createPermission(new CrmPermissionCreateReqBO()
+                                .setBizType(CrmBizTypeEnum.CRM_CUSTOMER.getType())
+                                .setBizId(existCustomer.getId())
+                                .setUserId(rowOwnerUserId)
+                                .setLevel(CrmPermissionLevelEnum.OWNER.getLevel()));
+                    } else {
+                        permissionService.transferPermission(new CrmPermissionTransferReqBO(
+                                existCustomer.getOwnerUserId(),
+                                CrmBizTypeEnum.CRM_CUSTOMER.getType(),
+                                existCustomer.getId(),
+                                rowOwnerUserId,
+                                null));
+                    }
+                }
+                customerMapper.updateById(updateCustomer);
+                respVO.getUpdateCustomerNames().add(importCustomer.getName());
+                // 2.2 记录操作日志
+                getSelf().importCustomerLog(updateCustomer, true);
+            } catch (ServiceException ex) {
+                respVO.getFailureCustomerNames().put(importCustomer.getName(), ex.getMessage());
+            } catch (Exception ex) {
+                log.warn("[importCustomerList][导入客户({})失败]", importCustomer.getName(), ex);
+                respVO.getFailureCustomerNames().put(importCustomer.getName(), "数据格式有误，请核对字段长度与格式");
             }
-            // 2.1 更新客户信息
-            CrmCustomerDO updateCustomer = BeanUtils.toBean(importCustomer, CrmCustomerDO.class)
-                    .setId(existCustomer.getId());
-            customerMapper.updateById(updateCustomer);
-            respVO.getUpdateCustomerNames().add(importCustomer.getName());
-            // 2.2 记录操作日志
-            getSelf().importCustomerLog(updateCustomer, true);
         });
         return respVO;
     }
@@ -632,6 +719,15 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
         // 校验客户名称不能为空
         if (StrUtil.isEmptyIfStr(importCustomer.getName())) {
             throw exception(CUSTOMER_CREATE_NAME_NOT_NULL);
+        }
+        if (StrUtil.isNotBlank(importCustomer.getCountryCode()) && importCustomer.getCountryCode().length() > 8) {
+            throw new ServiceException(400, "国家/地区请填写二字码（如 US、DE）");
+        }
+        if (StrUtil.isNotBlank(importCustomer.getDemandProduct()) && importCustomer.getDemandProduct().length() > 255) {
+            throw new ServiceException(400, "需求产品不能超过 255 个字符");
+        }
+        if (StrUtil.isNotBlank(importCustomer.getFormSource()) && importCustomer.getFormSource().length() > 128) {
+            throw new ServiceException(400, "表单来源不能超过 128 个字符");
         }
     }
 

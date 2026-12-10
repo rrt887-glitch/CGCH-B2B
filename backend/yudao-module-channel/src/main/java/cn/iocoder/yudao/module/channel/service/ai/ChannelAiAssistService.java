@@ -540,7 +540,7 @@ public class ChannelAiAssistService {
     private ChannelAiConfigDO requireConfigured() {
         ChannelAiConfigDO cfg = channelAiService.getConfig();
         if (StrUtil.hasBlank(cfg.getLlmBaseUrl(), cfg.getLlmApiKey(), cfg.getLlmModel())) {
-            throw exception(AI_LLM_FAIL, "尚未配置租户大模型 API Key，请先前往「智能体」或「设置」完成接入");
+            throw exception(AI_LLM_FAIL, "公司 AI 引擎尚未配置，请联系管理员在「AI 助手」中完成接入");
         }
         return cfg;
     }
