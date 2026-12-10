@@ -9,6 +9,7 @@ import { computed, onMounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 
 import { Page } from '@vben/common-ui';
+import { useUserStore } from '@vben/stores';
 
 import {
   Alert,
@@ -39,6 +40,10 @@ import { deleteReport, generateReport, getReport, getReportPage } from '#/api/ch
 defineOptions({ name: 'CgchChannelReport' });
 
 const router = useRouter();
+const userStore = useUserStore();
+const isTenantAdmin = computed(() =>
+  (userStore.userRoles || []).some((r) => ['super_admin', 'tenant_admin'].includes(r)),
+);
 
 // ===== 列表 =====
 const type = ref<'' | 'daily' | 'weekly'>('');
@@ -160,7 +165,9 @@ async function saveKb() {
 }
 
 onMounted(async () => {
-  auto.value = !!(await getAiConfig()).reportAuto;
+  if (isTenantAdmin.value) {
+    auto.value = !!(await getAiConfig().catch(() => ({ reportAuto: false }))).reportAuto;
+  }
   await loadList();
 });
 </script>
@@ -178,7 +185,10 @@ onMounted(async () => {
           <Radio.Button value="daily">日报</Radio.Button>
           <Radio.Button value="weekly">周报</Radio.Button>
         </RadioGroup>
-        <div class="mb-3 flex items-center justify-between rounded bg-gray-50 px-2 py-1.5 text-sm dark:bg-gray-800">
+        <div
+          v-if="isTenantAdmin"
+          class="mb-3 flex items-center justify-between rounded bg-gray-50 px-2 py-1.5 text-sm dark:bg-gray-800"
+        >
           <Tooltip title="每天早上 7:30 生成昨天的日报，周一另生成上周周报">
             <span>每天自动生成</span>
           </Tooltip>

@@ -284,16 +284,30 @@ public class CrmCustomerController {
     @GetMapping("/get-import-template")
     @Operation(summary = "获得导入客户模板")
     public void importTemplate(HttpServletResponse response) throws IOException {
-        // 手动创建导出 demo（与标准 20 列模板完全一致）
-        List<CrmCustomerImportExcelVO> list = Arrays.asList(
-                CrmCustomerImportExcelVO.builder().name("示例客户").industryId(1).level(1).source(1)
-                        .mobile("15601691300").telephone("").qq("").wechat("").email("yunai@iocoder.cn")
-                        .areaId(null).detailAddress("").demandProduct("").ownerUserName("").remark("")
-                        .contactLastContent("").formSource("").companyName("").countryCode("").website("").whatsapp("").build(),
-                CrmCustomerImportExcelVO.builder().name("源码").industryId(1).level(1).source(1)
-                        .mobile("15601691300").telephone("").qq("").wechat("").email("yunai@iocoder.cn")
-                        .areaId(null).detailAddress("").demandProduct("").ownerUserName("").remark("")
-                        .contactLastContent("").formSource("").companyName("").countryCode("").website("").whatsapp("").build()
+        // 手动创建外贸示例行（与标准 20 列模板完全一致，可直接删除示例后填入真实客户）
+        List<CrmCustomerImportExcelVO> list = singletonList(
+                CrmCustomerImportExcelVO.builder()
+                        .name("John Smith（示例，导入前可删除）")
+                        .mobile("+14155550100")
+                        .telephone("")
+                        .qq("")
+                        .wechat("")
+                        .email("john@acme-trading.example")
+                        .areaId(null)
+                        .detailAddress("120 Market St, San Francisco")
+                        .industryId(1)
+                        .level(1)
+                        .source(1)
+                        .demandProduct("激光生发帽 T1 500台")
+                        .ownerUserName("")
+                        .remark("首次询盘，关注 CE/FDA 认证与交期")
+                        .contactLastContent("已发产品目录和 FOB 报价单")
+                        .formSource("独立站询盘表单")
+                        .companyName("Acme Trading LLC")
+                        .countryCode("US")
+                        .website("https://acme-trading.example")
+                        .whatsapp("+14155550100")
+                        .build()
         );
         // 输出
         ExcelUtils.write(response, "客户导入模板.xlsx", "客户列表", CrmCustomerImportExcelVO.class, list);

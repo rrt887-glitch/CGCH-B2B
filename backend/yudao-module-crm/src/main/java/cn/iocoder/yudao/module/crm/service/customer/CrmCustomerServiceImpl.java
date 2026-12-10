@@ -439,64 +439,72 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
                 rowOwnerUserId = matchedId;
             }
 
-            // 情况一：判断如果不存在，在进行插入
-            CrmCustomerDO existCustomer = customerMapper.selectByCustomerName(importCustomer.getName());
-            if (existCustomer == null) {
-                // 1.1 插入客户信息
-                CrmCustomerDO customer = initCustomer(importCustomer, rowOwnerUserId);
+            try {
+                // 情况一：判断如果不存在，再进行插入（使用 selectList 取首条，避免历史同名数据导致 selectOne 抛异常）
+                CrmCustomerDO existCustomer = CollUtil.getFirst(
+                        customerMapper.selectList(CrmCustomerDO::getName, importCustomer.getName()));
+                if (existCustomer == null) {
+                    // 1.1 插入客户信息
+                    CrmCustomerDO customer = initCustomer(importCustomer, rowOwnerUserId);
+                    if (StrUtil.isNotBlank(importCustomer.getContactLastContent())) {
+                        customer.setContactLastContent(importCustomer.getContactLastContent().trim())
+                                .setFollowUpStatus(true)
+                                .setContactLastTime(LocalDateTime.now());
+                    }
+                    customerMapper.insert(customer);
+                    respVO.getCreateCustomerNames().add(importCustomer.getName());
+                    // 1.2 创建数据权限
+                    if (rowOwnerUserId != null) {
+                        permissionService.createPermission(new CrmPermissionCreateReqBO().setBizType(CrmBizTypeEnum.CRM_CUSTOMER.getType())
+                                .setBizId(customer.getId()).setUserId(rowOwnerUserId).setLevel(CrmPermissionLevelEnum.OWNER.getLevel()));
+                    }
+                    // 1.3 记录操作日志
+                    getSelf().importCustomerLog(customer, false);
+                    return;
+                }
+
+                // 情况二：如果存在，判断是否允许更新
+                if (!importReqVO.getUpdateSupport()) {
+                    respVO.getFailureCustomerNames().put(importCustomer.getName(),
+                            StrUtil.format(CUSTOMER_NAME_EXISTS.getMsg(), importCustomer.getName()));
+                    return;
+                }
+                // 2.1 更新客户信息
+                CrmCustomerDO updateCustomer = BeanUtils.toBean(importCustomer, CrmCustomerDO.class)
+                        .setId(existCustomer.getId());
                 if (StrUtil.isNotBlank(importCustomer.getContactLastContent())) {
-                    customer.setContactLastContent(importCustomer.getContactLastContent().trim())
+                    updateCustomer.setContactLastContent(importCustomer.getContactLastContent().trim())
                             .setFollowUpStatus(true)
                             .setContactLastTime(LocalDateTime.now());
                 }
-                customerMapper.insert(customer);
-                respVO.getCreateCustomerNames().add(importCustomer.getName());
-                // 1.2 创建数据权限
-                if (rowOwnerUserId != null) {
-                    permissionService.createPermission(new CrmPermissionCreateReqBO().setBizType(CrmBizTypeEnum.CRM_CUSTOMER.getType())
-                            .setBizId(customer.getId()).setUserId(rowOwnerUserId).setLevel(CrmPermissionLevelEnum.OWNER.getLevel()));
+                if (StrUtil.isNotBlank(excelOwner) && rowOwnerUserId != null
+                        && !Objects.equals(rowOwnerUserId, existCustomer.getOwnerUserId())) {
+                    updateCustomer.setOwnerUserId(rowOwnerUserId).setOwnerTime(LocalDateTime.now());
+                    if (existCustomer.getOwnerUserId() == null) {
+                        permissionService.createPermission(new CrmPermissionCreateReqBO()
+                                .setBizType(CrmBizTypeEnum.CRM_CUSTOMER.getType())
+                                .setBizId(existCustomer.getId())
+                                .setUserId(rowOwnerUserId)
+                                .setLevel(CrmPermissionLevelEnum.OWNER.getLevel()));
+                    } else {
+                        permissionService.transferPermission(new CrmPermissionTransferReqBO(
+                                existCustomer.getOwnerUserId(),
+                                CrmBizTypeEnum.CRM_CUSTOMER.getType(),
+                                existCustomer.getId(),
+                                rowOwnerUserId,
+                                null));
+                    }
                 }
-                // 1.3 记录操作日志
-                getSelf().importCustomerLog(customer, false);
-                return;
+                customerMapper.updateById(updateCustomer);
+                respVO.getUpdateCustomerNames().add(importCustomer.getName());
+                // 2.2 记录操作日志
+                getSelf().importCustomerLog(updateCustomer, true);
+            } catch (ServiceException ex) {
+                respVO.getFailureCustomerNames().put(importCustomer.getName(), ex.getMessage());
+            } catch (Exception ex) {
+                log.warn("[importCustomerList][导入客户({})失败]", importCustomer.getName(), ex);
+                respVO.getFailureCustomerNames().put(importCustomer.getName(), "数据格式有误，请核对字段长度与格式");
             }
-
-            // 情况二：如果存在，判断是否允许更新
-            if (!importReqVO.getUpdateSupport()) {
-                respVO.getFailureCustomerNames().put(importCustomer.getName(),
-                        StrUtil.format(CUSTOMER_NAME_EXISTS.getMsg(), importCustomer.getName()));
-                return;
-            }
-            // 2.1 更新客户信息
-            CrmCustomerDO updateCustomer = BeanUtils.toBean(importCustomer, CrmCustomerDO.class)
-                    .setId(existCustomer.getId());
-            if (StrUtil.isNotBlank(importCustomer.getContactLastContent())) {
-                updateCustomer.setContactLastContent(importCustomer.getContactLastContent().trim())
-                        .setFollowUpStatus(true)
-                        .setContactLastTime(LocalDateTime.now());
-            }
-            if (StrUtil.isNotBlank(excelOwner) && rowOwnerUserId != null
-                    && !Objects.equals(rowOwnerUserId, existCustomer.getOwnerUserId())) {
-                updateCustomer.setOwnerUserId(rowOwnerUserId).setOwnerTime(LocalDateTime.now());
-                if (existCustomer.getOwnerUserId() == null) {
-                    permissionService.createPermission(new CrmPermissionCreateReqBO()
-                            .setBizType(CrmBizTypeEnum.CRM_CUSTOMER.getType())
-                            .setBizId(existCustomer.getId())
-                            .setUserId(rowOwnerUserId)
-                            .setLevel(CrmPermissionLevelEnum.OWNER.getLevel()));
-                } else {
-                    permissionService.transferPermission(new CrmPermissionTransferReqBO(
-                            existCustomer.getOwnerUserId(),
-                            CrmBizTypeEnum.CRM_CUSTOMER.getType(),
-                            existCustomer.getId(),
-                            rowOwnerUserId,
-                            null));
-                }
-            }
-            customerMapper.updateById(updateCustomer);
-            respVO.getUpdateCustomerNames().add(importCustomer.getName());
-            // 2.2 记录操作日志
-            getSelf().importCustomerLog(updateCustomer, true);
         });
         return respVO;
     }
@@ -705,6 +713,15 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
         // 校验客户名称不能为空
         if (StrUtil.isEmptyIfStr(importCustomer.getName())) {
             throw exception(CUSTOMER_CREATE_NAME_NOT_NULL);
+        }
+        if (StrUtil.isNotBlank(importCustomer.getCountryCode()) && importCustomer.getCountryCode().length() > 8) {
+            throw new ServiceException(400, "国家/地区请填写二字码（如 US、DE）");
+        }
+        if (StrUtil.isNotBlank(importCustomer.getDemandProduct()) && importCustomer.getDemandProduct().length() > 255) {
+            throw new ServiceException(400, "需求产品不能超过 255 个字符");
+        }
+        if (StrUtil.isNotBlank(importCustomer.getFormSource()) && importCustomer.getFormSource().length() > 128) {
+            throw new ServiceException(400, "表单来源不能超过 128 个字符");
         }
     }
 
