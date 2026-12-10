@@ -3,18 +3,30 @@
 -- 可重复执行（幂等）。
 SET NAMES utf8mb4;
 
--- 1. 补齐客户标准版套餐（id=200）的 menu_ids（保留原有配置，仅追加缺失的 6 个菜单 ID）
+-- 1. 补齐客户标准版套餐（id=200）的 menu_ids（仅追加缺失的 6 个菜单 ID，保留原有配置）
 UPDATE `system_tenant_package`
-   SET `menu_ids` = (
-     SELECT CAST(JSON_ARRAYAGG(v) AS CHAR)
-       FROM (
-         SELECT DISTINCT jt.v
-           FROM JSON_TABLE(`system_tenant_package`.`menu_ids`, '$[*]' COLUMNS (v BIGINT PATH '$')) jt
-         UNION
-         SELECT 30 UNION SELECT 31 UNION SELECT 32 UNION SELECT 33 UNION SELECT 78 UNION SELECT 79
-       ) merged
-   )
- WHERE `id` = 200 AND `deleted` = b'0' AND JSON_VALID(`menu_ids`);
+   SET `menu_ids` = JSON_ARRAY_APPEND(`menu_ids`, '$', 30)
+ WHERE `id` = 200 AND `deleted` = b'0' AND JSON_VALID(`menu_ids`) AND NOT JSON_CONTAINS(`menu_ids`, '30');
+
+UPDATE `system_tenant_package`
+   SET `menu_ids` = JSON_ARRAY_APPEND(`menu_ids`, '$', 31)
+ WHERE `id` = 200 AND `deleted` = b'0' AND JSON_VALID(`menu_ids`) AND NOT JSON_CONTAINS(`menu_ids`, '31');
+
+UPDATE `system_tenant_package`
+   SET `menu_ids` = JSON_ARRAY_APPEND(`menu_ids`, '$', 32)
+ WHERE `id` = 200 AND `deleted` = b'0' AND JSON_VALID(`menu_ids`) AND NOT JSON_CONTAINS(`menu_ids`, '32');
+
+UPDATE `system_tenant_package`
+   SET `menu_ids` = JSON_ARRAY_APPEND(`menu_ids`, '$', 33)
+ WHERE `id` = 200 AND `deleted` = b'0' AND JSON_VALID(`menu_ids`) AND NOT JSON_CONTAINS(`menu_ids`, '33');
+
+UPDATE `system_tenant_package`
+   SET `menu_ids` = JSON_ARRAY_APPEND(`menu_ids`, '$', 78)
+ WHERE `id` = 200 AND `deleted` = b'0' AND JSON_VALID(`menu_ids`) AND NOT JSON_CONTAINS(`menu_ids`, '78');
+
+UPDATE `system_tenant_package`
+   SET `menu_ids` = JSON_ARRAY_APPEND(`menu_ids`, '$', 79)
+ WHERE `id` = 200 AND `deleted` = b'0' AND JSON_VALID(`menu_ids`) AND NOT JSON_CONTAINS(`menu_ids`, '79');
 
 -- 2. 为所有已有租户的 tenant_admin 角色补齐这 6 个菜单权限
 INSERT INTO `system_role_menu` (`role_id`, `menu_id`, `creator`, `updater`, `deleted`, `tenant_id`)
