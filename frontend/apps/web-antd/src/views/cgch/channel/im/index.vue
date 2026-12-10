@@ -136,8 +136,12 @@ import {
   createWaConversation,
 } from '#/api/channel/whatsapp';
 
+import MessageAudio from './message-audio.vue';
+import MessageContact from './message-contact.vue';
 import MessageImage from './message-image.vue';
+import MessageLocation from './message-location.vue';
 import MessageSticker from './message-sticker.vue';
+import MessageVideo from './message-video.vue';
 import { clipboardImageFiles } from './clipboard-images';
 import type { PendingComposeAttachment } from './script-library-helper';
 import {
@@ -2234,6 +2238,28 @@ function phoneDigits(code: string, phone: string) {
   return `${code}${phone}`.replaceAll(/\D/g, '');
 }
 
+async function startChatFromContact(payload: { digits: string; name: string }) {
+  const accId = current.value?.accountId ?? waAccounts.value[0]?.id;
+  if (!accId) {
+    message.warning('请先绑定可用的 WhatsApp 号码');
+    return;
+  }
+  const to = payload.digits.replaceAll(/\D/g, '');
+  if (to.length < 6 || to.length > 16) {
+    message.warning('名片中的号码格式不正确，请复制后手动发起会话');
+    return;
+  }
+  try {
+    const id = await createWaConversation(accId, to);
+    await loadConversations(true);
+    const conv = conversations.value.find((x) => x.id === id);
+    if (conv) await openConversation(conv);
+    else message.success(`已创建与「${payload.name}」的会话`);
+  } catch {
+    // 全局错误拦截器会提示
+  }
+}
+
 function openNewChat() {
   const selected = accounts.value.find((x) => x.id === accountId.value);
   newForm.accountId = selected && isWa(selected) ? selected.id : waAccounts.value[0]?.id;
@@ -3255,12 +3281,29 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                       v-if="isWa(current) && it.m.type === 'image'"
                       :message="it.m"
                     />
+                    <MessageVideo
+                      v-else-if="isWa(current) && it.m.type === 'video'"
+                      :message="it.m"
+                    />
+                    <MessageAudio
+                      v-else-if="isWa(current) && it.m.type === 'audio'"
+                      :message="it.m"
+                    />
                     <MessageSticker
                       v-else-if="
                         isWa(current) &&
                         (it.m.type === 'sticker' ||
                           it.m.type === 'lottieStickerMessage')
                       "
+                      :message="it.m"
+                    />
+                    <MessageContact
+                      v-else-if="it.m.type === 'contacts'"
+                      :message="it.m"
+                      @start-chat="startChatFromContact"
+                    />
+                    <MessageLocation
+                      v-else-if="it.m.type === 'location'"
                       :message="it.m"
                     />
                     <template v-else-if="MEDIA_LABEL[it.m.type]">
@@ -3356,7 +3399,11 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                       [模板 {{ it.m.templateName }}]
                     </div>
                     <div
-                      v-if="it.m.type !== 'lottieStickerMessage'"
+                      v-if="
+                        it.m.type !== 'lottieStickerMessage' &&
+                        it.m.type !== 'contacts' &&
+                        it.m.type !== 'location'
+                      "
                       class="whitespace-pre-wrap break-words"
                     >
                       {{ it.m.textBody }}

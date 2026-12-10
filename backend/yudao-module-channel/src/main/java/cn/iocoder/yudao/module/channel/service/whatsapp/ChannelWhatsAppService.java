@@ -24,6 +24,8 @@ import cn.iocoder.yudao.module.crm.dal.mysql.customer.CrmCustomerMapper;
 import cn.iocoder.yudao.module.crm.dal.dataobject.clue.CrmClueDO;
 import cn.iocoder.yudao.module.crm.dal.mysql.clue.CrmClueMapper;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import cn.iocoder.yudao.module.channel.service.event.ChannelInboundEvent;
@@ -51,6 +53,7 @@ public class ChannelWhatsAppService {
 
     /** 客服窗口：客户最后一条消息后 24 小时内可发任意内容 */
     public static final int WINDOW_HOURS = 24;
+    private static final ObjectMapper JSON = new ObjectMapper();
     private static final List<String> STATUS_ORDER = List.of(
             ChannelWaMessageDO.STATUS_SENT, ChannelWaMessageDO.STATUS_DELIVERED, ChannelWaMessageDO.STATUS_READ);
 
@@ -865,7 +868,14 @@ public class ChannelWhatsAppService {
                 msg.setTextBody(reply.path("title").asText(null));
             }
             case "reaction" -> msg.setTextBody("回应了表情 " + m.path("reaction").path("emoji").asText(""));
-            default -> msg.setTextBody("[暂不支持的消息类型：" + type + "]");
+            case "contacts" -> msg.setTextBody(serializeContacts(m.path("contacts")));
+            case "order" -> {
+                JsonNode ord = m.path("order");
+                int count = ord.path("product_items").isArray() ? ord.path("product_items").size() : 0;
+                String note = ord.path("text").asText("");
+                msg.setTextBody(StrUtil.isNotBlank(note) ? "[询盘订单] 共 " + count + " 项\n" + note : "[询盘订单] 共 " + count + " 项商品");
+            }
+            default -> msg.setTextBody("[收到一条特殊消息，请在手机 WhatsApp 查看]");
         }
     }
 
@@ -2327,7 +2337,59 @@ public class ChannelWhatsAppService {
         return a == null || (b != null && b.isAfter(a)) ? b : a;
     }
 
+    private static String serializeContacts(JsonNode contactsNode) {
+        com.fasterxml.jackson.databind.node.ArrayNode out = JSON.createArrayNode();
+        if (contactsNode != null && contactsNode.isArray()) {
+            for (JsonNode c : contactsNode) {
+                ObjectNode item = out.addObject();
+                String name = StrUtil.blankToDefault(
+                        c.path("name").path("formatted_name").asText(null),
+                        StrUtil.blankToDefault(c.path("name").path("first_name").asText(null), "联系人"));
+                item.put("name", name);
+                String org = c.path("org").path("company").asText("");
+                if (StrUtil.isNotBlank(org)) {
+                    item.put("org", org);
+                }
+                com.fasterxml.jackson.databind.node.ArrayNode phones = item.putArray("phones");
+                JsonNode pArr = c.path("phones");
+                if (pArr.isArray()) {
+                    for (JsonNode p : pArr) {
+                        String phone = StrUtil.trimToEmpty(p.path("phone").asText(""));
+                        String waId = StrUtil.trimToEmpty(p.path("wa_id").asText(""));
+                        if (StrUtil.isNotBlank(phone) || StrUtil.isNotBlank(waId)) {
+                            ObjectNode po = phones.addObject();
+                            po.put("phone", StrUtil.blankToDefault(phone, "+" + waId));
+                            if (StrUtil.isNotBlank(waId)) {
+                                po.put("waId", waId);
+                            }
+                        }
+                    }
+                }
+                JsonNode eArr = c.path("emails");
+                if (eArr.isArray() && !eArr.isEmpty()) {
+                    String email = eArr.get(0).path("email").asText("");
+                    if (StrUtil.isNotBlank(email)) {
+                        item.put("email", email);
+                    }
+                }
+            }
+        }
+        return out.toString();
+    }
+
     private static String preview(ChannelWaMessageDO m) {
+        if ("contacts".equals(m.getType()) && StrUtil.isNotBlank(m.getTextBody())) {
+            try {
+                JsonNode arr = JSON.readTree(m.getTextBody());
+                if (arr.isArray() && !arr.isEmpty()) {
+                    String first = arr.get(0).path("name").asText("联系人");
+                    return arr.size() > 1 ? "[名片] " + first + " 等 " + arr.size() + " 人" : "[名片] " + first;
+                }
+            } catch (Exception ignored) {
+                // fall through
+            }
+            return "[名片]";
+        }
         String t = StrUtil.isNotBlank(m.getTextBody()) ? m.getTextBody() : "[" + m.getType() + "]";
         return StrUtil.maxLength(t.replaceAll("\\s+", " "), 120);
     }

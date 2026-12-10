@@ -882,10 +882,11 @@ public class ChannelEvolutionService {
         return d.length() >= 6 && d.chars().allMatch(Character::isDigit);
     }
 
-    /** 阅后即焚、限时消息、动态贴纸等外层包装里取出真正的消息 */
+    /** 阅后即焚、限时消息、动态贴纸、评论/艾特包装等外层壳里取出真正的消息 */
     private static final java.util.List<String> WRAPPERS = java.util.List.of("ephemeralMessage", "viewOnceMessage",
             "viewOnceMessageV2", "viewOnceMessageV2Extension", "documentWithCaptionMessage", "editedMessage",
-            "lottieStickerMessage");
+            "lottieStickerMessage", "associatedChildMessage", "botInvokeMessage", "groupMentionedMessage",
+            "commentMessage");
 
     /** Evolution（Baileys）消息转成 Meta 消息结构；不需要入库的消息（协议消息、投票等）返回 null */
     static ObjectNode toMeta(JsonNode d, String customer) {
@@ -921,8 +922,12 @@ public class ChannelEvolutionService {
         switch (type) {
             case "conversation", "extendedTextMessage" -> text(o, StrUtil.blankToDefault(msg.path("conversation").asText(null),
                     msg.path("extendedTextMessage").path("text").asText("")));
-            case "imageMessage", "videoMessage", "audioMessage", "documentMessage", "stickerMessage", "lottieStickerMessage" -> {
-                String kind = "lottieStickerMessage".equals(type) ? "sticker" : type.replace("Message", "");
+            case "imageMessage", "videoMessage", "ptvMessage", "audioMessage", "documentMessage", "stickerMessage", "lottieStickerMessage" -> {
+                String kind = switch (type) {
+                    case "lottieStickerMessage" -> "sticker";
+                    case "ptvMessage" -> "video";
+                    default -> type.replace("Message", "");
+                };
                 JsonNode src = msg.path(type);
                 ObjectNode media = o.putObject(kind);
                 media.put("id", "evo:" + id);
@@ -950,8 +955,23 @@ public class ChannelEvolutionService {
                 o.put("type", "reaction");
                 o.putObject("reaction").put("emoji", msg.path("reactionMessage").path("text").asText(""));
             }
-            case "contactMessage" -> text(o, "[名片] " + msg.path("contactMessage").path("displayName").asText(""));
-            case "contactsArrayMessage" -> text(o, "[名片] " + msg.path("contactsArrayMessage").path("displayName").asText(""));
+            case "contactMessage" -> {
+                o.put("type", "contacts");
+                com.fasterxml.jackson.databind.node.ArrayNode arr = o.putArray("contacts");
+                arr.add(parseVcardContact(msg.path("contactMessage")));
+            }
+            case "contactsArrayMessage" -> {
+                o.put("type", "contacts");
+                com.fasterxml.jackson.databind.node.ArrayNode arr = o.putArray("contacts");
+                JsonNode list = msg.path("contactsArrayMessage").path("contacts");
+                if (list.isArray() && !list.isEmpty()) {
+                    for (JsonNode c : list) {
+                        arr.add(parseVcardContact(c));
+                    }
+                } else {
+                    arr.add(parseVcardContact(msg.path("contactsArrayMessage")));
+                }
+            }
             case "buttonsResponseMessage" -> text(o, msg.path(type).path("selectedDisplayText").asText(""));
             case "templateButtonReplyMessage" -> text(o, msg.path(type).path("selectedDisplayText").asText(""));
             case "listResponseMessage" -> text(o, msg.path(type).path("title").asText(""));
@@ -972,16 +992,177 @@ public class ChannelEvolutionService {
             case "placeholderMessage" -> text(o, PLACEHOLDER_TEXT);
             case "interactiveResponseMessage" -> text(o, StrUtil.blankToDefault(
                     msg.path(type).path("body").path("text").asText(null), "[互动回复]"));
+            // 投票消息
+            case "pollCreationMessage", "pollCreationMessageV2", "pollCreationMessageV3" -> {
+                JsonNode poll = msg.path(type);
+                String title = StrUtil.blankToDefault(poll.path("name").asText(null), "投票");
+                java.util.List<String> opts = new java.util.ArrayList<>();
+                JsonNode optArr = poll.path("options");
+                if (optArr.isArray()) {
+                    for (JsonNode opt : optArr) {
+                        String name = opt.path("optionName").asText("");
+                        if (StrUtil.isNotBlank(name)) {
+                            opts.add(name);
+                        }
+                    }
+                }
+                text(o, opts.isEmpty() ? "[投票] " + title : "[投票] " + title + "\n选项：" + String.join(" / ", opts));
+            }
+            // WhatsApp Business 商品目录卡片
+            case "productMessage" -> {
+                JsonNode prod = msg.path(type).path("product");
+                String title = StrUtil.blankToDefault(prod.path("title").asText(null), "商品");
+                String currency = prod.path("currencyCode").asText("");
+                long amt1000 = prod.path("priceAmount1000").asLong(0);
+                String price = amt1000 > 0 ? String.format(" %s %.2f", currency, amt1000 / 1000.0).trim() : "";
+                String desc = StrUtil.trimToEmpty(prod.path("description").asText(""));
+                StringBuilder sb = new StringBuilder("[商品] ").append(title);
+                if (StrUtil.isNotBlank(price)) {
+                    sb.append("（").append(price).append("）");
+                }
+                if (StrUtil.isNotBlank(desc)) {
+                    sb.append("\n").append(StrUtil.maxLength(desc, 160));
+                }
+                text(o, sb.toString());
+            }
+            // WhatsApp Business 购物车询盘订单
+            case "orderMessage" -> {
+                JsonNode ord = msg.path(type);
+                int count = ord.path("itemCount").asInt(0);
+                String currency = ord.path("totalCurrencyCode").asText("");
+                long amt1000 = ord.path("totalAmount1000").asLong(0);
+                String msgText = StrUtil.trimToEmpty(ord.path("message").asText(""));
+                StringBuilder sb = new StringBuilder("[询盘订单]");
+                if (count > 0) {
+                    sb.append(" 共 ").append(count).append(" 件商品");
+                }
+                if (amt1000 > 0) {
+                    sb.append("，合计 ").append(StrUtil.blankToDefault(currency, "")).append(String.format(" %.2f", amt1000 / 1000.0));
+                }
+                if (StrUtil.isNotBlank(msgText)) {
+                    sb.append("\n").append(msgText);
+                }
+                text(o, sb.toString());
+            }
+            // 群聊邀请卡片
+            case "groupInviteMessage" -> {
+                JsonNode inv = msg.path(type);
+                String gName = StrUtil.blankToDefault(inv.path("groupName").asText(null), "WhatsApp 群聊");
+                String code = inv.path("inviteCode").asText("");
+                String cap = StrUtil.trimToEmpty(inv.path("caption").asText(""));
+                StringBuilder sb = new StringBuilder("[群聊邀请] ").append(gName);
+                if (StrUtil.isNotBlank(cap)) {
+                    sb.append("\n").append(cap);
+                }
+                if (StrUtil.isNotBlank(code)) {
+                    sb.append("\nhttps://chat.whatsapp.com/").append(code);
+                }
+                text(o, sb.toString());
+            }
+            // 日历日程 / 会议邀请
+            case "eventMessage" -> {
+                JsonNode ev = msg.path(type);
+                String name = StrUtil.blankToDefault(ev.path("name").asText(null), "日程邀请");
+                String desc = StrUtil.trimToEmpty(ev.path("description").asText(""));
+                String loc = StrUtil.trimToEmpty(ev.path("location").path("name").asText(""));
+                StringBuilder sb = new StringBuilder("[日程] ").append(name);
+                if (StrUtil.isNotBlank(loc)) {
+                    sb.append("\n地点：").append(loc);
+                }
+                if (StrUtil.isNotBlank(desc)) {
+                    sb.append("\n").append(desc);
+                }
+                text(o, sb.toString());
+            }
+            // 语音 / 视频通话记录
+            case "call", "callLogMesssage", "callLogMessage", "bcallMessage" -> text(o, "[语音/视频通话]");
+            // 纯协议、相册头、加密回执类消息：静默忽略，不产生空白或报错气泡
             case "protocolMessage", "senderKeyDistributionMessage", "messageContextInfo", "pollUpdateMessage",
-                 "keepInChatMessage", "pinInChatMessage", "unknown", "" -> {
+                 "keepInChatMessage", "pinInChatMessage", "albumMessage", "encReactionMessage",
+                 "encEventResponseMessage", "eventResponseMessage", "statusMentionMessage",
+                 "requestPhoneNumberMessage", "sharePhoneNumberMessage", "unknown", "" -> {
                 return null;
             }
-            default -> o.put("type", type);
+            default -> {
+                // 兜底：若未知消息类型内部含常见文本字段则尽量提取，避免直接报错
+                JsonNode raw = msg.path(type);
+                String fallback = StrUtil.blankToDefault(raw.path("text").asText(null),
+                        StrUtil.blankToDefault(raw.path("caption").asText(null),
+                                StrUtil.blankToDefault(raw.path("title").asText(null),
+                                        raw.path("body").path("text").asText(null))));
+                if (StrUtil.isNotBlank(fallback)) {
+                    text(o, fallback);
+                } else {
+                    o.put("type", type);
+                }
+            }
         }
         return o;
     }
 
     static final String PLACEHOLDER_TEXT = "[这条消息在电脑端看不到，请在手机 WhatsApp 上查看]";
+
+    /** 解析 WhatsApp contactMessage / contactsArrayMessage 里的 vCard，转换为标准 Meta contacts 结构 */
+    private static ObjectNode parseVcardContact(JsonNode src) {
+        ObjectNode contact = JSON.createObjectNode();
+        String displayName = StrUtil.trimToEmpty(src.path("displayName").asText(""));
+        String vcard = src.path("vcard").asText("");
+        String fn = "";
+        String org = "";
+        com.fasterxml.jackson.databind.node.ArrayNode phones = contact.putArray("phones");
+        com.fasterxml.jackson.databind.node.ArrayNode emails = contact.putArray("emails");
+        java.util.Set<String> seenPhones = new java.util.LinkedHashSet<>();
+
+        if (StrUtil.isNotBlank(vcard)) {
+            // 展开 vCard 折行（CRLF/LF 后跟空格或 Tab）
+            String unfolded = vcard.replaceAll("\\r?\\n[ \\t]", "");
+            for (String rawLine : unfolded.split("\\r?\\n")) {
+                int colon = rawLine.indexOf(':');
+                if (colon <= 0) {
+                    continue;
+                }
+                String left = rawLine.substring(0, colon).trim();
+                String val = rawLine.substring(colon + 1).trim();
+                if (val.isEmpty()) {
+                    continue;
+                }
+                // 去掉 item1. / item2. 等 iOS/WhatsApp 分组前缀
+                String upperLeft = left.toUpperCase();
+                int dot = upperLeft.indexOf('.');
+                String propFull = dot >= 0 ? upperLeft.substring(dot + 1) : upperLeft;
+                String propName = propFull.contains(";") ? propFull.substring(0, propFull.indexOf(';')) : propFull;
+
+                if ("FN".equals(propName) && fn.isEmpty()) {
+                    fn = val;
+                } else if ("ORG".equals(propName) && org.isEmpty()) {
+                    org = val.replaceAll(";+$", "").replace(';', ' ').trim();
+                } else if ("EMAIL".equals(propName)) {
+                    emails.addObject().put("email", val);
+                } else if ("TEL".equals(propName)) {
+                    String waid = "";
+                    java.util.regex.Matcher wm = java.util.regex.Pattern.compile("(?i)waid=([0-9]+)").matcher(left);
+                    if (wm.find()) {
+                        waid = wm.group(1);
+                    }
+                    String digits = val.replaceAll("[^0-9]", "");
+                    String key = StrUtil.blankToDefault(waid, digits);
+                    if (StrUtil.isNotBlank(key) && seenPhones.add(key)) {
+                        ObjectNode p = phones.addObject();
+                        p.put("phone", val);
+                        if (StrUtil.isNotBlank(waid)) {
+                            p.put("wa_id", waid);
+                        }
+                    }
+                }
+            }
+        }
+        String finalName = StrUtil.blankToDefault(displayName, StrUtil.blankToDefault(fn, "联系人"));
+        contact.putObject("name").put("formatted_name", finalName);
+        if (StrUtil.isNotBlank(org)) {
+            contact.putObject("org").put("company", org);
+        }
+        return contact;
+    }
 
     private static void text(ObjectNode o, String body) {
         o.put("type", "text");
