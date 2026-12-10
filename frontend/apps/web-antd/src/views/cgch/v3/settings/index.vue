@@ -39,6 +39,7 @@ const groups: HubGroup[] = [
         label: '消息分流设置',
         icon: 'lucide:git-branch',
         load: () => import('./routing.vue'),
+        codes: ['channel:ai:config'],
       },
     ],
   },

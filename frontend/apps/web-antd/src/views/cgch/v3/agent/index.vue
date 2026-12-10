@@ -9,6 +9,7 @@ import type { ChannelAiApi } from '#/api/channel/ai';
 import { computed, defineAsyncComponent, markRaw, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
+import { useAccess } from '@vben/access';
 import { IconifyIcon } from '@vben/icons';
 import { useUserStore } from '@vben/stores';
 
@@ -41,10 +42,25 @@ defineOptions({ name: 'CgchV3Agent' });
 const route = useRoute();
 const router = useRouter();
 const userStore = useUserStore();
+const { hasAccessByCodes } = useAccess();
 const { aiHealth } = useTenantAiStatus();
 /** 仅租户管理员 / 平台超级管理员可配置公司大模型、背调模型与企业知识库；普通成员自动共用管理员配置的 AI */
 const isAiAdmin = computed(() =>
   (userStore.userRoles ?? []).some((r) => r === 'tenant_admin' || r === 'super_admin'),
+);
+/** 是否有权使用个人 AI 长期记忆与模拟测试（如纯运营角色未开通 AI 权限时避免 403） */
+const canUsePersonalAi = computed(
+  () =>
+    isAiAdmin.value ||
+    hasAccessByCodes([
+      'channel:wa-message:send',
+      'channel:mail-message:send',
+      'channel:ai:knowledge',
+      'channel:ai:draft',
+    ]),
+);
+const canTestAiReply = computed(
+  () => isAiAdmin.value || hasAccessByCodes(['channel:ai:draft']),
 );
 const mobileTestOpen = ref(false);
 
@@ -768,7 +784,19 @@ function goStep(key: string) {
         </div>
       </div>
       <div class="agent__view">
-        <Transition name="agent-stage" mode="out-in">
+        <div
+          v-if="!canUsePersonalAi"
+          class="flex h-full min-h-[260px] flex-col items-center justify-center gap-2 rounded-2xl border border-black/[0.06] bg-white/80 p-8 text-center"
+        >
+          <IconifyIcon icon="lucide:lock" class="size-7 text-[#86868B]" />
+          <div class="text-[14px] font-semibold text-[#1D1D1F]">
+            当前角色暂未开启 AI 助手权限
+          </div>
+          <p class="m-0 max-w-sm text-[12.5px] text-[#6E6E73]">
+            如需使用个人 AI 调教或对话模拟，请联系公司管理员在「设置 → 成员与角色」中开启对应权限。
+          </p>
+        </div>
+        <Transition v-else name="agent-stage" mode="out-in">
           <KeepAlive :max="5">
             <component :is="step.view" :key="step.key" />
           </KeepAlive>
@@ -777,6 +805,7 @@ function goStep(key: string) {
 
       <!-- 窄屏悬浮模拟测试按钮 -->
       <button
+        v-if="canTestAiReply"
         type="button"
         class="agent__fab"
         @click="mobileTestOpen = true"
@@ -787,13 +816,14 @@ function goStep(key: string) {
     </section>
 
     <!-- 右侧实时对话模拟器 -->
-    <aside class="agent__test">
+    <aside v-if="canTestAiReply" class="agent__test">
       <TestChat
         :suggestions="SUGGESTIONS[step.key] ?? SUGGESTIONS.knowledge!"
       />
     </aside>
 
     <Drawer
+      v-if="canTestAiReply"
       v-model:open="mobileTestOpen"
       title="实时对话效果预览"
       width="360"

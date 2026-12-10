@@ -130,6 +130,9 @@ const isAdminRole = computed(() =>
     ['crm_admin', 'super_admin', 'tenant_admin'].includes(r),
   ),
 );
+const canCreateCustomer = computed(
+  () => isAdminRole.value || hasAccessByCodes(['crm:customer:create']),
+);
 const canImportCustomer = computed(
   () => isAdminRole.value || hasAccessByCodes(['crm:customer:import']),
 );
@@ -1416,7 +1419,7 @@ watch(
     }
     else if (q.tab === 'order') mainTab.value = 'order';
     else if (q.tab === 'pipeline' || q.tab === 'customer' || q.tab === undefined) mainTab.value = 'pipeline';
-    else if (q.tab === 'settings') settingsOpen.value = true;
+    else if (q.tab === 'settings' && isAdminRole.value) settingsOpen.value = true;
     else if (q.tab === 'agenda') {
       mainTab.value = 'pipeline';
       quickChip.value = 'due';
@@ -1585,6 +1588,7 @@ onBeforeUnmount(() => {
           </button>
 
           <button
+            v-if="canCreateCustomer"
             type="button"
             class="wb-primary-btn"
             @click="openCreateCustomerModal"
