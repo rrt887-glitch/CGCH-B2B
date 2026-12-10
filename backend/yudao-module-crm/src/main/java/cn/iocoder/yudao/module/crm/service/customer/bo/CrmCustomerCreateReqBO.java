@@ -128,6 +128,10 @@ public class CrmCustomerCreateReqBO {
     private String website;
     /** WhatsApp 号码 */
     private String whatsapp;
+    /** 需求产品 */
+    private String demandProduct;
+    /** 表单来源 */
+    private String formSource;
     /** 客户分组 */
     private Long groupId;
     /** 标签 */

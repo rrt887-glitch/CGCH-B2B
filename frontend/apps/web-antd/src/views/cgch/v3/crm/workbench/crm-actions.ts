@@ -89,7 +89,7 @@ export function buildSafeCustomerPayload(
   };
 }
 
-/** 更新客户 4 格商务黑板（合并写回 customer.remark） */
+/** 更新客户交易备忘（合并写回 customer.remark，产品同步写回 demandProduct） */
 export async function saveCustomerDealBoard(
   customer: Record<string, any>,
   boardPatch: Partial<DealBoard>,
@@ -100,9 +100,16 @@ export async function saveCustomerDealBoard(
     ...boardPatch,
   };
   const nextRemark = serializeDealBoard(nextBoard, current.collisionHint);
-  const payload = buildSafeCustomerPayload(customer, { remark: nextRemark });
+  const extraPatch: Record<string, any> = { remark: nextRemark };
+  if (boardPatch.productQty !== undefined) {
+    extraPatch.demandProduct = boardPatch.productQty.trim() || undefined;
+  }
+  const payload = buildSafeCustomerPayload(customer, extraPatch);
   await updateCustomer(payload as any);
   customer.remark = nextRemark;
+  if (boardPatch.productQty !== undefined) {
+    customer.demandProduct = extraPatch.demandProduct;
+  }
   return nextRemark;
 }
 

@@ -76,6 +76,7 @@ import {
 import { requestClient } from '#/api/request';
 import {
   levelLabel,
+  sourceLabel,
   stageLabel,
   stageOptions,
 } from '#/views/cgch/v3/crm/components/shared';
@@ -823,7 +824,7 @@ function openImBoardEdit(open: boolean) {
     const b = parseDealBoard(customer.value.remark);
     imBoardForm.currency = b.currency || 'USD';
     imBoardForm.amount = b.amount;
-    imBoardForm.productQty = b.productQty || '';
+    imBoardForm.productQty = (customer.value as any).demandProduct || b.productQty || '';
     imBoardForm.quoteTerms = b.quoteTerms || '';
     imBoardForm.sampleInfo = b.sampleInfo || '';
   }
@@ -840,7 +841,7 @@ async function saveImBoard() {
       sampleInfo: imBoardForm.sampleInfo,
     });
     imBoardOpen.value = false;
-    message.success('已同步至客户商务黑板');
+    message.success('已同步至客户资料');
   } finally {
     imBoardSaving.value = false;
   }
@@ -4336,6 +4337,18 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                 {{ customer.email }}
               </span>
             </div>
+            <div v-if="(customer as any)?.source" class="im-info-row">
+              <span class="im-info-label">线索来源</span>
+              <span class="truncate text-[12.5px] font-medium text-[#1D1D1F]">
+                {{ sourceLabel((customer as any).source) }}
+              </span>
+            </div>
+            <div v-if="(customer as any)?.formSource" class="im-info-row">
+              <span class="im-info-label">表单来源</span>
+              <span class="truncate text-[12.5px] font-medium text-[#1D1D1F]">
+                {{ (customer as any).formSource }}
+              </span>
+            </div>
             <div class="im-info-row">
               <span class="im-info-label">下次跟进</span>
               <span
@@ -4417,7 +4430,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                     <Input
                       v-model:value="imBoardForm.productQty"
                       size="small"
-                      placeholder="意向产品与数量，如 2000 pcs"
+                      placeholder="需求产品，如：激光生发帽 T1 500台"
                     />
                     <Input
                       v-model:value="imBoardForm.quoteTerms"
@@ -4459,6 +4472,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
             <div
               v-if="
                 customerBoard.amount ||
+                (customer as any)?.demandProduct ||
                 customerBoard.productQty ||
                 customerBoard.quoteTerms ||
                 customerBoard.sampleInfo
@@ -4468,8 +4482,8 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
               <div v-if="customerBoard.amount" class="font-bold text-[#0071E3]">
                 预估单值：{{ formatDealMoney(customerBoard.amount, customerBoard.currency) }}
               </div>
-              <div v-if="customerBoard.productQty" class="truncate">
-                产品数量：{{ customerBoard.productQty }}
+              <div v-if="(customer as any)?.demandProduct || customerBoard.productQty" class="truncate">
+                需求产品：{{ (customer as any)?.demandProduct || customerBoard.productQty }}
               </div>
               <div v-if="customerBoard.quoteTerms" class="truncate">
                 最新报价：{{ customerBoard.quoteTerms }}
@@ -4479,7 +4493,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
               </div>
             </div>
             <div v-else class="text-[11.5px] text-[#8E8E93]">
-              聊天中确认的产品、数量与报价可随时记入黑板。
+              聊天中确认的需求产品与报价可随时记录，自动同步至客户档案。
             </div>
           </div>
 
