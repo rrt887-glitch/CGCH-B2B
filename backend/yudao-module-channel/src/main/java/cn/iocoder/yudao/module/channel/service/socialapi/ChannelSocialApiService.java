@@ -16,6 +16,8 @@ import cn.iocoder.yudao.module.channel.dal.mysql.whatsapp.ChannelWaConversationM
 import cn.iocoder.yudao.module.channel.dal.mysql.whatsapp.ChannelWaMessageMapper;
 import cn.iocoder.yudao.module.channel.framework.socialapi.ChannelSocialApiProperties;
 import cn.iocoder.yudao.module.channel.service.event.ChannelInboundEvent;
+import cn.iocoder.yudao.module.system.dal.dataobject.tenant.TenantDO;
+import cn.iocoder.yudao.module.system.service.tenant.TenantService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -59,6 +61,8 @@ public class ChannelSocialApiService {
     private StringRedisTemplate stringRedisTemplate;
     @Resource
     private ApplicationEventPublisher eventPublisher;
+    @Resource
+    private TenantService tenantService;
 
     public boolean enabled() {
         return props.ready();
@@ -102,20 +106,42 @@ public class ChannelSocialApiService {
         return m;
     }
 
+    private String resolveBrandName(Long tenantId) {
+        try {
+            TenantDO tenant = tenantService.getTenant(tenantId);
+            if (tenant != null && StrUtil.isNotBlank(tenant.getName())) {
+                return StrUtil.maxLength(StrUtil.trim(tenant.getName()), 120);
+            }
+        } catch (Exception e) {
+            log.warn("[resolveBrandName][查询租户 {} 名称失败，回退默认名] {}", tenantId, e.getMessage());
+        }
+        return "tenant-" + tenantId;
+    }
+
     private String ensureBrand(Long tenantId) {
+        String desiredName = resolveBrandName(tenantId);
         ChannelSocialApiBrandDO saved = brandMapper.selectById(tenantId);
         if (saved != null && StrUtil.isNotBlank(saved.getBrandId())) {
             // 校验品牌在 SocialAPI 侧是否还存在（后台手动删除、账号切换都会让它失效）
             try {
                 JsonNode list = SocialApiClient.listBrands(props);
-                boolean exists = false;
+                JsonNode matched = null;
                 for (JsonNode b : list.path("data")) {
                     if (saved.getBrandId().equals(b.path("id").asText())) {
-                        exists = true;
+                        matched = b;
                         break;
                     }
                 }
-                if (exists) {
+                if (matched != null) {
+                    String currentName = StrUtil.trim(matched.path("name").asText(""));
+                    if (currentName.equals("tenant-" + tenantId) && !desiredName.equals(currentName)) {
+                        try {
+                            SocialApiClient.updateBrand(props, saved.getBrandId(), desiredName);
+                            log.info("[ensureBrand][已将 SocialAPI 品牌 {} 重命名为「{}」]", saved.getBrandId(), desiredName);
+                        } catch (Exception ignored) {
+                            // SocialAPI 侧不支持或暂不可改名时静默保留原名，不影响授权流程
+                        }
+                    }
                     return saved.getBrandId();
                 }
                 log.warn("[ensureBrand][本地记录的品牌 {} 在 SocialAPI 已不存在，重新创建]", saved.getBrandId());
@@ -125,7 +151,7 @@ public class ChannelSocialApiService {
                 return saved.getBrandId();
             }
         }
-        String brandId = SocialApiClient.createBrand(props, "tenant-" + tenantId);
+        String brandId = SocialApiClient.createBrand(props, desiredName);
         if (StrUtil.isBlank(brandId)) {
             throw new IllegalStateException("SocialAPI 创建品牌失败");
         }
