@@ -2318,6 +2318,21 @@ public class ChannelWhatsAppService {
         if (StrUtil.isBlank(target.getProfileName()) && StrUtil.isNotBlank(lid.getProfileName())) {
             upd.setProfileName(lid.getProfileName());
         }
+        if (StrUtil.isBlank(target.getRemarkName()) && StrUtil.isNotBlank(lid.getRemarkName())) {
+            upd.setRemarkName(lid.getRemarkName());
+        }
+        if (target.getCustomerId() == null && lid.getCustomerId() != null) {
+            upd.setCustomerId(lid.getCustomerId());
+        }
+        if (target.getClueId() == null && lid.getClueId() != null) {
+            upd.setClueId(lid.getClueId());
+        }
+        if (Boolean.TRUE.equals(lid.getStarred())) {
+            upd.setStarred(true);
+        }
+        if (Boolean.TRUE.equals(lid.getTeamPublic())) {
+            upd.setTeamPublic(true);
+        }
         if (StrUtil.isBlank(target.getAvatarUrl()) && StrUtil.isNotBlank(lid.getAvatarUrl())) {
             upd.setAvatarUrl(lid.getAvatarUrl()).setAvatarKey(lid.getAvatarKey()).setAvatarTime(lid.getAvatarTime());
         }

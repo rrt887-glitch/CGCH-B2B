@@ -827,8 +827,8 @@ public class ChannelEvolutionService {
                 whatsAppService.evolutionInbound(a, m, group ? null : pushName(d));
             }
             ChannelWaConversationDO conv = conversationMapper.selectByAccountIdAndWaId(a.getId(), ChannelWhatsAppService.waKey(customer));
-            if (conv != null && conv.getAvatarTime() == null && !fromMe) {
-                avatarSoon(a); // 新客户：稍后取头像
+            if (conv != null && !group && (conv.getAvatarTime() == null || StrUtil.isBlank(conv.getProfileName()))) {
+                avatarSoon(a); // 新会话（含手机端主动外发）：90 秒后补齐头像、昵称与 @lid 号码映射
             }
             if (group && conv != null && StrUtil.isBlank(conv.getProfileName())) {
                 groupNamesSoon(a); // 新群：稍后取群名称
