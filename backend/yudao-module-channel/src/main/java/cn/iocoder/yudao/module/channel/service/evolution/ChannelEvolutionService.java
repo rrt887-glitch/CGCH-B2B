@@ -882,10 +882,11 @@ public class ChannelEvolutionService {
         return d.length() >= 6 && d.chars().allMatch(Character::isDigit);
     }
 
-    /** 阅后即焚、限时消息、动态贴纸等外层包装里取出真正的消息 */
+    /** 阅后即焚、限时消息、动态贴纸、评论/艾特包装等外层壳里取出真正的消息 */
     private static final java.util.List<String> WRAPPERS = java.util.List.of("ephemeralMessage", "viewOnceMessage",
             "viewOnceMessageV2", "viewOnceMessageV2Extension", "documentWithCaptionMessage", "editedMessage",
-            "lottieStickerMessage");
+            "lottieStickerMessage", "associatedChildMessage", "botInvokeMessage", "groupMentionedMessage",
+            "commentMessage");
 
     /** Evolution（Baileys）消息转成 Meta 消息结构；不需要入库的消息（协议消息、投票等）返回 null */
     static ObjectNode toMeta(JsonNode d, String customer) {
@@ -921,8 +922,12 @@ public class ChannelEvolutionService {
         switch (type) {
             case "conversation", "extendedTextMessage" -> text(o, StrUtil.blankToDefault(msg.path("conversation").asText(null),
                     msg.path("extendedTextMessage").path("text").asText("")));
-            case "imageMessage", "videoMessage", "audioMessage", "documentMessage", "stickerMessage", "lottieStickerMessage" -> {
-                String kind = "lottieStickerMessage".equals(type) ? "sticker" : type.replace("Message", "");
+            case "imageMessage", "videoMessage", "ptvMessage", "audioMessage", "documentMessage", "stickerMessage", "lottieStickerMessage" -> {
+                String kind = switch (type) {
+                    case "lottieStickerMessage" -> "sticker";
+                    case "ptvMessage" -> "video";
+                    default -> type.replace("Message", "");
+                };
                 JsonNode src = msg.path(type);
                 ObjectNode media = o.putObject(kind);
                 media.put("id", "evo:" + id);
@@ -987,11 +992,110 @@ public class ChannelEvolutionService {
             case "placeholderMessage" -> text(o, PLACEHOLDER_TEXT);
             case "interactiveResponseMessage" -> text(o, StrUtil.blankToDefault(
                     msg.path(type).path("body").path("text").asText(null), "[互动回复]"));
+            // 投票消息
+            case "pollCreationMessage", "pollCreationMessageV2", "pollCreationMessageV3" -> {
+                JsonNode poll = msg.path(type);
+                String title = StrUtil.blankToDefault(poll.path("name").asText(null), "投票");
+                java.util.List<String> opts = new java.util.ArrayList<>();
+                JsonNode optArr = poll.path("options");
+                if (optArr.isArray()) {
+                    for (JsonNode opt : optArr) {
+                        String name = opt.path("optionName").asText("");
+                        if (StrUtil.isNotBlank(name)) {
+                            opts.add(name);
+                        }
+                    }
+                }
+                text(o, opts.isEmpty() ? "[投票] " + title : "[投票] " + title + "\n选项：" + String.join(" / ", opts));
+            }
+            // WhatsApp Business 商品目录卡片
+            case "productMessage" -> {
+                JsonNode prod = msg.path(type).path("product");
+                String title = StrUtil.blankToDefault(prod.path("title").asText(null), "商品");
+                String currency = prod.path("currencyCode").asText("");
+                long amt1000 = prod.path("priceAmount1000").asLong(0);
+                String price = amt1000 > 0 ? String.format(" %s %.2f", currency, amt1000 / 1000.0).trim() : "";
+                String desc = StrUtil.trimToEmpty(prod.path("description").asText(""));
+                StringBuilder sb = new StringBuilder("[商品] ").append(title);
+                if (StrUtil.isNotBlank(price)) {
+                    sb.append("（").append(price).append("）");
+                }
+                if (StrUtil.isNotBlank(desc)) {
+                    sb.append("\n").append(StrUtil.maxLength(desc, 160));
+                }
+                text(o, sb.toString());
+            }
+            // WhatsApp Business 购物车询盘订单
+            case "orderMessage" -> {
+                JsonNode ord = msg.path(type);
+                int count = ord.path("itemCount").asInt(0);
+                String currency = ord.path("totalCurrencyCode").asText("");
+                long amt1000 = ord.path("totalAmount1000").asLong(0);
+                String msgText = StrUtil.trimToEmpty(ord.path("message").asText(""));
+                StringBuilder sb = new StringBuilder("[询盘订单]");
+                if (count > 0) {
+                    sb.append(" 共 ").append(count).append(" 件商品");
+                }
+                if (amt1000 > 0) {
+                    sb.append("，合计 ").append(StrUtil.blankToDefault(currency, "")).append(String.format(" %.2f", amt1000 / 1000.0));
+                }
+                if (StrUtil.isNotBlank(msgText)) {
+                    sb.append("\n").append(msgText);
+                }
+                text(o, sb.toString());
+            }
+            // 群聊邀请卡片
+            case "groupInviteMessage" -> {
+                JsonNode inv = msg.path(type);
+                String gName = StrUtil.blankToDefault(inv.path("groupName").asText(null), "WhatsApp 群聊");
+                String code = inv.path("inviteCode").asText("");
+                String cap = StrUtil.trimToEmpty(inv.path("caption").asText(""));
+                StringBuilder sb = new StringBuilder("[群聊邀请] ").append(gName);
+                if (StrUtil.isNotBlank(cap)) {
+                    sb.append("\n").append(cap);
+                }
+                if (StrUtil.isNotBlank(code)) {
+                    sb.append("\nhttps://chat.whatsapp.com/").append(code);
+                }
+                text(o, sb.toString());
+            }
+            // 日历日程 / 会议邀请
+            case "eventMessage" -> {
+                JsonNode ev = msg.path(type);
+                String name = StrUtil.blankToDefault(ev.path("name").asText(null), "日程邀请");
+                String desc = StrUtil.trimToEmpty(ev.path("description").asText(""));
+                String loc = StrUtil.trimToEmpty(ev.path("location").path("name").asText(""));
+                StringBuilder sb = new StringBuilder("[日程] ").append(name);
+                if (StrUtil.isNotBlank(loc)) {
+                    sb.append("\n地点：").append(loc);
+                }
+                if (StrUtil.isNotBlank(desc)) {
+                    sb.append("\n").append(desc);
+                }
+                text(o, sb.toString());
+            }
+            // 语音 / 视频通话记录
+            case "call", "callLogMesssage", "callLogMessage", "bcallMessage" -> text(o, "[语音/视频通话]");
+            // 纯协议、相册头、加密回执类消息：静默忽略，不产生空白或报错气泡
             case "protocolMessage", "senderKeyDistributionMessage", "messageContextInfo", "pollUpdateMessage",
-                 "keepInChatMessage", "pinInChatMessage", "unknown", "" -> {
+                 "keepInChatMessage", "pinInChatMessage", "albumMessage", "encReactionMessage",
+                 "encEventResponseMessage", "eventResponseMessage", "statusMentionMessage",
+                 "requestPhoneNumberMessage", "sharePhoneNumberMessage", "unknown", "" -> {
                 return null;
             }
-            default -> o.put("type", type);
+            default -> {
+                // 兜底：若未知消息类型内部含常见文本字段则尽量提取，避免直接报错
+                JsonNode raw = msg.path(type);
+                String fallback = StrUtil.blankToDefault(raw.path("text").asText(null),
+                        StrUtil.blankToDefault(raw.path("caption").asText(null),
+                                StrUtil.blankToDefault(raw.path("title").asText(null),
+                                        raw.path("body").path("text").asText(null))));
+                if (StrUtil.isNotBlank(fallback)) {
+                    text(o, fallback);
+                } else {
+                    o.put("type", type);
+                }
+            }
         }
         return o;
     }

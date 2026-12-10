@@ -869,7 +869,13 @@ public class ChannelWhatsAppService {
             }
             case "reaction" -> msg.setTextBody("回应了表情 " + m.path("reaction").path("emoji").asText(""));
             case "contacts" -> msg.setTextBody(serializeContacts(m.path("contacts")));
-            default -> msg.setTextBody("[暂不支持的消息类型：" + type + "]");
+            case "order" -> {
+                JsonNode ord = m.path("order");
+                int count = ord.path("product_items").isArray() ? ord.path("product_items").size() : 0;
+                String note = ord.path("text").asText("");
+                msg.setTextBody(StrUtil.isNotBlank(note) ? "[询盘订单] 共 " + count + " 项\n" + note : "[询盘订单] 共 " + count + " 项商品");
+            }
+            default -> msg.setTextBody("[收到一条特殊消息，请在手机 WhatsApp 查看]");
         }
     }
 

@@ -136,9 +136,12 @@ import {
   createWaConversation,
 } from '#/api/channel/whatsapp';
 
+import MessageAudio from './message-audio.vue';
 import MessageContact from './message-contact.vue';
 import MessageImage from './message-image.vue';
+import MessageLocation from './message-location.vue';
 import MessageSticker from './message-sticker.vue';
+import MessageVideo from './message-video.vue';
 import { clipboardImageFiles } from './clipboard-images';
 import type { PendingComposeAttachment } from './script-library-helper';
 import {
@@ -3278,6 +3281,14 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                       v-if="isWa(current) && it.m.type === 'image'"
                       :message="it.m"
                     />
+                    <MessageVideo
+                      v-else-if="isWa(current) && it.m.type === 'video'"
+                      :message="it.m"
+                    />
+                    <MessageAudio
+                      v-else-if="isWa(current) && it.m.type === 'audio'"
+                      :message="it.m"
+                    />
                     <MessageSticker
                       v-else-if="
                         isWa(current) &&
@@ -3290,6 +3301,10 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                       v-else-if="it.m.type === 'contacts'"
                       :message="it.m"
                       @start-chat="startChatFromContact"
+                    />
+                    <MessageLocation
+                      v-else-if="it.m.type === 'location'"
+                      :message="it.m"
                     />
                     <template v-else-if="MEDIA_LABEL[it.m.type]">
                       <a
@@ -3386,7 +3401,8 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                     <div
                       v-if="
                         it.m.type !== 'lottieStickerMessage' &&
-                        it.m.type !== 'contacts'
+                        it.m.type !== 'contacts' &&
+                        it.m.type !== 'location'
                       "
                       class="whitespace-pre-wrap break-words"
                     >
