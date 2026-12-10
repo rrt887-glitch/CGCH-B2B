@@ -6,6 +6,7 @@
 import { computed, nextTick, reactive, ref } from 'vue';
 
 import { IconifyIcon } from '@vben/icons';
+import { useUserStore } from '@vben/stores';
 
 import { message, Tooltip } from 'ant-design-vue';
 
@@ -148,11 +149,17 @@ async function submitCorrection(idx: number) {
   }
 }
 
-getAiConfig()
-  .then((c) => {
-    if (c?.agentName) sharedAgentName.value = c.agentName;
-  })
-  .catch(() => {});
+const userStore = useUserStore();
+const isAiAdmin = (userStore.userRoles ?? []).some(
+  (r) => r === 'tenant_admin' || r === 'super_admin',
+);
+if (isAiAdmin) {
+  getAiConfig()
+    .then((c) => {
+      if (c?.agentName) sharedAgentName.value = c.agentName;
+    })
+    .catch(() => {});
+}
 
 function clearMsgs() {
   msgsByChannel[channel.value] = [];
