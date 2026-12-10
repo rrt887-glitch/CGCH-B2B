@@ -238,6 +238,8 @@ const profileForm = reactive({
   website: '',
   level: undefined as number | undefined,
   source: undefined as number | undefined,
+  demandProduct: '',
+  formSource: '',
   tagIds: [] as number[],
   note: '',
 });
@@ -435,6 +437,8 @@ function syncFormsFromDetail(d: Record<string, any>) {
   profileForm.website = d.website || '';
   profileForm.level = d.level ?? undefined;
   profileForm.source = d.source ?? undefined;
+  profileForm.demandProduct = d.demandProduct || '';
+  profileForm.formSource = d.formSource || '';
   profileForm.tagIds = Array.isArray(d.tagIds) ? [...d.tagIds] : [];
   profileForm.note = b.note || '';
 }
@@ -961,6 +965,8 @@ async function handleSaveProfile() {
       website: profileForm.website.trim() || undefined,
       level: profileForm.level,
       source: profileForm.source,
+      demandProduct: profileForm.demandProduct.trim() || undefined,
+      formSource: profileForm.formSource.trim() || undefined,
       tagIds: profileForm.tagIds,
     });
     await updateCustomer(payload as any);
@@ -2284,6 +2290,22 @@ defineExpose({
                     :options="sourceOptions"
                     placeholder="选择来源渠道"
                     class="w-full"
+                  />
+                </div>
+                <div>
+                  <label class="cd-lbl">需求产品</label>
+                  <Input
+                    v-model:value="profileForm.demandProduct"
+                    :maxlength="255"
+                    placeholder="如：激光生发帽 T1 / OEM 定制"
+                  />
+                </div>
+                <div>
+                  <label class="cd-lbl">表单来源</label>
+                  <Input
+                    v-model:value="profileForm.formSource"
+                    :maxlength="128"
+                    placeholder="如：官网询盘表单 / 广交会"
                   />
                 </div>
                 <div class="col-span-2">

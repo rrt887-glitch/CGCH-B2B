@@ -72,6 +72,8 @@ export function buildSafeCustomerPayload(
     industryId: merged.industryId ?? undefined,
     level: merged.level ?? undefined,
     source: merged.source ?? undefined,
+    demandProduct: merged.demandProduct ? String(merged.demandProduct).trim() : undefined,
+    formSource: merged.formSource ? String(merged.formSource).trim() : undefined,
     groupId: merged.groupId ?? undefined,
     tagIds: Array.isArray(merged.tagIds) ? merged.tagIds : undefined,
     aiHosted: merged.aiHosted ?? undefined,

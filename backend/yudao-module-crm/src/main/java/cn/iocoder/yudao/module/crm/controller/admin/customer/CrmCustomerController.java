@@ -275,25 +275,28 @@ public class CrmCustomerController {
                                     HttpServletResponse response) throws IOException {
         pageVO.setPageSize(PAGE_SIZE_NONE); // 不分页
         List<CrmCustomerDO> list = customerService.getCustomerPage(pageVO, getLoginUserId()).getList();
-        // 导出 Excel
-        ExcelUtils.write(response, "客户.xls", "数据", CrmCustomerRespVO.class,
-                buildCustomerDetailList(list));
+        List<CrmCustomerRespVO> details = buildCustomerDetailList(list);
+        List<CrmCustomerImportExcelVO> exportRows = BeanUtils.toBean(details, CrmCustomerImportExcelVO.class);
+        // 导出与导入模板严格对齐的 20 列标准 Excel（含字典下拉）
+        ExcelUtils.write(response, "客户列表.xlsx", "客户列表", CrmCustomerImportExcelVO.class, exportRows);
     }
 
     @GetMapping("/get-import-template")
     @Operation(summary = "获得导入客户模板")
     public void importTemplate(HttpServletResponse response) throws IOException {
-        // 手动创建导出 demo
+        // 手动创建导出 demo（与标准 20 列模板完全一致）
         List<CrmCustomerImportExcelVO> list = Arrays.asList(
                 CrmCustomerImportExcelVO.builder().name("示例客户").industryId(1).level(1).source(1)
                         .mobile("15601691300").telephone("").qq("").wechat("").email("yunai@iocoder.cn")
-                        .areaId(null).detailAddress("").remark("").build(),
+                        .areaId(null).detailAddress("").demandProduct("").ownerUserName("").remark("")
+                        .contactLastContent("").formSource("").companyName("").countryCode("").website("").whatsapp("").build(),
                 CrmCustomerImportExcelVO.builder().name("源码").industryId(1).level(1).source(1)
                         .mobile("15601691300").telephone("").qq("").wechat("").email("yunai@iocoder.cn")
-                        .areaId(null).detailAddress("").remark("").build()
+                        .areaId(null).detailAddress("").demandProduct("").ownerUserName("").remark("")
+                        .contactLastContent("").formSource("").companyName("").countryCode("").website("").whatsapp("").build()
         );
         // 输出
-        ExcelUtils.write(response, "客户导入模板.xls", "客户列表", CrmCustomerImportExcelVO.class, list);
+        ExcelUtils.write(response, "客户导入模板.xlsx", "客户列表", CrmCustomerImportExcelVO.class, list);
     }
 
     @PostMapping("/import")

@@ -143,6 +143,12 @@ public class CrmCustomerRespVO {
     @Schema(description = "WhatsApp 号码，含国际区号", example = "+14155550100")
     private String whatsapp;
 
+    @Schema(description = "需求产品", example = "激光生发帽 T1")
+    private String demandProduct;
+
+    @Schema(description = "表单来源", example = "2026广交会表单")
+    private String formSource;
+
     @Schema(description = "客户分组编号", example = "1")
     private Long groupId;
 

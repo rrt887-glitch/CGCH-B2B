@@ -147,6 +147,14 @@ public class CrmCustomerDO extends BaseDO {
      */
     private String whatsapp;
     /**
+     * 需求产品
+     */
+    private String demandProduct;
+    /**
+     * 表单来源（具体投放活动/官网表单/展会名）
+     */
+    private String formSource;
+    /**
      * 客户分组编号，关联 crm_customer_group
      */
     private Long groupId;

@@ -22,6 +22,7 @@ import {
 } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
+import { useAccess } from '@vben/access';
 import { IconifyIcon } from '@vben/icons';
 import { downloadFileFromBlobPart } from '@vben/utils';
 import { useUserStore } from '@vben/stores';
@@ -29,12 +30,9 @@ import { useUserStore } from '@vben/stores';
 import {
   DatePicker,
   Drawer,
-  Dropdown,
   Empty,
   Input,
   InputNumber,
-  Menu,
-  MenuItem,
   message,
   Modal,
   Popover,
@@ -111,11 +109,18 @@ type QuickChip = 'all' | 'due' | 'starred';
 const route = useRoute();
 const router = useRouter();
 const userStore = useUserStore();
+const { hasAccessByCodes } = useAccess();
 const myUserId = computed(() => userStore.userInfo?.id);
 const isAdminRole = computed(() =>
   (userStore.userRoles || []).some((r) =>
     ['crm_admin', 'super_admin', 'tenant_admin'].includes(r),
   ),
+);
+const canImportCustomer = computed(
+  () => isAdminRole.value || hasAccessByCodes(['crm:customer:import']),
+);
+const canExportCustomer = computed(
+  () => isAdminRole.value || hasAccessByCodes(['crm:customer:export']),
 );
 
 /** 兼容左侧主导航「CRM 智枢」（/v3/crm?tab=salesmind） */
@@ -244,6 +249,7 @@ const newCustForm = reactive({
   ownerUserId: undefined as number | undefined,
   amount: undefined as number | undefined,
   productQty: '',
+  formSource: '',
 });
 
 /** 用户手动选过国家后，不再用电话/邮箱自动覆盖 */
@@ -440,6 +446,8 @@ const filteredCustomers = computed(() => {
         c.ownerUserName,
         c.countryCode,
         countryName(c.countryCode),
+        c.demandProduct,
+        c.formSource,
         c._board.productQty,
         c._board.quoteTerms,
         c._board.note,
@@ -899,6 +907,8 @@ async function doCreateCustomer() {
         countryCode: newCustForm.countryCode,
         whatsapp: newCustForm.whatsapp.trim() || undefined,
         email: newCustForm.email.trim() || undefined,
+        demandProduct: newCustForm.productQty.trim() || undefined,
+        formSource: newCustForm.formSource.trim() || undefined,
         remark,
         ownerUserId: targetOwner,
       },
@@ -925,6 +935,7 @@ async function doCreateCustomer() {
       ownerUserId: userStore.userInfo?.id,
       amount: undefined,
       productQty: '',
+      formSource: '',
     });
     countryTouched.value = false;
     await loadPipeline();
@@ -1123,13 +1134,13 @@ async function handleExportCustomers() {
     starred: quickChip.value === 'starred' ? true : undefined,
     tagId: filterTagId.value,
   });
-  downloadFileFromBlobPart({ fileName: '客户.xls', source: data });
+  downloadFileFromBlobPart({ fileName: '客户列表.xlsx', source: data });
 }
 
 /** 下载导入模板同样是 Blob，必须自己落盘 */
 async function handleDownloadTemplate() {
   const data = await importCustomerTemplate();
-  downloadFileFromBlobPart({ fileName: '客户导入模板.xls', source: data });
+  downloadFileFromBlobPart({ fileName: '客户导入模板.xlsx', source: data });
 }
 
 function tagNameById(id: number) {
@@ -1140,9 +1151,10 @@ function tagColorById(id: number) {
   return tags.value.find((t) => t.id === id)?.color || '#0071E3';
 }
 
-/** 商务黑板列展示的文本：优先产品/条款，其次来信原文，自动清洗残留 HTML 实体 */
+/** 商务黑板列展示的文本：优先需求产品、其次商务记录，最后来信/跟进情况，自动清洗残留 HTML 实体 */
 function boardCellText(record: any) {
   const raw =
+    record.demandProduct ||
     record._board?.productQty ||
     record._board?.quoteTerms ||
     record.contactLastContent ||
@@ -1154,7 +1166,7 @@ const tableColumns = [
   { title: '客户 / 公司', key: 'buyer', width: 235 },
   { title: '国家与当地时间', key: 'country', width: 155 },
   { title: '当前阶段', key: 'stage', width: 125 },
-  { title: '意向产品 / 预估金额', key: 'board', width: 215 },
+  { title: '需求产品 / 预估金额', key: 'board', width: 215 },
   { title: 'AI 背调', key: 'research', width: 110 },
   { title: '下次跟进提醒', key: 'next', width: 160 },
   { title: '负责人', key: 'owner', width: 85 },
@@ -1338,38 +1350,25 @@ onBeforeUnmount(() => {
             <span>新建客户</span>
           </button>
 
-          <Dropdown trigger="click" placement="bottomRight">
-            <button
-              type="button"
-              class="wb-icon-pill"
-              title="导入与导出"
-              aria-label="导入与导出客户"
-            >
-              <IconifyIcon icon="lucide:ellipsis" class="size-4" />
-            </button>
-            <template #overlay>
-              <Menu>
-                <MenuItem key="import" @click="importOpen = true">
-                  <span class="inline-flex items-center gap-2">
-                    <IconifyIcon icon="lucide:upload" class="size-3.5" />
-                    Excel 批量导入客户
-                  </span>
-                </MenuItem>
-                <MenuItem key="export" @click="handleExportCustomers">
-                  <span class="inline-flex items-center gap-2">
-                    <IconifyIcon icon="lucide:download" class="size-3.5" />
-                    导出当前客户列表
-                  </span>
-                </MenuItem>
-                <MenuItem key="tpl" @click="handleDownloadTemplate">
-                  <span class="inline-flex items-center gap-2">
-                    <IconifyIcon icon="lucide:file-spreadsheet" class="size-3.5" />
-                    下载标准导入模板
-                  </span>
-                </MenuItem>
-              </Menu>
-            </template>
-          </Dropdown>
+          <button
+            v-if="canImportCustomer"
+            type="button"
+            class="wb-ghost-btn"
+            @click="importOpen = true"
+          >
+            <IconifyIcon icon="lucide:upload" class="size-3.5" />
+            <span>导入</span>
+          </button>
+
+          <button
+            v-if="canExportCustomer"
+            type="button"
+            class="wb-ghost-btn"
+            @click="handleExportCustomers"
+          >
+            <IconifyIcon icon="lucide:download" class="size-3.5" />
+            <span>导出</span>
+          </button>
         </template>
 
         <template v-else-if="mainTab === 'order'">
@@ -2659,10 +2658,10 @@ onBeforeUnmount(() => {
           <p v-if="createErrors.email" class="wb-modal-err">{{ createErrors.email }}</p>
         </div>
         <div>
-          <label class="wb-modal-lbl">意向产品与数量（选填）</label>
+          <label class="wb-modal-lbl">需求产品（选填）</label>
           <Input
             v-model:value="newCustForm.productQty"
-            aria-label="意向产品与数量"
+            aria-label="需求产品"
             placeholder="如：高速吹风机 1000台"
           />
         </div>
@@ -2674,6 +2673,14 @@ onBeforeUnmount(() => {
             :min="0"
             placeholder="如 15000"
             class="w-full"
+          />
+        </div>
+        <div class="col-span-2">
+          <label class="wb-modal-lbl">表单来源（选填）</label>
+          <Input
+            v-model:value="newCustForm.formSource"
+            aria-label="表单来源"
+            placeholder="如：独立站表单 / 广交会名片 / Facebook 广告"
           />
         </div>
       </div>
@@ -2708,7 +2715,7 @@ onBeforeUnmount(() => {
     <Modal
       v-model:open="importOpen"
       title="Excel 批量导入客户"
-      :width="460"
+      :width="500"
       centered
       :confirm-loading="importing"
       ok-text="开始导入"
@@ -2716,32 +2723,46 @@ onBeforeUnmount(() => {
       wrap-class-name="ap-modal-sheet"
       @ok="handleDoImport"
     >
-      <div class="flex flex-col gap-3 py-2">
-        <div class="rounded-xl bg-[#F5F5F7] p-3 text-[12.5px] text-[#48484A]">
-          支持标准 `.xls` / `.xlsx` 表格导入（可直接下载下面的模板）。
+      <div class="flex flex-col gap-3.5 py-2">
+        <div class="flex items-center justify-between gap-3 rounded-xl border border-black/[0.06] bg-[#F5F5F7] p-3.5">
+          <div class="min-w-0">
+            <div class="text-[13px] font-semibold text-[#1D1D1F]">
+              ① 下载标准导入模板
+            </div>
+            <p class="mt-0.5 text-[12px] leading-relaxed text-[#6E6E73]">
+              内置 20 个标准字段（含需求产品、负责人姓名自动匹配、跟进情况、表单来源与下拉字典）。
+            </p>
+          </div>
           <button
             type="button"
-            class="ml-1 cursor-pointer border-none bg-transparent p-0 font-semibold text-[#0071E3] hover:underline"
+            class="wb-ghost-btn shrink-0"
             @click="handleDownloadTemplate"
           >
-            下载标准导入模板
+            <IconifyIcon icon="lucide:file-spreadsheet" class="size-4 text-[#0071E3]" />
+            <span>下载模板</span>
           </button>
         </div>
-        <Upload
-          :file-list="importFileList"
-          :before-upload="pickImportFile"
-          :max-count="1"
-          accept=".xlsx,.xls"
-        >
-          <button type="button" class="wb-ghost-btn">
-            <IconifyIcon icon="lucide:file-spreadsheet" class="size-4" />
-            <span>选择 Excel 文件</span>
-          </button>
-        </Upload>
-        <label class="flex items-center gap-2 text-[12.5px] text-[#3A3A3C]">
-          <input v-model="importUpdate" type="checkbox" />
-          <span>遇到已存在的同名客户时覆盖更新（不勾选则自动跳过防重）</span>
-        </label>
+
+        <div class="flex flex-col gap-2 rounded-xl border border-black/[0.06] bg-white p-3.5">
+          <div class="text-[13px] font-semibold text-[#1D1D1F]">
+            ② 上传填写好的 Excel 文件
+          </div>
+          <Upload
+            :file-list="importFileList"
+            :before-upload="pickImportFile"
+            :max-count="1"
+            accept=".xlsx,.xls"
+          >
+            <button type="button" class="wb-ghost-btn">
+              <IconifyIcon icon="lucide:upload" class="size-4" />
+              <span>选择 Excel 文件（.xlsx / .xls）</span>
+            </button>
+          </Upload>
+          <label class="mt-1 flex cursor-pointer items-center gap-2 text-[12.5px] text-[#3A3A3C]">
+            <input v-model="importUpdate" type="checkbox" />
+            <span>遇到已存在的同名客户时覆盖更新（不勾选则自动跳过防重）</span>
+          </label>
+        </div>
       </div>
     </Modal>
   </div>

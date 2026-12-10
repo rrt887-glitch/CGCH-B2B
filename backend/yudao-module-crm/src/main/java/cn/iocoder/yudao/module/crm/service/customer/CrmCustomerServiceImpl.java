@@ -383,6 +383,18 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
             throw exception(CUSTOMER_IMPORT_LIST_IS_EMPTY);
         }
 
+        // 预加载本公司全部启用成员（姓名 -> 用户编号），用于解析 Excel「负责人」列
+        Map<String, Long> userByNickname = new HashMap<>();
+        List<AdminUserRespDTO> activeUsers = adminUserApi.getUserListByStatus(
+                cn.iocoder.yudao.framework.common.enums.CommonStatusEnum.ENABLE.getStatus());
+        if (CollUtil.isNotEmpty(activeUsers)) {
+            for (AdminUserRespDTO u : activeUsers) {
+                if (StrUtil.isNotBlank(u.getNickname())) {
+                    userByNickname.putIfAbsent(u.getNickname().trim().toLowerCase(), u.getId());
+                }
+            }
+        }
+
         // 逐条处理
         CrmCustomerImportRespVO respVO = CrmCustomerImportRespVO.builder().createCustomerNames(new ArrayList<>())
                 .updateCustomerNames(new ArrayList<>()).failureCustomerNames(new LinkedHashMap<>()).build();
@@ -394,17 +406,35 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
                 respVO.getFailureCustomerNames().put(importCustomer.getName(), ex.getMessage());
                 return;
             }
+            // 解析每行负责人：优先按 Excel「负责人」姓名匹配，留空则回退导入表单选择的默认负责人
+            Long rowOwnerUserId = importReqVO.getOwnerUserId();
+            String excelOwner = StrUtil.trim(importCustomer.getOwnerUserName());
+            if (StrUtil.isNotBlank(excelOwner)) {
+                Long matchedId = userByNickname.get(excelOwner.toLowerCase());
+                if (matchedId == null) {
+                    respVO.getFailureCustomerNames().put(importCustomer.getName(),
+                            "未找到负责人「" + excelOwner + "」，请核对公司成员姓名");
+                    return;
+                }
+                rowOwnerUserId = matchedId;
+            }
+
             // 情况一：判断如果不存在，在进行插入
             CrmCustomerDO existCustomer = customerMapper.selectByCustomerName(importCustomer.getName());
             if (existCustomer == null) {
                 // 1.1 插入客户信息
-                CrmCustomerDO customer = initCustomer(importCustomer, importReqVO.getOwnerUserId());
+                CrmCustomerDO customer = initCustomer(importCustomer, rowOwnerUserId);
+                if (StrUtil.isNotBlank(importCustomer.getContactLastContent())) {
+                    customer.setContactLastContent(importCustomer.getContactLastContent().trim())
+                            .setFollowUpStatus(true)
+                            .setContactLastTime(LocalDateTime.now());
+                }
                 customerMapper.insert(customer);
                 respVO.getCreateCustomerNames().add(importCustomer.getName());
                 // 1.2 创建数据权限
-                if (importReqVO.getOwnerUserId() != null) {
+                if (rowOwnerUserId != null) {
                     permissionService.createPermission(new CrmPermissionCreateReqBO().setBizType(CrmBizTypeEnum.CRM_CUSTOMER.getType())
-                            .setBizId(customer.getId()).setUserId(importReqVO.getOwnerUserId()).setLevel(CrmPermissionLevelEnum.OWNER.getLevel()));
+                            .setBizId(customer.getId()).setUserId(rowOwnerUserId).setLevel(CrmPermissionLevelEnum.OWNER.getLevel()));
                 }
                 // 1.3 记录操作日志
                 getSelf().importCustomerLog(customer, false);
@@ -420,6 +450,28 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
             // 2.1 更新客户信息
             CrmCustomerDO updateCustomer = BeanUtils.toBean(importCustomer, CrmCustomerDO.class)
                     .setId(existCustomer.getId());
+            if (StrUtil.isNotBlank(importCustomer.getContactLastContent())) {
+                updateCustomer.setContactLastContent(importCustomer.getContactLastContent().trim())
+                        .setFollowUpStatus(true)
+                        .setContactLastTime(LocalDateTime.now());
+            }
+            if (StrUtil.isNotBlank(excelOwner) && rowOwnerUserId != null
+                    && !Objects.equals(rowOwnerUserId, existCustomer.getOwnerUserId())) {
+                updateCustomer.setOwnerUserId(rowOwnerUserId).setOwnerTime(LocalDateTime.now());
+                if (existCustomer.getOwnerUserId() == null) {
+                    permissionService.createPermission(new CrmPermissionCreateReqBO()
+                            .setBizType(CrmBizTypeEnum.CRM_CUSTOMER.getType())
+                            .setBizId(existCustomer.getId())
+                            .setUserId(rowOwnerUserId)
+                            .setLevel(CrmPermissionLevelEnum.OWNER.getLevel()));
+                } else {
+                    permissionService.transferPermission(new CrmPermissionTransferReqBO()
+                            .setBizType(CrmBizTypeEnum.CRM_CUSTOMER.getType())
+                            .setBizId(existCustomer.getId())
+                            .setUserId(existCustomer.getOwnerUserId())
+                            .setNewOwnerUserId(rowOwnerUserId));
+                }
+            }
             customerMapper.updateById(updateCustomer);
             respVO.getUpdateCustomerNames().add(importCustomer.getName());
             // 2.2 记录操作日志
