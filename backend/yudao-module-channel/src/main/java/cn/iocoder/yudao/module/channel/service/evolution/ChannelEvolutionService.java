@@ -230,12 +230,15 @@ public class ChannelEvolutionService {
         ChannelWaAccountDO[] result = new ChannelWaAccountDO[1];
         TenantUtils.execute(p.tenantId(), () -> {
             ChannelWaAccountDO old = p.accountId() == null ? null : accountMapper.selectById(p.accountId());
-            if (old == null || !old.isEvolution()) {
+            boolean explicitReconnect = p.accountId() != null && old != null && old.isEvolution();
+            if (!explicitReconnect) {
                 old = accountMapper.selectOne(new LambdaQueryWrapperX<ChannelWaAccountDO>()
                         .eq(ChannelWaAccountDO::getAuthType, ChannelWaAccountDO.AUTH_EVOLUTION)
                         .eq(ChannelWaAccountDO::getDisplayPhone, phone).last("LIMIT 1"));
             }
-            ChannelWaAccountDO a = ChannelWaAccountDO.builder().userId(old == null ? p.userId() : old.getUserId())
+            // 仅在显式点击「重新连接」原账号时保留旧归属人；成员全新扫码绑定已解绑/历史号码时，归属人必须更新为当前扫码成员 p.userId()
+            Long targetUserId = explicitReconnect ? old.getUserId() : p.userId();
+            ChannelWaAccountDO a = ChannelWaAccountDO.builder().userId(targetUserId)
                     .name(StrUtil.blankToDefault(profileName, "WhatsApp " + phone))
                     .platform(ChannelWaAccountDO.PLATFORM_WHATSAPP).authType(ChannelWaAccountDO.AUTH_EVOLUTION)
                     .phoneNumberId(instance).displayPhone(phone).accessToken(p.hash()).appSecret(p.token())
@@ -250,7 +253,8 @@ public class ChannelEvolutionService {
                 if (!instance.equals(oldInstance)) {
                     CompletableFuture.runAsync(() -> quietDelete(oldInstance));
                 }
-                log.info("[bind][租户 {} 账号 {} 重新扫码连接 WhatsApp {}]", p.tenantId(), old.getId(), phone);
+                log.info("[bind][租户 {} 账号 {} 绑定 WhatsApp {}，归属成员 {} -> {}]",
+                        p.tenantId(), old.getId(), phone, old.getUserId(), targetUserId);
             }
             result[0] = a;
         });
