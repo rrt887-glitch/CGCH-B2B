@@ -409,7 +409,8 @@ async function loadConversations(silent = false) {
       levels: props.levels?.join(',') || undefined,
       group: props.group,
       highPriority: props.highPriority || undefined,
-      status: statusFilter.value || undefined,
+      // 有搜索词时跨所有状态（进行中/待处理/已解决）检索，避免把已解决的旧会话误判为未同步
+      status: keyword.value.trim() ? undefined : statusFilter.value || undefined,
     });
     if (request === listRequest) {
       conversations.value = res.list;
@@ -2871,7 +2872,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                     >{{ levelLabel(c.customerLevel) }}</span
                   >
                   <span
-                    v-if="!statusFilter && c.status && c.status !== 'open'"
+                    v-if="(!statusFilter || searchedKeyword) && c.status && c.status !== 'open'"
                     class="rounded-full bg-black/[0.05] px-1.5 text-[10.5px] leading-[17px] text-[#6E6E73]"
                   >
                     {{ statusLabel(c.status) }}

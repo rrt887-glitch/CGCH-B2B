@@ -256,6 +256,19 @@ public final class EvolutionClient {
         return new MessagePage(list, m.path("pages").asInt(0));
     }
 
+    /** 按指定 remoteJid 从 Evolution 数据库补拉该会话最近 limit 条消息（用于补齐被全局条数上限截断的老会话） */
+    public static java.util.List<JsonNode> findMessagesByRemoteJid(ChannelOAuthProperties.Evolution c, String name,
+                                                                   String remoteJid, int limit) {
+        ObjectNode body = JSON.createObjectNode();
+        body.putObject("where").putObject("key").put("remoteJid", remoteJid);
+        body.put("page", 1);
+        body.put("offset", Math.max(1, limit));
+        JsonNode m = call(c, "POST", "/chat/findMessages/" + enc(name), body, 30).path("messages");
+        java.util.List<JsonNode> list = new java.util.ArrayList<>();
+        m.path("records").forEach(list::add);
+        return list;
+    }
+
     public record ContactInfo(String jid, String pushName, String profilePicUrl) {}
 
     public record ChatInfo(String jid, String altJid, String name) {}
