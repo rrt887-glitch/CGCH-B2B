@@ -56,6 +56,9 @@ public interface CrmCustomerMapper extends BaseMapperX<CrmCustomerDO> {
         } else {
             CrmPermissionUtils.appendPermissionCondition(query, CrmBizTypeEnum.CRM_CUSTOMER.getType(),
                     CrmCustomerDO::getId, ownerUserId, pageReqVO.getSceneType());
+            // 公海客户（无负责人）不属于「客户跟进」看板：否则管理员看板会把公海里的人和计数一起算进来，
+            // 认领后总数不变，看起来像"领了别人的客户"（CRM-01）
+            query.isNotNull(CrmCustomerDO::getOwnerUserId);
         }
         // 拼接自身的查询条件
         query.selectAll(CrmCustomerDO.class);

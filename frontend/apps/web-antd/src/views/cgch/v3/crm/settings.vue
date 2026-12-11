@@ -37,7 +37,7 @@ import {
   updateTreeNode,
 } from '#/api/crm/cgch';
 import { getProductCategoryList } from '#/api/crm/product/category';
-import { getSimpleUserList } from '#/api/system/user';
+import { getSimpleUserList, getUserList } from '#/api/system/user';
 import { COUNTRY_OPTIONS } from '#/views/cgch/crm/shared/countries';
 
 const PoolConfig = defineAsyncComponent(
@@ -93,10 +93,37 @@ function ruleProductSummary(r: RoutingApi.Rule) {
 
 function ruleAssigneeSummary(r: RoutingApi.Rule) {
   const names = (r.assigneeIds || []).map(
-    (id) => users.value.find((u) => u.id === id)?.nickname ?? `#${id}`,
+    (id) =>
+      users.value.find((u) => u.id === id)?.nickname ??
+      `已停用成员（#${id}）`,
   );
   if (!names.length) return '未指定';
   return names.length > 1 ? `${names.join('、')}（轮流接单）` : names[0]!;
+}
+
+/** 规则里引用、但不在「启用成员」列表里的负责人（停用/删除）：补查一次并标出来（CRM-02） */
+async function resolveMissingAssignees(rules: RoutingApi.Rule[]) {
+  const known = new Set(users.value.map((u) => u.id));
+  const missing = Array.from(
+    new Set(
+      rules
+        .flatMap((r) => r.assigneeIds || [])
+        .filter((id) => id && !known.has(id)),
+    ),
+  );
+  if (missing.length === 0) return;
+  try {
+    const list = (await getUserList(missing)) as any[];
+    const merged = [...users.value];
+    for (const u of list || []) {
+      if (u?.id && !merged.some((x) => x.id === u.id)) {
+        merged.push({ id: u.id, nickname: u.nickname || `已停用成员（#${u.id}）` });
+      }
+    }
+    users.value = merged;
+  } catch {
+    // 没有 system:user:query 权限时保持「已停用成员（#id）」，编辑时可手动替换
+  }
 }
 
 async function loadRouting() {
@@ -109,6 +136,7 @@ async function loadRouting() {
     ]);
     users.value = (uList as any[]) || [];
     rules.value = rList || [];
+    if (rules.value.length) await resolveMissingAssignees(rules.value);
     const seen = new Set<string>();
     productCategoryOptions.value = (cats || [])
       .map((c: any) => String(c?.name || '').trim())

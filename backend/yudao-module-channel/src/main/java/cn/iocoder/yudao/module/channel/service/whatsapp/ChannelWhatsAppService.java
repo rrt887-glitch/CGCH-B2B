@@ -1527,6 +1527,8 @@ public class ChannelWhatsAppService {
         PageResult<ChannelWaConversationDO> page = allScope
                 ? conversationMapper.selectPageAll(req, accountIds)
                 : conversationMapper.selectPage(req, accountIds, userId, one);
+        // 同事之间互发消息会生成"内部会话"，不在客户会话列表里展示（CRM-03）
+        page = dropInternalConversations(page);
         return new PageResult<>(toConversationVOs(page.getList()), page.getTotal());
     }
 
@@ -1536,13 +1538,51 @@ public class ChannelWhatsAppService {
      */
     private PageResult<ChannelWaConversationRespVO> getTeamConversationPage(Long userId, ChannelWaConversationPageReqVO req) {
         // 团队会话 = 被显式「公开给团队」的会话：谁公开的都能在团队里看到，全公司可见
-        PageResult<ChannelWaConversationDO> page = conversationMapper.selectTeamPage(req, userId, null, null, null);
+        PageResult<ChannelWaConversationDO> page = dropInternalConversations(
+                conversationMapper.selectTeamPage(req, userId, null, null, null));
         List<ChannelWaConversationRespVO> list = toConversationVOs(page.getList());
         // 管理员能直接处理；其他人只能查看（要接手得由负责人转交）
         Map<Long, ChannelWaConversationDO> byId = page.getList().stream()
                 .collect(Collectors.toMap(ChannelWaConversationDO::getId, Function.identity()));
         list.forEach(vo -> vo.setCanHandle(canHandle(userId, byId.get(vo.getId()))));
         return new PageResult<>(list, page.getTotal());
+    }
+
+    /** 本公司所有 WhatsApp 号码（纯数字），用于隐藏"同事之间互发消息"产生的内部会话（CRM-03） */
+    private Set<String> ownNumberDigits() {
+        Set<String> out = new HashSet<>();
+        for (ChannelWaAccountDO a : accountMapper.selectList()) {
+            String phone = StrUtil.blankToDefault(a.getDisplayPhone(), a.getPhoneNumberId());
+            String digits = phone == null ? "" : phone.replaceAll("\\D", "");
+            if (digits.length() >= 6) {
+                out.add(digits);
+            }
+        }
+        return out;
+    }
+
+    private boolean isInternalConversation(ChannelWaConversationDO c, Set<String> ownDigits) {
+        if (!ChannelWaAccountDO.PLATFORM_WHATSAPP.equals(StrUtil.blankToDefault(c.getPlatform(),
+                ChannelWaAccountDO.PLATFORM_WHATSAPP))) {
+            return false;
+        }
+        String digits = StrUtil.nullToEmpty(c.getWaId()).replaceAll("\\D", "");
+        if (digits.isEmpty()) {
+            return false;
+        }
+        return ownDigits.contains(digits) || ownDigits.contains(digits.substring(Math.max(0, digits.length() - 10)));
+    }
+
+    /** 过滤掉内部会话，并按过滤数量修正 total，避免翻页出现空页 */
+    private PageResult<ChannelWaConversationDO> dropInternalConversations(PageResult<ChannelWaConversationDO> page) {
+        Set<String> own = ownNumberDigits();
+        if (own.isEmpty() || page.getList().isEmpty()) {
+            return page;
+        }
+        List<ChannelWaConversationDO> kept = page.getList().stream()
+                .filter(c -> !isInternalConversation(c, own)).toList();
+        long removed = page.getList().size() - kept.size();
+        return new PageResult<>(kept, Math.max(0, page.getTotal() - removed));
     }
 
     /** 空集合换成 [-1]：IN (-1) 不会命中任何数据，避免生成 IN () */
@@ -1994,11 +2034,14 @@ public class ChannelWhatsAppService {
         List<Long> mine = accountMapper.selectListByUserId(userId).stream().filter(x -> !isLegacyAccount(x))
                 .map(ChannelWaAccountDO::getId).toList();
         Collection<Long> accountIds = mine.isEmpty() ? List.of(-1L) : mine;
+        // 内部会话（同事之间互发消息）不展示，也不能计入未读/各状态数量（CRM-03）
+        Set<String> ownNumbers = ownNumberDigits();
         ChannelWaInboxCountsRespVO r = new ChannelWaInboxCountsRespVO();
         for (String st : List.of(ChannelWaConversationDO.STATUS_OPEN, ChannelWaConversationDO.STATUS_PENDING, ChannelWaConversationDO.STATUS_RESOLVED)) {
             ChannelWaConversationPageReqVO req = new ChannelWaConversationPageReqVO();
             req.setStatus(st);
-            long n = conversationMapper.selectCount(conversationMapper.applyFilters(conversationMapper.mineQuery(accountIds, userId, false), req));
+            long n = conversationMapper.selectCount(conversationMapper.applyFilters(conversationMapper.mineQuery(accountIds, userId, false), req))
+                    - countInternalConversations(accountIds, userId, req, ownNumbers);
             switch (st) {
                 case ChannelWaConversationDO.STATUS_OPEN -> r.setOpen(n);
                 case ChannelWaConversationDO.STATUS_PENDING -> r.setPending(n);
@@ -2018,8 +2061,29 @@ public class ChannelWhatsAppService {
         Map<Long, Integer> byAccount = new HashMap<>();
         conversationMapper.selectList(conversationMapper.applyFilters(conversationMapper.mineQuery(accountIds, userId, false), unread))
                 .forEach(c -> byAccount.merge(c.getAccountId(), c.getUnreadCount() == null ? 0 : c.getUnreadCount(), Integer::sum));
+        if (!ownNumbers.isEmpty()) {
+            LambdaQueryWrapperX<ChannelWaConversationDO> internalQ = conversationMapper.mineQuery(accountIds, userId, false);
+            conversationMapper.applyFilters(internalQ, unread);
+            internalQ.eq(ChannelWaConversationDO::getPlatform, ChannelWaAccountDO.PLATFORM_WHATSAPP)
+                    .in(ChannelWaConversationDO::getWaId, ownNumbers);
+            conversationMapper.selectList(internalQ).forEach(c -> byAccount.merge(c.getAccountId(),
+                    -1 * (c.getUnreadCount() == null ? 0 : c.getUnreadCount()), Integer::sum));
+        }
         r.setUnreadByAccount(byAccount);
         return r;
+    }
+
+    /** 统计某个筛选条件下的内部会话数量（用于从角标里扣掉，CRM-03） */
+    private long countInternalConversations(Collection<Long> accountIds, Long userId,
+                                            ChannelWaConversationPageReqVO req, Set<String> ownNumbers) {
+        if (ownNumbers.isEmpty()) {
+            return 0;
+        }
+        LambdaQueryWrapperX<ChannelWaConversationDO> q = conversationMapper.mineQuery(accountIds, userId, false);
+        conversationMapper.applyFilters(q, req);
+        q.eq(ChannelWaConversationDO::getPlatform, ChannelWaAccountDO.PLATFORM_WHATSAPP)
+                .in(ChannelWaConversationDO::getWaId, ownNumbers);
+        return conversationMapper.selectCount(q);
     }
 
     private String userName(Long userId) {

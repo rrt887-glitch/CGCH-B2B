@@ -435,14 +435,21 @@ defineExpose({ reload: loadPool });
 
             <template v-else-if="column.key === 'action'">
               <div class="flex justify-end gap-1.5">
-                <button
-                  type="button"
-                  class="pp-btn pp-btn--primary"
-                  :disabled="claiming"
-                  @click.stop="handleClaim([record.id])"
+                <Popconfirm
+                  title="认领这个客户？"
+                  description="认领后会加入你的跟进管道，并从公海移除；可随时在客户详情里退回公海。"
+                  ok-text="认领"
+                  cancel-text="取消"
+                  @confirm="handleClaim([record.id])"
                 >
-                  {{ claimingId === record.id ? '认领中…' : '认领跟进' }}
-                </button>
+                  <button
+                    type="button"
+                    class="pp-btn pp-btn--primary"
+                    :disabled="claiming"
+                  >
+                    {{ claimingId === record.id ? '认领中…' : '认领跟进' }}
+                  </button>
+                </Popconfirm>
                 <button
                   type="button"
                   class="pp-btn"

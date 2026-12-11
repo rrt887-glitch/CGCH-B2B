@@ -4478,4 +4478,22 @@ onBeforeUnmount(() => {
     transform: none;
   }
 }
+
+/* CRM-04：窄屏阶段胶囊不再挤成"只露半截"，改为换行铺满 */
+@media (width <= 1250px) {
+  .wb-funnel {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    overflow: visible;
+  }
+}
+
+@media (width <= 700px) {
+  .wb-funnel {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .wb-stage-name {
+    font-size: 12px;
+  }
+}
 </style>
