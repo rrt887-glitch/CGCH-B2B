@@ -143,7 +143,7 @@ public final class AiPromptBuilder {
         return hits;
     }
 
-    private record MemoryPick(String prompt, Set<Long> injectedIds) {
+    static record MemoryPick(String prompt, Set<Long> injectedIds) {
     }
 
     /** 是否为场景级按需召回记忆（sort == 0 且标题以【场景 开头） */

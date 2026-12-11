@@ -1821,7 +1821,6 @@ public class ChannelWhatsAppService {
      * 只有管理员能转交别人的号码；普通成员只能转交自己名下的号码。
      * 返回一起转交的会话数。
      */
-    @org.springframework.transaction.annotation.Transactional(rollbackFor = Exception.class)
     /**
      * 离职检查：成员名下还有多少号码、会话、客户。
      * 停用/删除成员前用它提示管理员先转交，避免「人走了，号码和客户没人接」。
@@ -1853,6 +1852,11 @@ public class ChannelWhatsAppService {
         m.put("customers", customers);
         return m;
     }
+
+    /**
+     * 把号码转交给同事：号码归属人和他名下（未转交出去的）会话一起换人。
+     */
+    @org.springframework.transaction.annotation.Transactional(rollbackFor = Exception.class)
     public int transferAccount(Long userId, Long accountId, Long toUserId) {
         ChannelWaAccountDO a = validateAccount(userId, accountId);
         cn.iocoder.yudao.module.system.api.user.dto.AdminUserRespDTO to =

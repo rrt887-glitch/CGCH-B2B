@@ -54,6 +54,7 @@ public interface CrmCustomerMapper extends BaseMapperX<CrmCustomerDO> {
         if (Boolean.TRUE.equals(pageReqVO.getPool())) {
             query.isNull(CrmCustomerDO::getOwnerUserId);
         } else {
+            query.isNotNull(CrmCustomerDO::getOwnerUserId);
             CrmPermissionUtils.appendPermissionCondition(query, CrmBizTypeEnum.CRM_CUSTOMER.getType(),
                     CrmCustomerDO::getId, ownerUserId, pageReqVO.getSceneType());
         }
@@ -194,7 +195,7 @@ public interface CrmCustomerMapper extends BaseMapperX<CrmCustomerDO> {
         CrmPermissionUtils.appendPermissionCondition(query, CrmBizTypeEnum.CRM_CUSTOMER.getType(),
                 CrmCustomerDO::getId, ownerUserId, CrmSceneTypeEnum.OWNER.getType());
         // 未跟进
-        query.eq(CrmClueDO::getFollowUpStatus, false);
+        query.eq(CrmCustomerDO::getFollowUpStatus, false);
         return selectCount(query);
     }
 

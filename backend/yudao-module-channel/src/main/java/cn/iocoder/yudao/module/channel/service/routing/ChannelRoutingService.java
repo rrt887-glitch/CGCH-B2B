@@ -71,7 +71,7 @@ public class ChannelRoutingService {
                 .countries(op == null ? "" : String.join(",", countries))
                 .productOp(prodOp == null ? "" : prodOp)
                 .productIds(prodOp == null ? List.of() : productIds)
-                .productCategories(prodOp == null ? "" : StrUtil.maxLength(String.join(",", productCategories), 500))
+                .productCategories(prodOp == null ? "" : StrUtil.subPre(String.join(",", productCategories), 500))
                 .assigneeIds(assignees).build();
         if (req.getId() == null) {
             r.setNextIndex(0);

@@ -130,7 +130,7 @@ public class CrmDemandProductService {
     /** 将产品 ID 列表格式化为客户展示字符串（顿号分隔，如：生发帽-T1、红光面罩-AM9） */
     public String formatDisplayNames(List<Long> ids) {
         List<String> names = resolveNames(ids);
-        return names.isEmpty() ? "" : StrUtil.maxLength(String.join("、", names), 255);
+        return names.isEmpty() ? "" : StrUtil.subPre(String.join("、", names), 255);
     }
 
     /**
@@ -148,7 +148,7 @@ public class CrmDemandProductService {
             if (StrUtil.isBlank(trimmed)) {
                 continue;
             }
-            CrmDemandProductDO item = create(StrUtil.maxLength(trimmed, 100));
+            CrmDemandProductDO item = create(StrUtil.subPre(trimmed, 100));
             if (item != null && item.getId() != null && seen.add(item.getId())) {
                 ids.add(item.getId());
             }
@@ -185,7 +185,7 @@ public class CrmDemandProductService {
                     .collect(Collectors.joining("、"));
             customerMapper.updateById(new CrmCustomerDO()
                     .setId(c.getId())
-                    .setDemandProduct(StrUtil.maxLength(display, 255)));
+                    .setDemandProduct(StrUtil.subPre(display, 255)));
         }
         log.info("[syncCustomerDemandProductNames][产品 {} 改名，同步更新 {} 位客户展示名称]", productId, affected.size());
     }

@@ -263,9 +263,24 @@ public class ChannelSocialApiService {
         };
     }
 
-    /** 绑定（或更新）一个 SocialAPI 账号到本租户 */
+    /** 绑定（或更新）一个 SocialAPI 账号到本租户（严格校验跨租户归属，防劫持） */
     public Long bindAccount(String accountId, Long userId) {
+        Long currentTenantId = TenantContextHolder.getTenantId();
         JsonNode acc = fetchAccount(accountId);
+        // 1. 若当前租户已映射 SocialAPI brand_id，且远端账号携带 brand_id，校验归属一致
+        String remoteBrandId = StrUtil.trim(acc.path("brand_id").asText(""));
+        if (StrUtil.isNotBlank(remoteBrandId)) {
+            ChannelSocialApiBrandDO localBrand = brandMapper.selectCurrent();
+            if (localBrand != null && StrUtil.isNotBlank(localBrand.getBrandId())
+                    && !remoteBrandId.equals(localBrand.getBrandId())) {
+                throw exception(AI_LLM_FAIL, "该 SocialAPI 账号不属于当前公司，禁止跨公司绑定");
+            }
+        }
+        // 2. 全局跨租户查重，防止把其他租户已绑定的账号抢绑到当前租户
+        ChannelWaAccountDO globalExist = TenantUtils.executeIgnore(() -> accountMapper.selectByPhoneNumberId(accountId));
+        if (globalExist != null && currentTenantId != null && !currentTenantId.equals(globalExist.getTenantId())) {
+            throw exception(AI_LLM_FAIL, "该渠道账号已绑定到其他公司，无法重复绑定");
+        }
         String name = StrUtil.blankToDefault(acc.path("name").asText(null), acc.path("username").asText(null));
         String platform = localPlatform(acc);
         ChannelWaAccountDO exist = accountMapper.selectByPhoneNumberId(accountId);
@@ -274,19 +289,19 @@ public class ChannelSocialApiService {
                     .platform(platform)
                     .authType(ChannelWaAccountDO.AUTH_SOCIALAPI)
                     .phoneNumberId(accountId)
-                    .displayPhone(StrUtil.maxLength(StrUtil.blankToDefault(name, accountId), 64))
+                    .displayPhone(StrUtil.subPre(StrUtil.blankToDefault(name, accountId), 64))
                     .userId(userId)
                     .enabled(true)
                     .connState(ChannelWaAccountDO.CONN_OPEN)
                     .build();
             accountMapper.insert(row);
-            log.info("[bindAccount][租户 {} 接入 SocialAPI 账号 {}]", TenantContextHolder.getTenantId(), accountId);
+            log.info("[bindAccount][租户 {} 接入 SocialAPI 账号 {}]", currentTenantId, accountId);
             return row.getId();
         }
         accountMapper.updateById(new ChannelWaAccountDO().setId(exist.getId())
                 .setAuthType(ChannelWaAccountDO.AUTH_SOCIALAPI)
                 .setPlatform(localPlatform(acc))
-                .setDisplayPhone(StrUtil.maxLength(StrUtil.blankToDefault(name, accountId), 64))
+                .setDisplayPhone(StrUtil.subPre(StrUtil.blankToDefault(name, accountId), 64))
                 .setConnState(ChannelWaAccountDO.CONN_OPEN).setEnabled(true));
         return exist.getId();
     }

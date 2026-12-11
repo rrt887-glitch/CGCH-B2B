@@ -326,9 +326,10 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
         customerMapper.updateById(new CrmCustomerDO().setId(reqVO.getId())
                 .setOwnerUserId(reqVO.getNewOwnerUserId()).setOwnerTime(LocalDateTime.now()));
 
-        // 2.3 同时转移
+        // 2.3 同时转移（使用客户原负责人查询关联资源，避免管理员代转时查错人）
         if (CollUtil.isNotEmpty(reqVO.getToBizTypes())) {
-            transfer(reqVO, userId);
+            Long originalOwnerId = customer.getOwnerUserId() != null ? customer.getOwnerUserId() : userId;
+            transfer(reqVO, originalOwnerId);
         }
 
         // 3. 记录转移日志
@@ -642,7 +643,7 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
                         updateCustomer.setRemark(newNote);
                         existCustomer.setRemark(newNote);
                     } else if (!oldRemark.contains(newNote)) {
-                        String mergedRemark = StrUtil.maxLength(oldRemark + "\n" + newNote, 500);
+                        String mergedRemark = StrUtil.subPre(oldRemark + "\n" + newNote, 500);
                         updateCustomer.setRemark(mergedRemark);
                         existCustomer.setRemark(mergedRemark);
                     }

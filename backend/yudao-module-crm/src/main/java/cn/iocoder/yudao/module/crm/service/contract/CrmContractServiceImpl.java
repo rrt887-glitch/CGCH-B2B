@@ -150,17 +150,23 @@ public class CrmContractServiceImpl implements CrmContractService {
                 CrmAuditStatusEnum.PROCESS.getStatus())) {
             throw exception(CONTRACT_UPDATE_FAIL_NOT_DRAFT);
         }
-        // 1.3 校验产品项的有效性
-        List<CrmContractProductDO> contractProducts = validateContractProducts(updateReqVO.getProducts());
+        // 1.3 校验产品项的有效性（仅在显式传入 products 时更新明细，null 表示仅更新主表字段、保留原有产品明细）
+        List<CrmContractProductDO> contractProducts = updateReqVO.getProducts() != null
+                ? validateContractProducts(updateReqVO.getProducts())
+                : null;
         // 1.4 校验关联字段
         validateRelationDataExists(updateReqVO);
 
         // 2.1 更新合同
         CrmContractDO updateObj = BeanUtils.toBean(updateReqVO, CrmContractDO.class);
-        calculateTotalPrice(updateObj, contractProducts);
+        if (contractProducts != null) {
+            calculateTotalPrice(updateObj, contractProducts);
+        }
         contractMapper.updateById(updateObj);
         // 2.2 更新合同关联商品
-        updateContractProduct(updateReqVO.getId(), contractProducts);
+        if (contractProducts != null) {
+            updateContractProduct(updateReqVO.getId(), contractProducts);
+        }
 
         // 3. 记录操作日志上下文
         updateReqVO.setOwnerUserId(oldContract.getOwnerUserId()); // 避免操作日志出现“删除负责人”的情况

@@ -122,6 +122,8 @@ public class ChannelAiAssistService {
     private ChannelResearchService channelResearchService;
     @Resource
     private ChannelAiUsageService channelAiUsageService;
+    @Resource
+    private cn.iocoder.yudao.framework.security.core.service.SecurityFrameworkService securityFrameworkService;
 
     /** 获取当前租户大模型连接状态与实时健康哨兵信息（工作台全员可读，不含敏感密钥） */
     public Map<String, Object> getHealthStatus() {
@@ -352,7 +354,9 @@ public class ChannelAiAssistService {
                     .setEnabled(true);
             Long savedId;
             String savedScope;
-            if (Boolean.TRUE.equals(req.saveToEnterprise())) {
+            boolean canSaveEnterprise = Boolean.TRUE.equals(req.saveToEnterprise())
+                    && securityFrameworkService.hasAnyPermissions("channel:ai:knowledge", "channel:ai:config");
+            if (canSaveEnterprise) {
                 savedId = channelAiService.saveKnowledge(k);
                 savedScope = "enterprise";
             } else {
@@ -562,13 +566,16 @@ public class ChannelAiAssistService {
         if (StrUtil.isNotBlank(cfg.getSalesStyle())) {
             sys.append("\n## 本厂销冠话术风格\n").append(StrUtil.maxLength(cfg.getSalesStyle(), 1200)).append("\n");
         }
-        List<ChannelAiKnowledgeDO> all = new ArrayList<>(channelAiKnowledgeMapper.selectEnabled());
-        if (userId != null) {
-            channelAiKnowledgeMapper.selectPersonal(userId).stream()
-                    .filter(k -> Boolean.TRUE.equals(k.getEnabled()))
-                    .forEach(all::add);
+        List<ChannelAiKnowledgeDO> all = userId != null
+                ? new ArrayList<>(channelAiKnowledgeMapper.selectEnabledFor(userId))
+                : new ArrayList<>(channelAiKnowledgeMapper.selectEnabled().stream()
+                        .filter(k -> !ChannelAiKnowledgeDO.SCOPE_PERSONAL.equals(k.getScope()))
+                        .toList());
+        AiPromptBuilder.MemoryPick memPick = AiPromptBuilder.pickMemories(all);
+        if (StrUtil.isNotBlank(memPick.prompt())) {
+            sys.append("\n## 全局红线与长期记忆（必须严格遵守）\n").append(memPick.prompt()).append("\n");
         }
-        String picked = AiPromptBuilder.pickKnowledge(all, queryText);
+        String picked = AiPromptBuilder.pickKnowledge(all, queryText, null, memPick.injectedIds());
         if (StrUtil.isNotBlank(picked)) {
             sys.append("\n## 相关企业与产品知识库\n").append(picked).append("\n");
         }

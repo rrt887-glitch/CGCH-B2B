@@ -239,9 +239,9 @@ public class ChannelResearchService {
         channelResearchMapper.insert(r);
         ResearchClues clues = new ResearchClues(resolvedEmail, resolvedPhone, raw);
         Long tenantId = TenantContextHolder.getTenantId();
-        executor.submit(() -> {
+        executor.submit(() -> TenantUtils.execute(tenantId, () -> {
             try {
-                TenantUtils.execute(tenantId, () -> run(r.getId(), clues));
+                run(r.getId(), clues);
                 // run 内部有兜底，但线程异常/任务被丢弃时状态可能仍停在 running
                 ChannelResearchDO now = channelResearchMapper.selectById(r.getId());
                 if (now != null && ChannelResearchDO.STATUS_RUNNING.equals(now.getStatus())) {
@@ -249,9 +249,9 @@ public class ChannelResearchService {
                 }
             } catch (Exception e) {
                 log.warn("[create][背调({}) 执行失败] {}", r.getId(), e.getMessage());
-                fail(r.getId(), "背调失败：" + StrUtil.maxLength(StrUtil.nullToEmpty(e.getMessage()), 200));
+                fail(r.getId(), "背调失败：" + StrUtil.subPre(StrUtil.nullToEmpty(e.getMessage()), 200));
             }
-        });
+        }));
         return r.getId();
     }
 

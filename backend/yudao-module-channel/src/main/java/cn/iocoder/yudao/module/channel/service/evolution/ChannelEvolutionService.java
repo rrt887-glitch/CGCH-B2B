@@ -249,8 +249,12 @@ public class ChannelEvolutionService {
             } else {
                 a.setId(old.getId());
                 if (!java.util.Objects.equals(old.getUserId(), targetUserId)) {
-                    // 换绑给新成员时，清空原归属人配置的接待成员列表，避免新会话继续被分到旧归属人的接待池
+                    // 换绑给新成员时，清空原归属人配置的接待成员列表并重置存量会话归属，避免旧成员继续看到或收到推送
                     a.setAssignUserIds("");
+                    conversationMapper.update(null,
+                            new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<ChannelWaConversationDO>()
+                                    .eq(ChannelWaConversationDO::getAccountId, old.getId())
+                                    .set(ChannelWaConversationDO::getOwnerUserId, null));
                 }
                 accountMapper.updateById(a);
                 String oldInstance = old.getPhoneNumberId();

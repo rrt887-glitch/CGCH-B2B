@@ -436,7 +436,7 @@ public class ChannelAiController {
 
     @PostMapping("/assist/rescreen-clues")
     @Operation(summary = "一键 AI 复筛待甄别来信：自动清理营销/系统通知/垃圾信，并为真实线索生成结构化初筛报告与跟进建议")
-    @PreAuthorize("@ss.hasAnyPermissions('crm:clue:query', 'crm:clue:delete', 'crm:customer:query', 'channel:ai:config')")
+    @PreAuthorize("@ss.hasAnyPermissions('crm:clue:delete', 'channel:ai:config')")
     public CommonResult<Map<String, Object>> rescreenClues(
             @RequestParam(value = "useAi", defaultValue = "true") boolean useAi) {
         return success(channelLeadService.rescreenUntransformedClues(getLoginUserId(), useAi));

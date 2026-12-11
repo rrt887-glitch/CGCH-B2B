@@ -194,7 +194,11 @@ async function handleSubmit() {
       totalProductPrice: amount.value,
       totalPrice: amount.value,
       remark: remarkParts.join(' | '),
-      products: props.order?.products ?? [],
+      ...(isEditing.value
+        ? Array.isArray(props.order?.products)
+          ? { products: props.order.products }
+          : {}
+        : { products: [] }),
     };
 
     if (isEditing.value) {
@@ -204,10 +208,10 @@ async function handleSubmit() {
       await createContract(payload);
       const wonCustomerId = form.customerId;
       if (form.syncStageWon) {
-        await Promise.allSettled([
-          updateCustomerStage(wonCustomerId, 5),
-          updateCustomerDealStatus(wonCustomerId, true),
-        ]);
+        await updateCustomerStage(wonCustomerId, 5).catch(() => undefined);
+        if (!props.customer?.dealStatus) {
+          await updateCustomerDealStatus(wonCustomerId, true).catch(() => undefined);
+        }
         // 2.0 签单自进化飞轮：后台异步脱敏提炼「本厂赢单话术案例」，不阻塞当前保存
         void assistAutoWinCase(wonCustomerId)
           .then((res) => {
