@@ -208,7 +208,7 @@ services:
     image: redis:7
     restart: unless-stopped
     logging: *logging
-    command: ["sh", "-c", "exec redis-server --requirepass \"\$\$REDIS_PASSWORD\" --appendonly yes"]
+    command: ["sh", "-c", "exec redis-server --requirepass \"\$\$REDIS_PASSWORD\" --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru"]
     environment:
       REDIS_PASSWORD: \${REDIS_PASSWORD}
     volumes:

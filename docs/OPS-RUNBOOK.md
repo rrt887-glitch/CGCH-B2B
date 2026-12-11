@@ -192,6 +192,26 @@ bash /opt/cgch/rollback.sh
 
 ---
 
+## 三点五、单机加固（已配置/建议配置）
+
+已完成：
+- 所有容器 `restart: unless-stopped`（进程崩溃自动拉起）
+- MySQL / Evolution 数据库 healthcheck
+- Docker 日志轮转（20MB × 3）
+- Redis 限制 `maxmemory 256mb`（防止缓存吃满内存）
+
+建议在阿里云控制台完成（5 分钟）：
+1. **ECS 自动快照**：ECS 控制台 → 实例 → 自动快照策略 → 新建（每天 03:00，保留 7 天）→ 应用到本实例
+2. **云监控告警**：云监控 → 报警规则 → 主机监控 → CPU>80%、内存>85%、磁盘>80% 通知到手机
+3. **swap（内存不足兜底）**：如 `free -h` 显示 Swap 为 0，执行下面的加 2G swap 命令
+
+```bash
+# 加 2G swap（可选，内存不足时防 OOM）
+sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+free -h
+```
+
 ## 四、故障处置卡
 
 | 故障 | 表现 | 处置 |
