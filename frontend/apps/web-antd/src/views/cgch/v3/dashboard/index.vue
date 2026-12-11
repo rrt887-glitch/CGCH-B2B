@@ -92,11 +92,13 @@ const pendingCount = computed(
     (data.value?.support.mail.length ?? 0),
 );
 
+const loadError = ref(false);
 let requestSequence = 0;
 let lastLoadedAt = 0;
 async function load(silent?: boolean | Event) {
   const sequence = ++requestSequence;
   if (silent !== true) loading.value = true;
+  loadError.value = false;
   try {
     const result = await getDashboardV3(
       range.value[0].format('YYYY-MM-DD'),
@@ -106,6 +108,8 @@ async function load(silent?: boolean | Event) {
       data.value = result;
       lastLoadedAt = Date.now();
     }
+  } catch {
+    if (sequence === requestSequence) loadError.value = true;
   } finally {
     if (sequence === requestSequence) loading.value = false;
   }
@@ -165,6 +169,10 @@ onActivated(() => {
                 {{ pendingCount }} 项待你处理
               </span>
             </h1>
+            <div v-if="loadError && !data" class="mt-1 text-[12.5px] text-[#FF3B30]">
+              今日数据加载失败，请
+              <a class="cursor-pointer text-[#0071E3] underline" @click="load()">点击重试</a>
+            </div>
           </div>
 
           <div class="v3-dash__controls">

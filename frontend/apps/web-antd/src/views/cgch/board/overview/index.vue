@@ -260,20 +260,26 @@ async function renderCharts() {
   ], true));
 }
 
+const loadError = ref(false);
 async function load() {
   loading.value = true;
+  loadError.value = false;
   try {
     data.value = await getDashboardOverview(days.value, userId.value);
+  } catch {
+    loadError.value = true;
   } finally {
     loading.value = false;
   }
-  await renderCharts();
+  if (data.value) {
+    await renderCharts();
+  }
 }
 
 watch([days, userId], load);
 watch(isDark, renderCharts);
 onMounted(async () => {
-  users.value = (await getSimpleUserList()) as any;
+  users.value = (await getSimpleUserList().catch(() => [])) as any;
   usersLoaded.value = true;
   await load();
 });
@@ -285,7 +291,14 @@ onMounted(async () => {
       <div>
         <h2 class="bo-title">经营分析</h2>
         <div class="bo-sub">
-          {{ data ? `${data.startDate} 至今 · 环比前 ${data.days} 天 · ${scopeLabel}` : '正在同步经营统计…' }}
+          <template v-if="data">
+            {{ `${data.startDate} 至今 · 环比前 ${data.days} 天 · ${scopeLabel}` }}
+          </template>
+          <template v-else-if="loadError">
+            经营统计加载失败
+            <a class="ml-2 text-[#0071E3]" @click="load">点击重试</a>
+          </template>
+          <template v-else>正在同步经营统计…</template>
         </div>
       </div>
 

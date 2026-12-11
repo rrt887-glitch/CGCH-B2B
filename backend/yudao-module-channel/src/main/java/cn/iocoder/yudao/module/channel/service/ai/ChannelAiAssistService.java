@@ -157,8 +157,14 @@ public class ChannelAiAssistService {
             default -> "场景：地道外贸商务改写。将业务员输入的中文大白话或草稿改写为地道、得体、自然的海外商务买手沟通表达；若未输入草稿，则结合上下文直接拟定得体回复。";
         };
 
-        String targetLang = StrUtil.blankToDefault(req == null ? null : req.targetLang(),
-                StrUtil.blankToDefault(cfg.getDefaultLanguage(), "客户来信所使用的外语（无法判断时用 English）"));
+        String rawDefaultLang = StrUtil.trim(StrUtil.nullToEmpty(cfg.getDefaultLanguage()));
+        if (rawDefaultLang.isEmpty() || "auto".equalsIgnoreCase(rawDefaultLang)) {
+            rawDefaultLang = "客户来信所使用的外语（无法判断时用 English）";
+        }
+        String rawTargetLang = req == null ? "" : StrUtil.trim(StrUtil.nullToEmpty(req.targetLang()));
+        String targetLang = (rawTargetLang.isEmpty() || "auto".equalsIgnoreCase(rawTargetLang))
+                ? rawDefaultLang
+                : rawTargetLang;
 
         StringBuilder sys = new StringBuilder();
         sys.append("你是资深外贸金牌业务代表，正在协助同事撰写发送给海外 B2B 买家的")

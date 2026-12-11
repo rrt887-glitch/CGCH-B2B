@@ -66,6 +66,8 @@ public class ChannelEvolutionService {
     private ChannelWhatsAppService whatsAppService;
     @Resource
     private ChannelEvolutionProxyService proxyService;
+    @Resource
+    private cn.iocoder.yudao.module.channel.service.realtime.ChannelRealtimeService channelRealtimeService;
 
     private ChannelOAuthProperties.Evolution cfg() {
         return channelOAuthProperties.getEvolution();
@@ -1026,7 +1028,8 @@ public class ChannelEvolutionService {
             String next = savedName != null ? savedName : (StrUtil.isBlank(conv.getProfileName()) ? pushName : null);
             if (next != null && !next.equals(conv.getProfileName())) {
                 conversationMapper.updateById(new ChannelWaConversationDO()
-                        .setId(conv.getId()).setProfileName(StrUtil.maxLength(next, 200)));
+                        .setId(conv.getId()).setProfileName(StrUtil.subPre(next, 200)));
+                channelRealtimeService.conversationChanged(conv.getId(), null, "remark");
                 log.info("[contactRemarkUpdate][账号 {} 会话 {} 备注同步为「{}」]", a.getId(), conv.getId(), next);
             }
         }
@@ -1213,12 +1216,20 @@ public class ChannelEvolutionService {
     static ObjectNode toMeta(JsonNode d, String customer) {
         JsonNode msg = d.path("message");
         String type = d.path("messageType").asText("");
-        for (int i = 0; i < 3 && WRAPPERS.contains(type); i++) {
+        boolean wasLottieWrapper = "lottieStickerMessage".equals(type);
+        for (int i = 0; i < 4 && WRAPPERS.contains(type); i++) {
+            if ("lottieStickerMessage".equals(type)) {
+                wasLottieWrapper = true;
+            }
             JsonNode wrapped = msg.path(type).path("message");
             if (wrapped.isMissingNode() || !wrapped.isObject()) {
                 break;
             }
             msg = wrapped;
+            // editedMessage 内层常见 protocolMessage.editedMessage 嵌套
+            if (msg.has("protocolMessage") && msg.path("protocolMessage").has("editedMessage")) {
+                msg = msg.path("protocolMessage").path("editedMessage");
+            }
             String inner = null;
             for (java.util.Iterator<String> it = msg.fieldNames(); it.hasNext(); ) {
                 String f = it.next();
@@ -1253,7 +1264,7 @@ public class ChannelEvolutionService {
                 ObjectNode media = o.putObject(kind);
                 media.put("id", "evo:" + id);
                 String mime = src.path("mimetype").asText(null);
-                if (StrUtil.isBlank(mime) && ("lottieStickerMessage".equals(type) || src.path("isLottie").asBoolean(false))) {
+                if (StrUtil.isBlank(mime) && (wasLottieWrapper || "lottieStickerMessage".equals(type) || src.path("isLottie").asBoolean(false))) {
                     mime = "application/was";
                 }
                 media.put("mime_type", mime);

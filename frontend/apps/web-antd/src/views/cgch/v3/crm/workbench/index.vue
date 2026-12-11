@@ -1157,17 +1157,26 @@ async function doCreateCustomer() {
       },
     );
     const createdId: any = await createCustomer(payload as any);
+    let transferFailed = false;
     if (
       typeof createdId === 'number' &&
       createdId > 0 &&
       targetOwner !== myUserId.value
     ) {
-      await transferCustomer({
-        id: createdId,
-        newOwnerUserId: targetOwner,
-      } as any).catch(() => undefined);
+      try {
+        await transferCustomer({
+          id: createdId,
+          newOwnerUserId: targetOwner,
+        } as any);
+      } catch {
+        transferFailed = true;
+      }
     }
-    message.success('新客户已建档至「1. 新询盘」');
+    if (transferFailed) {
+      message.warning('新客户已建档，但自动指派负责人失败（当前归属您名下），请稍后手动转交');
+    } else {
+      message.success('新客户已建档至「1. 新询盘」');
+    }
     createOpen.value = false;
     Object.assign(newCustForm, {
       name: '',
@@ -1372,6 +1381,9 @@ async function handleDoImport() {
 }
 
 async function handleExportCustomers() {
+  if (activeStage.value === 'archived') {
+    message.info('已暂缓筛选将按常规条件导出（如需仅导出已暂缓客户请先在表格查看）');
+  }
   const sceneType =
     sceneScope.value === 'mine' ? 1 : sceneScope.value === 'sub' ? 3 : undefined;
   const data = await exportCustomer({
@@ -1389,6 +1401,7 @@ async function handleExportCustomers() {
         : undefined,
     name: keyword.value.trim() || undefined,
     starred: quickChip.value === 'starred' ? true : undefined,
+    contactStatus: quickChip.value === 'due' ? 1 : undefined,
     tagId: filterTagId.value,
   });
   downloadFileFromBlobPart({ fileName: '客户列表.xlsx', source: data });

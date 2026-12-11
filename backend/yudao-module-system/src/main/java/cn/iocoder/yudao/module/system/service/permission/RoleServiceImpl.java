@@ -103,7 +103,10 @@ public class RoleServiceImpl implements RoleService {
     }
 
     @Override
-    @CacheEvict(value = RedisKeyConstants.ROLE, key = "#id")
+    @org.springframework.cache.annotation.Caching(evict = {
+            @CacheEvict(value = RedisKeyConstants.ROLE, key = "#id"),
+            @CacheEvict(value = RedisKeyConstants.AUTH_PERMISSION_SNAPSHOT, allEntries = true)
+    })
     public void updateRoleDataScope(Long id, Integer dataScope, Set<Long> dataScopeDeptIds) {
         // 校验角色存在；超级管理员/租户管理员锁定全公司数据范围，内置业务员角色与自定义角色允许调整
         RoleDO role = roleMapper.selectById(id);
@@ -124,7 +127,10 @@ public class RoleServiceImpl implements RoleService {
 
     @Override
     @Transactional(rollbackFor = Exception.class)
-    @CacheEvict(value = RedisKeyConstants.ROLE, key = "#id")
+    @org.springframework.cache.annotation.Caching(evict = {
+            @CacheEvict(value = RedisKeyConstants.ROLE, key = "#id"),
+            @CacheEvict(value = RedisKeyConstants.AUTH_PERMISSION_SNAPSHOT, allEntries = true)
+    })
     @LogRecord(type = SYSTEM_ROLE_TYPE, subType = SYSTEM_ROLE_DELETE_SUB_TYPE, bizNo = "{{#id}}",
             success = SYSTEM_ROLE_DELETE_SUCCESS)
     public void deleteRole(Long id) {
@@ -142,7 +148,10 @@ public class RoleServiceImpl implements RoleService {
 
     @Override
     @Transactional(rollbackFor = Exception.class)
-    @CacheEvict(value = RedisKeyConstants.ROLE, allEntries = true)
+    @org.springframework.cache.annotation.Caching(evict = {
+            @CacheEvict(value = RedisKeyConstants.ROLE, allEntries = true),
+            @CacheEvict(value = RedisKeyConstants.AUTH_PERMISSION_SNAPSHOT, allEntries = true)
+    })
     public void deleteRoleList(List<Long> ids) {
         // 1. 校验是否可以删除
         ids.forEach(this::validateRoleForUpdate);
