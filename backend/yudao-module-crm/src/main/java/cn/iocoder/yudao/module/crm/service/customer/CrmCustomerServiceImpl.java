@@ -150,8 +150,17 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
         CrmCustomerDO updateObj = BeanUtils.toBean(updateReqVO, CrmCustomerDO.class);
         if (updateReqVO.getDemandProductIds() != null) {
             List<Long> cleanIds = updateReqVO.getDemandProductIds().stream().filter(Objects::nonNull).distinct().toList();
-            updateObj.setDemandProductIds(cleanIds);
-            updateObj.setDemandProduct(demandProductService.formatDisplayNames(cleanIds));
+            if (!cleanIds.isEmpty()) {
+                updateObj.setDemandProductIds(cleanIds);
+                updateObj.setDemandProduct(demandProductService.formatDisplayNames(cleanIds));
+            } else if (CollUtil.isNotEmpty(oldCustomer.getDemandProductIds())) {
+                // 客户此前已有结构化产品 ID，用户全部移除时同步清空
+                updateObj.setDemandProductIds(cleanIds);
+                updateObj.setDemandProduct("");
+            } else {
+                // 历史纯文本需求产品客户在未选新 ID 时，保留原 demandProduct 文本不被误清空
+                updateObj.setDemandProductIds(null);
+            }
         }
         customerMapper.updateById(updateObj);
         if (oldCustomer.getContactNextTime() != null && updateReqVO.getContactNextTime() == null) {

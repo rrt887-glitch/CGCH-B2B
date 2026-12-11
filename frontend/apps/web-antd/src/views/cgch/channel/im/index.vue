@@ -80,6 +80,9 @@ import {
   stageLabel,
   stageOptions,
 } from '#/views/cgch/v3/crm/components/shared';
+import DemandProductSelect, {
+  resolveDemandProductNames,
+} from '#/views/cgch/v3/crm/components/DemandProductSelect.vue';
 import { normalizePhoneKeyword } from '#/utils/phone-keyword';
 import { countryName } from '#/views/cgch/crm/shared/countries';
 import {
@@ -816,6 +819,7 @@ const imBoardForm = reactive({
   currency: 'USD' as CurrencyCode,
   amount: undefined as number | undefined,
   productQty: '',
+  demandProductIds: [] as number[],
   quoteTerms: '',
   sampleInfo: '',
 });
@@ -826,6 +830,9 @@ function openImBoardEdit(open: boolean) {
     imBoardForm.currency = b.currency || 'USD';
     imBoardForm.amount = b.amount;
     imBoardForm.productQty = (customer.value as any).demandProduct || b.productQty || '';
+    imBoardForm.demandProductIds = Array.isArray((customer.value as any).demandProductIds)
+      ? [...(customer.value as any).demandProductIds]
+      : [];
     imBoardForm.quoteTerms = b.quoteTerms || '';
     imBoardForm.sampleInfo = b.sampleInfo || '';
   }
@@ -834,10 +841,21 @@ async function saveImBoard() {
   if (!customer.value?.id) return;
   imBoardSaving.value = true;
   try {
+    const prevIds: number[] = Array.isArray((customer.value as any).demandProductIds)
+      ? (customer.value as any).demandProductIds
+      : [];
+    const nextIds = [...imBoardForm.demandProductIds];
+    const resolvedProductText =
+      nextIds.length > 0
+        ? resolveDemandProductNames(nextIds).join('、')
+        : prevIds.length > 0
+          ? ''
+          : imBoardForm.productQty;
+    (customer.value as any).demandProductIds = nextIds;
     await saveCustomerDealBoard(customer.value as any, {
       currency: imBoardForm.currency,
       amount: imBoardForm.amount ?? undefined,
-      productQty: imBoardForm.productQty,
+      productQty: resolvedProductText,
       quoteTerms: imBoardForm.quoteTerms,
       sampleInfo: imBoardForm.sampleInfo,
     });
@@ -4428,10 +4446,10 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                         class="flex-1"
                       />
                     </div>
-                    <Input
-                      v-model:value="imBoardForm.productQty"
+                    <DemandProductSelect
+                      v-model="imBoardForm.demandProductIds"
                       size="small"
-                      placeholder="需求产品，如：激光生发帽 T1 500台"
+                      placeholder="搜索或选择需求产品"
                     />
                     <Input
                       v-model:value="imBoardForm.quoteTerms"

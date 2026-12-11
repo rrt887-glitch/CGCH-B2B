@@ -172,6 +172,24 @@ onMounted(() => {
     @change="handleChange"
     @blur="searchText = ''"
   >
+    <template #dropdownRender="{ menuNode }">
+      <component :is="menuNode" />
+      <div
+        v-if="searchText.trim() && canCreate && !exactMatchItem && visibleOptions.length > 0"
+        class="border-t border-black/[0.06] px-2.5 py-2"
+      >
+        <button
+          type="button"
+          class="flex w-full cursor-pointer items-center justify-center gap-1 rounded-lg border-none bg-[#EBF5FF] px-3 py-1.5 text-[12px] font-semibold text-[#0071E3] transition hover:bg-[#DCEEFF] disabled:opacity-60"
+          :disabled="creating"
+          @mousedown.prevent
+          @click="handleQuickCreate"
+        >
+          <IconifyIcon icon="lucide:plus" class="size-3.5" />
+          <span>{{ creating ? '新增中…' : `新增产品「${searchText.trim()}」` }}</span>
+        </button>
+      </div>
+    </template>
     <template #notFoundContent>
       <div class="flex flex-col items-center gap-2 px-3 py-4 text-center">
         <span class="text-[12.5px] text-[#6E6E73]">
