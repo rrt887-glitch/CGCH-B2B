@@ -57,6 +57,8 @@ public class ChannelAiService {
     private static final Pattern NO_REPLY = Pattern.compile("(?i)(no-?reply|mailer-daemon|postmaster|notification|bounce)");
 
     @Resource
+    private cn.iocoder.yudao.module.channel.service.policy.ChannelSendPolicyService channelSendPolicyService;
+    @Resource
     private ChannelAiConfigMapper channelAiConfigMapper;
     @Resource
     private ChannelAiKnowledgeMapper channelAiKnowledgeMapper;
@@ -1169,6 +1171,12 @@ public class ChannelAiService {
         }
         ChannelWaAccountDO account = whatsAppService.getAccountInternal(conv.getAccountId());
         if (account == null) {
+            return;
+        }
+        // 客户已被拉黑（发送策略黑名单）：AI 不应继续自动回复（CONV-02）
+        if (ChannelWaAccountDO.PLATFORM_WHATSAPP.equals(StrUtil.blankToDefault(conv.getPlatform(), account.getPlatform()))
+                && channelSendPolicyService.isWhatsAppSuppressed(conv.getWaId())) {
+            log.info("[handleWhatsAppInbound][{}] 客户在发送黑名单中，跳过 AI 自动回复", conversationId);
             return;
         }
         Decision wt = workTime(cfg.getWaMode(), afterWait);

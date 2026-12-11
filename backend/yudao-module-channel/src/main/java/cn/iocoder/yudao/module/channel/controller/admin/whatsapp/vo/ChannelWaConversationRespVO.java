@@ -51,6 +51,9 @@ public class ChannelWaConversationRespVO {
     @Schema(description = "客户等级（crm_customer_level 字典值）")
     private Integer customerLevel;
 
+    @Schema(description = "WhatsApp 号码是否已在发送策略黑名单（拉黑后 AI 不自动回复、外发被拦截）")
+    private Boolean suppressed;
+
     @Schema(description = "客户所在国家/地区 ISO 3166-1 二字码，例如 US、GB、DE")
     private String countryCode;
 

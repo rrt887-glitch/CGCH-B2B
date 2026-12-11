@@ -65,6 +65,8 @@ export namespace ChannelWaApi {
     customerName?: string;
     clueId?: number;
     clueName?: string;
+    /** 是否已在发送策略黑名单（拉黑后 AI 不自动回复、手动外发会被拦截） */
+    suppressed?: boolean;
     lastMessageTime?: number | string;
     lastInboundTime?: number | string;
     lastMessagePreview?: string;

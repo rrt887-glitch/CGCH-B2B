@@ -2057,6 +2057,10 @@ public class ChannelWhatsAppService {
         ChannelWaConversationDO c = validateConversationReadable(userId, id);
         ChannelWaConversationRespVO vo = toConversationVOs(List.of(c)).get(0);
         vo.setCanHandle(canHandle(userId, c));
+        // 拉黑（发送策略黑名单）要在会话里可见：AI 不会自动回复，手动外发也会被拦截
+        vo.setSuppressed(ChannelWaAccountDO.PLATFORM_WHATSAPP.equals(StrUtil.blankToDefault(c.getPlatform(),
+                ChannelWaAccountDO.PLATFORM_WHATSAPP))
+                && channelSendPolicyService.isWhatsAppSuppressed(c.getWaId()));
         return vo;
     }
 

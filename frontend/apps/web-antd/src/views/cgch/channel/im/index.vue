@@ -73,6 +73,9 @@ import {
   onChannelRealtime,
   reconnectChannelRealtimeNow,
 } from '#/utils/channel-realtime';
+import { followUpSummaryText } from './follow-up';
+import { conversationEmptyDescription } from './list-empty';
+import { aiToggleBlockedMessage } from './suppression';
 import { requestClient } from '#/api/request';
 import {
   levelLabel,
@@ -219,13 +222,14 @@ const teamView = computed(
  * 列表为空时的提示。有搜索词时必须说“没有匹配结果”，
  * 否则会显示“没有进行中的会话”，让人误以为收件箱本身是空的。
  */
-const emptyDescription = computed(() => {
-  if (searchedKeyword.value)
-    return `没有找到与“${searchedKeyword.value}”匹配的会话`;
-  if (teamView.value)
-    return '没有同事负责的会话（需要部门数据权限才能看到下属的会话）';
-  return statusFilter.value === 'open' ? '没有进行中的会话' : '暂无会话';
-});
+const emptyDescription = computed(() =>
+  conversationEmptyDescription({
+    searchedKeyword: searchedKeyword.value,
+    listFilter: listFilter.value,
+    statusFilter: statusFilter.value,
+    teamView: teamView.value,
+  }),
+);
 const listTitle = computed(() => {
   if (props.embedded) return '会话';
   if (props.accountId) {
@@ -1014,12 +1018,19 @@ async function changeStage(v: number) {
 
 // ===== 会话的 AI 自动回复开关 =====
 const aiSaving = ref(false);
+/** 当前客户是否已在发送黑名单（拉黑）：AI 不自动回复、外发被拦截 */
+const currentSuppressed = computed(() => Boolean(current.value?.suppressed));
 const aiReplyLabel = computed(() =>
   current.value?.group ? 'AI 自动回复这个群' : 'AI 自动回复此会话',
 );
 async function toggleConversationAi(on: boolean) {
   const c = current.value;
   if (!c || !isWa(c) || readOnly.value || aiSaving.value) return;
+  const blocked = aiToggleBlockedMessage(currentSuppressed.value);
+  if (on && blocked) {
+    message.warning(blocked);
+    return;
+  }
   aiSaving.value = true;
   try {
     const save = c.group ? setWaGroupAi : setWaPrivateAi;
@@ -3115,6 +3126,15 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                 <span>AI 托管</span>
               </label>
 
+              <Tag
+                v-if="currentSuppressed && isWa(current)"
+                color="red"
+                class="m-0 !rounded-full"
+                title="该客户在发送策略黑名单：AI 不会自动回复，外发消息会被拦截；到「设置 → 发送策略」可移出"
+              >
+                已拉黑
+              </Tag>
+
               <Tag v-if="readOnly" color="orange" class="m-0 !rounded-full"
                 >同事公开 · 只读</Tag
               >
@@ -4527,7 +4547,12 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
               </span>
             </div>
             <div class="mt-1.5 text-[12.5px] leading-[19px] text-[#3A3A3C]">
-              {{ customer?.contactLastContent || '暂无跟进记录，可点击下方「写跟进」补充沟通要点。' }}
+              {{
+                followUpSummaryText(
+                  customer?.contactLastContent,
+                  customer?.contactLastTime,
+                )
+              }}
             </div>
           </div>
         </template>
@@ -4587,6 +4612,12 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
             <span class="truncate text-[12.5px] font-medium text-[#6E6E73]">{{
               accountName(current.accountId) || plat(current).label
             }}</span>
+          </div>
+          <div v-if="currentSuppressed && isWa(current)" class="im-info-row">
+            <span class="im-info-label">发送状态</span>
+            <span class="text-[12.5px] font-semibold text-[#FF3B30]">
+              已拉黑 · AI 不自动回复
+            </span>
           </div>
         </div>
 

@@ -155,6 +155,12 @@ public class ChannelSendPolicyService {
         return !channelSuppressionMapper.selectMatches(CHANNEL_MAIL, keys).isEmpty();
     }
 
+    /** WhatsApp 号码是否在退订 / 黑名单里（拉黑后 AI 也不应该继续自动回复） */
+    public boolean isWhatsAppSuppressed(String waId) {
+        String d = digits(waId);
+        return !d.isEmpty() && channelSuppressionMapper.selectOne(CHANNEL_WHATSAPP, d) != null;
+    }
+
     public void checkWhatsApp(Long accountId, String waId, boolean automated) {
         String d = digits(waId);
         if (!d.isEmpty() && channelSuppressionMapper.selectOne(CHANNEL_WHATSAPP, d) != null) {
