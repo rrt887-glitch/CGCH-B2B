@@ -82,6 +82,23 @@ public class ChannelFileHelper {
     }
 
     /** 读取之前保存的文件内容 */
+    /** 172.16.0.0/12 私网段判断 */
+    private static boolean isPrivate172(String host) {
+        if (!host.startsWith("172.")) {
+            return false;
+        }
+        String[] parts = host.split("\\.");
+        if (parts.length < 2) {
+            return false;
+        }
+        try {
+            int second = Integer.parseInt(parts[1]);
+            return second >= 16 && second <= 31;
+        } catch (NumberFormatException e) {
+            return false;
+        }
+    }
+
     public byte[] load(String url) throws Exception {
         Matcher m = LOCAL_URL.matcher(StrUtil.subBefore(url, "?", false));
         if (m.find()) {
@@ -89,7 +106,20 @@ public class ChannelFileHelper {
             return fileService.getFileContent(Long.valueOf(m.group(1)), path);
         }
         // 对象存储等公网地址，直接下载
-        HttpResponse<byte[]> resp = HTTP.send(HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(60)).build(),
+        // 只允许 http/https，且拒绝内网/回环/链路本地/云元数据地址，避免服务端被诱导请求内网（SSRF）
+        java.net.URI uri = URI.create(url);
+        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase();
+        if (!scheme.equals("http") && !scheme.equals("https")) {
+            throw new IllegalArgumentException("附件地址只支持 http/https");
+        }
+        String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase();
+        if (host.isEmpty() || host.equals("localhost") || host.endsWith(".localhost")
+                || host.equals("metadata.google.internal") || host.equals("169.254.169.254")
+                || host.startsWith("127.") || host.startsWith("10.") || host.startsWith("192.168.")
+                || host.startsWith("169.254.") || isPrivate172(host) || host.startsWith("[")) {
+            throw new IllegalArgumentException("附件地址不允许指向内网或本机");
+        }
+        HttpResponse<byte[]> resp = HTTP.send(HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(60)).build(),
                 HttpResponse.BodyHandlers.ofByteArray());
         if (resp.statusCode() >= 300) {
             throw new IllegalStateException("读取文件失败：HTTP " + resp.statusCode());

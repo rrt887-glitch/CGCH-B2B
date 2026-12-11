@@ -380,6 +380,13 @@ else
   say "暂时访问不了 GitHub（私有仓库需在 /opt/cgch/.github-token 放只读令牌），继续使用镜像内置脚本"
 fi
 say "检查数据库升级"
+# 升级前强制备份：有备份脚本就必须成功，失败即终止升级（避免坏迁移把数据一起带走）
+if [ -x /usr/local/bin/cgch-backup.sh ]; then
+  say "升级前备份数据库与配置（失败会终止升级）"
+  /usr/local/bin/cgch-backup.sh --pre-upgrade || die "升级前备份失败，已停止升级（请先处理磁盘/备份问题）"
+else
+  say "警告：未安装 /usr/local/bin/cgch-backup.sh，本次升级没有数据库备份（上线后请尽快按 docs/OPS-RUNBOOK.md 配置）"
+fi
 docker compose exec -T mysql cgch-migrate </dev/null || die "数据库升级失败，请把上面的输出发给技术支持"
 say "启动服务"
 docker compose up -d --remove-orphans

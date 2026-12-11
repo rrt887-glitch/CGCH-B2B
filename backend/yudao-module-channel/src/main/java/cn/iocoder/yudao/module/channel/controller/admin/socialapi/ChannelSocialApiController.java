@@ -71,6 +71,9 @@ public class ChannelSocialApiController {
                 detail = e.getMessage();
             }
         }
+        // error / error_description 来自未认证 query 参数，必须转义后再拼 HTML，避免反射型 XSS
+        title = org.springframework.web.util.HtmlUtils.htmlEscape(title);
+        detail = org.springframework.web.util.HtmlUtils.htmlEscape(detail);
         return "<!doctype html><html lang=\"zh\"><head><meta charset=\"utf-8\"><title>" + title
                 + "</title></head><body style=\"font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;padding:48px;text-align:center\">"
                 + "<h2>" + title + "</h2><p style=\"color:#6e6e73\">" + detail + "</p>"

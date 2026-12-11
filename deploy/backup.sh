@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# CGCH 备份脚本：数据库 + Evolution 数据 + 部署状态文件
+#
+# 用法：
+#   cgch-backup.sh                 日常备份（保留 7 天）
+#   cgch-backup.sh --pre-upgrade   升级前备份（必须成功，否则调用方应终止升级）
+#
+# 可选环境变量（写在 /opt/cgch/.env.backup 或 systemd EnvironmentFile）：
+#   BACKUP_DIR=/var/backups/cgch          本地备份目录
+#   BACKUP_RETENTION_DAYS=7               本地保留天数
+#   BACKUP_OSS_BUCKET=oss://xxx/cgch      配置后自动上传到阿里云 OSS（需要 ossutil 已安装）
+#   BACKUP_NOTIFY_WEBHOOK=https://...     企业微信/飞书 webhook，备份成功/失败都会通知
+#   BACKUP_MIN_FREE_GB=10                 升级前磁盘剩余空间下限（GB）
+set -uo pipefail
+
+DIR=/opt/cgch
+BACKUP_DIR="${BACKUP_DIR:-/var/backups/cgch}"
+RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-7}"
+MIN_FREE_GB="${BACKUP_MIN_FREE_GB:-10}"
+TS="$(date +%F-%H%M%S)"
+MODE="${1:-daily}"
+PREFIX="cgch-backup"
+[ "$MODE" = "--pre-upgrade" ] && PREFIX="pre-upgrade"
+OUT="$BACKUP_DIR/$TS"
+FAILED=0
+
+say() { printf '\033[1;32m==> %s\033[0m\n' "$*"; }
+warn() { printf '\033[1;33m!! %s\033[0m\n' "$*"; }
+err() { printf '\033[1;31m错误：%s\033[0m\n' "$*" >&2; }
+
+notify() {
+  local status="$1" message="$2"
+  if [ -n "${BACKUP_NOTIFY_WEBHOOK:-}" ]; then
+    curl -fsS -m 10 -H 'Content-Type: application/json' \
+      -d "{\"msgtype\":\"text\",\"text\":{\"content\":\"[CGCH 备份] $status\n主机: $(hostname)\n时间: $(date '+%F %T')\n$message\"}}" \
+      "$BACKUP_NOTIFY_WEBHOOK" >/dev/null 2>&1 || warn "备份通知发送失败"
+  fi
+}
+
+die() {
+  err "$*"
+  notify "失败" "$*"
+  exit 1
+}
+
+cd "$DIR" || die "目录不存在：$DIR"
+
+# ---------- 0. 前置检查 ----------
+[ -x "$(command -v docker)" ] || die "找不到 docker"
+docker compose ps -q mysql >/dev/null 2>&1 || die "docker compose 不可用（$DIR）"
+
+FREE_GB=$(df -BG /var/backups 2>/dev/null | awk 'NR==2 {gsub("G","",$4); print $4}')
+if [ -n "$FREE_GB" ] && [ "$FREE_GB" -lt "$MIN_FREE_GB" ]; then
+  die "磁盘剩余空间不足（${FREE_GB}GB < ${MIN_FREE_GB}GB），请先清理后再备份/升级"
+fi
+
+mkdir -p "$OUT" || die "无法创建备份目录 $OUT"
+say "备份开始：$OUT"
+
+# ---------- 1. MySQL ----------
+say "备份 MySQL..."
+docker compose exec -T mysql sh -c 'exec mysqldump -uroot -p"$MYSQL_ROOT_PASSWORD" \
+  --single-transaction --quick --routines --triggers --events --default-character-set=utf8mb4 ruoyi-vue-pro' \
+  | gzip -1 > "$OUT/mysql.sql.gz" || die "MySQL 备份失败"
+[ -s "$OUT/mysql.sql.gz" ] || die "MySQL 备份文件为空"
+# 校验备份可解压
+gzip -t "$OUT/mysql.sql.gz" || die "MySQL 备份文件损坏"
+
+# ---------- 2. Evolution（WhatsApp 会话数据库 + 实例凭证）----------
+if docker compose ps -q evolution-db >/dev/null 2>&1; then
+  say "备份 Evolution 数据库..."
+  docker compose exec -T evolution-db sh -c 'exec pg_dump -U evolution evolution' \
+    | gzip -1 > "$OUT/evolution.sql.gz" || warn "Evolution 数据库备份失败（WhatsApp 历史可能不完整）"
+fi
+
+if docker volume inspect cgch_evolution-instances >/dev/null 2>&1; then
+  say "备份 Evolution 实例数据..."
+  docker run --rm -v cgch_evolution-instances:/v:ro -v "$OUT":/b alpine:3 \
+    tar czf /b/evolution-instances.tgz -C /v . >/dev/null 2>&1 || warn "Evolution 实例数据备份失败"
+fi
+
+# ---------- 3. 部署状态文件（.env 含字段加密密钥，必须备份）----------
+say "备份部署配置与证书..."
+for f in .env docker-compose.yml docker-compose.override.yml site-extra.caddy image-registry; do
+  [ -f "$DIR/$f" ] && cp -a "$DIR/$f" "$OUT/" 2>/dev/null
+done
+[ -d "$DIR/certs" ] && tar czf "$OUT/certs.tgz" -C "$DIR" certs
+# .env 单独加密（含数据库密码与字段加密密钥），避免备份泄露即全泄露
+if [ -f "$DIR/.env" ] && [ -n "${BACKUP_ENCRYPT_PASS:-}" ]; then
+  openssl enc -aes-256-cbc -salt -pbkdf2 -pass env:BACKUP_ENCRYPT_PASS \
+    -in "$DIR/.env" -out "$OUT/env.enc" && shred -u "$OUT/.env" 2>/dev/null || true
+fi
+
+# ---------- 4. 校验与清单 ----------
+( cd "$OUT" && sha256sum ./* > SHA256SUMS 2>/dev/null ) || true
+TOTAL=$(du -sh "$OUT" | awk '{print $1}')
+say "备份完成：$OUT（$TOTAL）"
+
+# ---------- 5. 上传异地（OSS）----------
+if [ -n "${BACKUP_OSS_BUCKET:-}" ]; then
+  if command -v ossutil >/dev/null 2>&1; then
+    say "上传到 OSS：$BACKUP_OSS_BUCKET"
+    ossutil cp -r "$OUT" "${BACKUP_OSS_BUCKET%/}/$TS/" -f >/dev/null 2>&1 \
+      || die "OSS 上传失败（本地备份已保留）"
+  else
+    warn "未安装 ossutil，跳过 OSS 上传（异地备份未完成！）"
+  fi
+fi
+
+# ---------- 6. 清理旧备份 ----------
+find "$BACKUP_DIR" -maxdepth 1 -type d -name '20*' -mtime +"$RETENTION_DAYS" -exec rm -rf {} + 2>/dev/null || true
+
+notify "成功" "目录：$OUT\n大小：$TOTAL\n模式：$MODE"
+say "全部完成"

@@ -1,0 +1,19 @@
+# 安装方法见 docs/OPS-RUNBOOK.md：
+#   sudo cp deploy/backup.sh /usr/local/bin/cgch-backup.sh
+#   sudo chmod +x /usr/local/bin/cgch-backup.sh
+#   sudo cp deploy/systemd/cgch-backup.* /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now cgch-backup.timer
+
+[Unit]
+Description=CGCH 每日备份（MySQL + Evolution + 配置/证书）
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/opt/cgch/.env.backup
+ExecStart=/usr/local/bin/cgch-backup.sh
+TimeoutStartSec=1800
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

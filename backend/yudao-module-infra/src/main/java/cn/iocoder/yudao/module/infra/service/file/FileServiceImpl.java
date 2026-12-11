@@ -45,7 +45,7 @@ public class FileServiceImpl implements FileService {
     private static final Set<String> ALLOWED_FILE_TYPES = Set.of(
             // 图片
             "image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp",
-            "image/vnd.microsoft.icon", "image/tiff", "image/avif", "image/heic", "image/heif", "image/svg+xml",
+            "image/vnd.microsoft.icon", "image/tiff", "image/avif", "image/heic", "image/heif",
             // 文档
             "application/pdf", "text/plain", "text/csv", "text/markdown", "text/html", "application/xhtml+xml",
             "application/xml", "application/json", "application/epub+zip", "message/rfc822", "application/vnd.ms-outlook",

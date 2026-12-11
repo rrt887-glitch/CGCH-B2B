@@ -350,8 +350,9 @@ yudao:
     expire-times: 10m
     send-frequency: 1m
     send-maximum-quantity-per-day: 10
-    begin-code: 9999 # 这里配置 9999 的原因是，测试方便。
-    end-code: 9999 # 这里配置 9999 的原因是，测试方便。
+    # 验证码必须是 6 位随机数字：绝不能配置成固定值（历史上曾固定 9999 方便测试，生产会变成后门）
+    begin-code: 100000
+    end-code: 999999
   trade:
     order:
       pay-expire-time: 2h # 支付的过期时间

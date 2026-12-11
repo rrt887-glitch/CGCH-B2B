@@ -1,0 +1,11 @@
+[Unit]
+Description=CGCH 每日备份定时器（每天 02:30）
+
+[Timer]
+OnCalendar=*-*-* 02:30:00
+Persistent=true
+RandomizedDelaySec=300
+Unit=cgch-backup.service
+
+[Install]
+WantedBy=timers.target
