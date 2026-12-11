@@ -38,6 +38,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
+import static cn.iocoder.yudao.module.channel.enums.ErrorCodeConstants.AI_LLM_FAIL;
+
 /**
  * SocialAPI（官方 Meta 托管连接器）接入：
  * 客户走 Facebook 官方授权（零安装），我们通过 webhook 收私信、通过 REST 发私信。
@@ -273,13 +275,13 @@ public class ChannelSocialApiService {
             ChannelSocialApiBrandDO localBrand = brandMapper.selectCurrent();
             if (localBrand != null && StrUtil.isNotBlank(localBrand.getBrandId())
                     && !remoteBrandId.equals(localBrand.getBrandId())) {
-                throw exception(AI_LLM_FAIL, "该 SocialAPI 账号不属于当前公司，禁止跨公司绑定");
+                throw ServiceExceptionUtil.exception(AI_LLM_FAIL, "该 SocialAPI 账号不属于当前公司，禁止跨公司绑定");
             }
         }
         // 2. 全局跨租户查重，防止把其他租户已绑定的账号抢绑到当前租户
         ChannelWaAccountDO globalExist = TenantUtils.executeIgnore(() -> accountMapper.selectByPhoneNumberId(accountId));
         if (globalExist != null && currentTenantId != null && !currentTenantId.equals(globalExist.getTenantId())) {
-            throw exception(AI_LLM_FAIL, "该渠道账号已绑定到其他公司，无法重复绑定");
+            throw ServiceExceptionUtil.exception(AI_LLM_FAIL, "该渠道账号已绑定到其他公司，无法重复绑定");
         }
         String name = StrUtil.blankToDefault(acc.path("name").asText(null), acc.path("username").asText(null));
         String platform = localPlatform(acc);
