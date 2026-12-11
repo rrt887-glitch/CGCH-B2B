@@ -2227,7 +2227,7 @@ jobs:
           b1 = evo()['instances'][s1['session']]['body']
           assert b1['integration'] == 'WHATSAPP-BAILEYS' and b1['number'] == '8613800002222' and b1['qrcode'] is True and b1['groupsIgnore'] is False, b1
           assert b1['webhook']['url'] == 'http://127.0.0.1:48080/admin-api/channel/evolution/webhook' and b1['webhook']['enabled'] \
-              and set(b1['webhook']['events']) == {'CONNECTION_UPDATE', 'MESSAGES_UPSERT', 'MESSAGES_UPDATE', 'MESSAGES_SET'} and b1['webhook']['headers']['x-cgch-token'], b1
+              and set(b1['webhook']['events']) == {'CONNECTION_UPDATE', 'MESSAGES_UPSERT', 'MESSAGES_UPDATE', 'MESSAGES_SET', 'CONTACTS_UPSERT', 'CONTACTS_UPDATE', 'CHATS_UPSERT', 'CHATS_UPDATE'} and b1['webhook']['headers']['x-cgch-token'], b1
           pr1 = evo()['instances'][s1['session']].get('proxy')
           assert pr1 == {'enabled': True, 'host': 'proxy-a.example', 'port': '1080',
                          'protocol': 'socks5', 'username': 'u1', 'password': 'p1'}, \
