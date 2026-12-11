@@ -217,7 +217,7 @@ public final class MailClient {
                 .messageId(m.getMessageID())
                 .inReplyTo(header(m, "In-Reply-To"))
                 .references(header(m, "References"))
-                .fromAddress(from == null ? null : from.getAddress().toLowerCase(Locale.ROOT))
+                .fromAddress(from == null || StrUtil.isBlank(from.getAddress()) ? null : from.getAddress().toLowerCase(Locale.ROOT))
                 .fromName(from == null ? null : from.getPersonal())
                 .to(addresses(m.getRecipients(Message.RecipientType.TO)))
                 .cc(addresses(m.getRecipients(Message.RecipientType.CC)))
@@ -318,7 +318,7 @@ public final class MailClient {
         List<String> result = new ArrayList<>();
         if (list != null) {
             for (Address a : list) {
-                if (a instanceof InternetAddress ia) {
+                if (a instanceof InternetAddress ia && StrUtil.isNotBlank(ia.getAddress())) {
                     result.add(ia.getAddress().toLowerCase(Locale.ROOT));
                 }
             }

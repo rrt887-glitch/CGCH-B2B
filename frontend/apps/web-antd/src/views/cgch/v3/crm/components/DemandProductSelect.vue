@@ -3,22 +3,40 @@ import type { CrmDemandProductApi } from '#/api/crm/demandProduct';
 
 import { ref } from 'vue';
 
+import { useAccessStore, useUserStore } from '@vben/stores';
+
 import { getDemandProductList } from '#/api/crm/demandProduct';
 
-/** 模块级共享选项缓存：任一处新增/改名/停用后，新建客户、客户详情、分流设置即时同步 */
+/** 模块级共享选项缓存（按租户+用户隔离，切换租户或重新登录自动失效） */
 export const sharedDemandProducts = ref<CrmDemandProductApi.Item[]>([]);
-let loaded = false;
+let loadedScopeKey = '';
 let inflight: null | Promise<CrmDemandProductApi.Item[]> = null;
 
+function currentScopeKey(): string {
+  try {
+    const accessStore = useAccessStore();
+    const userStore = useUserStore();
+    return `${accessStore.tenantId ?? ''}:${userStore.userInfo?.id ?? ''}`;
+  } catch {
+    return '';
+  }
+}
+
 export async function refreshDemandProducts(force = false) {
-  if (!force && loaded && sharedDemandProducts.value.length > 0) {
+  const scopeKey = currentScopeKey();
+  if (scopeKey !== loadedScopeKey) {
+    sharedDemandProducts.value = [];
+    loadedScopeKey = '';
+    inflight = null;
+  }
+  if (!force && loadedScopeKey === scopeKey && sharedDemandProducts.value.length > 0) {
     return sharedDemandProducts.value;
   }
   if (!force && inflight) return inflight;
   inflight = getDemandProductList(true)
     .then((rows) => {
       sharedDemandProducts.value = Array.isArray(rows) ? rows : [];
-      loaded = true;
+      loadedScopeKey = scopeKey;
       return sharedDemandProducts.value;
     })
     .catch(() => sharedDemandProducts.value)
@@ -122,7 +140,7 @@ const exactMatchItem = computed(() => {
   const q = searchText.value.trim().toLowerCase();
   if (!q) return undefined;
   return sharedDemandProducts.value.find(
-    (item) => item.name.trim().toLowerCase() === q,
+    (item) => item.status === 0 && item.name.trim().toLowerCase() === q,
   );
 });
 

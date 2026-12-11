@@ -23,6 +23,8 @@ public class ChannelUserDeletedListener {
     private ChannelWaConversationMapper conversationMapper;
     @Resource
     private ChannelWaAccountMapper accountMapper;
+    @Resource
+    private cn.iocoder.yudao.module.channel.dal.mysql.mail.ChannelMailAccountMapper mailAccountMapper;
 
     @EventListener
     public void onUserDeleted(AdminUserDeletedEvent event) {
@@ -36,8 +38,12 @@ public class ChannelUserDeletedListener {
                 int acc = accountMapper.update(null, new LambdaUpdateWrapper<ChannelWaAccountDO>()
                         .eq(ChannelWaAccountDO::getUserId, userId)
                         .set(ChannelWaAccountDO::getUserId, newOwner));
-                log.info("[onUserDeleted][公司({}) 账号({}) 的 {} 条会话、{} 个渠道账号转给 ({})]",
-                        event.getTenantId(), userId, conv, acc, newOwner);
+                int mailAcc = mailAccountMapper.update(null,
+                        new LambdaUpdateWrapper<cn.iocoder.yudao.module.channel.dal.dataobject.mail.ChannelMailAccountDO>()
+                                .eq(cn.iocoder.yudao.module.channel.dal.dataobject.mail.ChannelMailAccountDO::getUserId, userId)
+                                .set(cn.iocoder.yudao.module.channel.dal.dataobject.mail.ChannelMailAccountDO::getUserId, newOwner));
+                log.info("[onUserDeleted][公司({}) 账号({}) 的 {} 条会话、{} 个渠道账号、{} 个邮箱账号转给 ({})]",
+                        event.getTenantId(), userId, conv, acc, mailAcc, newOwner);
             });
         } catch (Exception ex) {
             log.warn("[onUserDeleted][账号({}) 会话交接失败] {}", event.getUserId(), ex.getMessage());

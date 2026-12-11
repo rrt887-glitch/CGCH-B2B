@@ -115,6 +115,7 @@ public class CrmCustomerController {
 
     @PutMapping("/update-deal-status")
     @Operation(summary = "更新客户的成交状态")
+    @PreAuthorize("@ss.hasPermission('crm:customer:update')")
     @Parameters({
             @Parameter(name = "id", description = "客户编号", required = true),
             @Parameter(name = "dealStatus", description = "成交状态", required = true)

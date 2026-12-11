@@ -101,8 +101,8 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
             success = CRM_CUSTOMER_CREATE_SUCCESS)
     public Long createCustomer(CrmCustomerSaveReqVO createReqVO, Long userId) {
         createReqVO.setId(null);
-        // 1. 校验拥有客户是否到达上限
-        validateCustomerExceedOwnerLimit(createReqVO.getOwnerUserId(), 1);
+        // 1. 校验拥有客户是否到达上限（实际负责人为当前创建人 userId）
+        validateCustomerExceedOwnerLimit(userId, 1);
 
         // 2. 插入客户（若传了需求产品 ID 列表，则自动按选项表生成标准化展示文案）
         CrmCustomerDO customer = initCustomer(createReqVO, userId);
@@ -227,7 +227,12 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
         // 列表按 name 模糊匹配名称 + 公司名，这里跟随同样的关键词，保证「全部 / 各阶段」数字口径一致
         com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<CrmCustomerDO> wrapper =
                 new com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<CrmCustomerDO>()
-                        .select("stage", "COUNT(*) AS cnt").groupBy("stage");
+                        .select("stage", "COUNT(*) AS cnt")
+                        .isNotNull("owner_user_id")
+                        .groupBy("stage");
+        if (!cn.iocoder.yudao.module.crm.util.CrmPermissionUtils.isCrmAdmin() && userId != null) {
+            wrapper.eq("owner_user_id", userId);
+        }
         if (cn.hutool.core.util.StrUtil.isNotBlank(keyword)) {
             String kw = keyword.trim();
             wrapper.and(w -> w.like("name", kw).or().like("company_name", kw));
@@ -405,17 +410,26 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
     @Override
     public CrmCustomerImportRespVO importCustomerList(List<CrmCustomerImportExcelVO> importCustomers,
                                                       CrmCustomerImportReqVO importReqVO) {
-        // 校验非空（只要客户名称、公司名称或任一联系方式非空即保留；若客户名称留空则自动用公司名/联系方式兜底）
-        importCustomers = filterList(importCustomers, item ->
-                StrUtil.isNotBlank(item.getName())
+        // 保留原始 Excel 行号后再过滤空行，保证报错/跳过行号与表格真实行号完全一致
+        List<Map.Entry<Integer, CrmCustomerImportExcelVO>> indexedRows = new ArrayList<>();
+        if (CollUtil.isNotEmpty(importCustomers)) {
+            for (int i = 0; i < importCustomers.size(); i++) {
+                CrmCustomerImportExcelVO item = importCustomers.get(i);
+                if (item != null && (StrUtil.isNotBlank(item.getName())
                         || StrUtil.isNotBlank(item.getCompanyName())
                         || StrUtil.isNotBlank(item.getWhatsapp())
                         || StrUtil.isNotBlank(item.getMobile())
                         || StrUtil.isNotBlank(item.getTelephone())
-                        || StrUtil.isNotBlank(item.getEmail()));
-        if (CollUtil.isEmpty(importCustomers)) {
+                        || StrUtil.isNotBlank(item.getEmail()))) {
+                    indexedRows.add(Map.entry(i + 2, item));
+                }
+            }
+        }
+        if (CollUtil.isEmpty(indexedRows)) {
             throw exception(CUSTOMER_IMPORT_LIST_IS_EMPTY);
         }
+        boolean isImportAdmin = cn.iocoder.yudao.module.crm.util.CrmPermissionUtils.isCrmAdmin();
+        Long operatorUserId = cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils.getLoginUserId();
 
         // 预加载本公司全部启用成员（姓名 -> 用户编号），用于解析 Excel「负责人」列
         Map<String, Long> userByNickname = new HashMap<>();
@@ -440,12 +454,12 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
             }
         }
 
-        // 逐条处理（带行号，避免同份表格里多行同名失败/跳过时 Map 键互相覆盖）
+        // 逐条处理（带原始 Excel 行号，避免空行或同名跳过导致计数偏移）
         CrmCustomerImportRespVO respVO = CrmCustomerImportRespVO.builder().createCustomerNames(new ArrayList<>())
                 .updateCustomerNames(new ArrayList<>()).failureCustomerNames(new LinkedHashMap<>()).build();
-        for (int idx = 0; idx < importCustomers.size(); idx++) {
-            final int rowNo = idx + 2; // Excel 第 1 行为表头，数据从第 2 行起
-            CrmCustomerImportExcelVO importCustomer = importCustomers.get(idx);
+        for (Map.Entry<Integer, CrmCustomerImportExcelVO> entry : indexedRows) {
+            final int rowNo = entry.getKey();
+            CrmCustomerImportExcelVO importCustomer = entry.getValue();
             // 清洗首尾空白并规范国家二字码为大写，避免匹配与展示异常
             importCustomer.setName(StrUtil.trim(importCustomer.getName()));
             if (importCustomer.getMobile() != null) {
@@ -576,6 +590,13 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
                 if (!Boolean.TRUE.equals(importReqVO.getUpdateSupport())) {
                     putImportFailure(respVO.getFailureCustomerNames(), importCustomer.getName(), rowNo,
                             StrUtil.format("与已有客户「{}」的{}重复，已跳过", existCustomer.getName(), matchedBy));
+                    continue;
+                }
+                // 非管理员禁止通过 Excel 覆盖或抢占其他同事名下的客户
+                if (!isImportAdmin && existCustomer.getOwnerUserId() != null
+                        && !Objects.equals(existCustomer.getOwnerUserId(), operatorUserId)) {
+                    putImportFailure(respVO.getFailureCustomerNames(), importCustomer.getName(), rowNo,
+                            StrUtil.format("与同事名下已有客户「{}」的{}重复，无权覆盖修改", existCustomer.getName(), matchedBy));
                     continue;
                 }
                 // 2.1 无损合并更新：仅用 Excel 非空字段补全/更新，绝不把老客户已有资料覆盖成空

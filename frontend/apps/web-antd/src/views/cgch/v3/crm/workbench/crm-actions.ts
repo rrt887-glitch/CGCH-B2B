@@ -41,12 +41,12 @@ export function buildSafeCustomerPayload(
   const rawWhatsapp = String(merged.whatsapp ?? '').trim();
   const rawEmail = String(merged.email ?? '').trim();
 
-  // 若用户在电话框填了海外号码（非国内格式），自动归入 whatsapp
+  // 后端已放宽支持国际号码；若只填了电话未填 whatsapp 且是非国内号，自动同步一份到 whatsapp 方便联系
   let whatsapp = rawWhatsapp;
-  const mobile = CN_MOBILE_RE.test(rawMobile) ? rawMobile : undefined;
-  const telephone = CN_TEL_RE.test(rawTel) ? rawTel : undefined;
-  if (!whatsapp && rawMobile && !mobile) whatsapp = rawMobile;
-  if (!whatsapp && rawTel && !telephone) whatsapp = rawTel;
+  if (!whatsapp && rawMobile && !CN_MOBILE_RE.test(rawMobile)) whatsapp = rawMobile;
+  if (!whatsapp && rawTel && !CN_TEL_RE.test(rawTel)) whatsapp = rawTel;
+  const mobile = rawMobile || (Object.prototype.hasOwnProperty.call(patch, 'mobile') ? '' : undefined);
+  const telephone = rawTel || (Object.prototype.hasOwnProperty.call(patch, 'telephone') ? '' : undefined);
 
   let contactNextTime = merged.contactNextTime;
   if (contactNextTime) {
@@ -66,23 +66,45 @@ export function buildSafeCustomerPayload(
     id: merged.id,
     name: String(merged.name || merged.companyName || '未命名客户').trim(),
     ownerUserId,
-    companyName: merged.companyName ? String(merged.companyName).trim() : undefined,
-    countryCode: merged.countryCode ? String(merged.countryCode).trim().toUpperCase() : undefined,
-    email: rawEmail && rawEmail.includes('@') ? rawEmail : undefined,
-    whatsapp: whatsapp || undefined,
+    companyName:
+      merged.companyName !== undefined
+        ? String(merged.companyName ?? '').trim()
+        : undefined,
+    countryCode:
+      merged.countryCode !== undefined
+        ? String(merged.countryCode ?? '').trim().toUpperCase()
+        : undefined,
+    email:
+      rawEmail && rawEmail.includes('@')
+        ? rawEmail
+        : Object.prototype.hasOwnProperty.call(patch, 'email')
+          ? ''
+          : undefined,
+    whatsapp:
+      whatsapp || (Object.prototype.hasOwnProperty.call(patch, 'whatsapp') ? '' : undefined),
     mobile,
     telephone,
-    website: merged.website ? String(merged.website).trim() : undefined,
-    detailAddress: merged.detailAddress ? String(merged.detailAddress).trim() : undefined,
+    website:
+      merged.website !== undefined ? String(merged.website ?? '').trim() : undefined,
+    detailAddress:
+      merged.detailAddress !== undefined
+        ? String(merged.detailAddress ?? '').trim()
+        : undefined,
     areaId: merged.areaId ?? undefined,
     industryId: merged.industryId ?? undefined,
     level: merged.level ?? undefined,
     source: merged.source ?? undefined,
-    demandProduct: merged.demandProduct ? String(merged.demandProduct).trim() : undefined,
+    demandProduct:
+      merged.demandProduct !== undefined
+        ? String(merged.demandProduct ?? '').trim()
+        : undefined,
     demandProductIds: Array.isArray(merged.demandProductIds)
       ? merged.demandProductIds
       : undefined,
-    formSource: merged.formSource ? String(merged.formSource).trim() : undefined,
+    formSource:
+      merged.formSource !== undefined
+        ? String(merged.formSource ?? '').trim()
+        : undefined,
     groupId: merged.groupId ?? undefined,
     tagIds: Array.isArray(merged.tagIds) ? merged.tagIds : undefined,
     aiHosted: merged.aiHosted ?? undefined,

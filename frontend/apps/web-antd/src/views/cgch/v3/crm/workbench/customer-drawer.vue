@@ -1032,28 +1032,30 @@ async function handleSaveProfile() {
         : prevIds.length > 0
           ? ''
           : detail.value.demandProduct || board.value.productQty || '';
-    const payload = buildSafeCustomerPayload(detail.value, {
-      name: profileForm.name.trim(),
-      companyName: profileForm.companyName.trim() || undefined,
-      countryCode: profileForm.countryCode,
-      email: profileForm.email.trim() || undefined,
-      whatsapp: profileForm.whatsapp.trim() || undefined,
-      website: profileForm.website.trim() || undefined,
-      level: profileForm.level,
-      source: profileForm.source,
-      demandProductIds: dpIds,
-      demandProduct: displayNames || undefined,
-      formSource: profileForm.formSource.trim() || undefined,
-      tagIds: profileForm.tagIds,
-    });
-    await updateCustomer(payload as any);
-    await saveCustomerDealBoard(
-      { ...detail.value, ...payload },
+    const nextRemark = serializeDealBoard(
       {
+        ...board.value,
         note: profileForm.note,
         productQty: displayNames,
       },
+      board.value.collisionHint,
     );
+    const payload = buildSafeCustomerPayload(detail.value, {
+      name: profileForm.name.trim(),
+      companyName: profileForm.companyName.trim(),
+      countryCode: profileForm.countryCode || '',
+      email: profileForm.email.trim(),
+      whatsapp: profileForm.whatsapp.trim(),
+      website: profileForm.website.trim(),
+      level: profileForm.level,
+      source: profileForm.source,
+      demandProductIds: dpIds,
+      demandProduct: displayNames,
+      formSource: profileForm.formSource.trim(),
+      tagIds: profileForm.tagIds,
+      remark: nextRemark,
+    });
+    await updateCustomer(payload as any);
     await updateCustomerTags(
       detail.value.id,
       profileForm.tagIds,

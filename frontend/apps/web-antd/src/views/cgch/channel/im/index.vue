@@ -477,17 +477,22 @@ async function retryOpenConversation() {
 
 async function refreshCurrent() {
   if (!current.value) return;
+  const targetId = current.value.id;
+  const seq = openSeq;
   const [latest, evs] = await Promise.all([
-    getWaMessages(current.value.id),
-    getWaConversationEvents(current.value.id).catch(() => events.value),
+    getWaMessages(targetId),
+    getWaConversationEvents(targetId).catch(() => events.value),
   ]);
+  if (seq !== openSeq || current.value?.id !== targetId) return;
   const grew =
     latest.length !== messages.value.length ||
     latest.at(-1)?.status !== messages.value.at(-1)?.status ||
     evs.length !== events.value.length;
   messages.value = latest;
   events.value = evs;
-  current.value = await getWaConversation(current.value.id);
+  const freshConv = await getWaConversation(targetId);
+  if (seq !== openSeq || current.value?.id !== targetId) return;
+  current.value = freshConv;
   if (grew) await scrollBottom();
 }
 
@@ -512,16 +517,14 @@ watch(
 );
 
 let timer: ReturnType<typeof setTimeout> | undefined;
+let realtimeTimer: ReturnType<typeof setTimeout> | undefined;
 let stopRealtime: (() => void) | undefined;
-let refreshQueued = false;
 /** 收到推送：合并 300 毫秒内的多条，刷新列表；是当前会话就刷新消息 */
 function onRealtime(e: { channel: string; refId: number }) {
   if (e.channel !== 'whatsapp') return;
-  const isCurrent = current.value?.id === e.refId;
-  if (refreshQueued && !isCurrent) return;
-  refreshQueued = true;
-  setTimeout(() => {
-    refreshQueued = false;
+  if (realtimeTimer) return;
+  realtimeTimer = setTimeout(() => {
+    realtimeTimer = undefined;
     loadConversations(true);
     if (current.value) refreshCurrent();
   }, 300);
@@ -684,6 +687,10 @@ onMounted(async () => {
 });
 onBeforeUnmount(() => {
   if (timer) clearTimeout(timer);
+  if (realtimeTimer) {
+    clearTimeout(realtimeTimer);
+    realtimeTimer = undefined;
+  }
   if (clockTimer) clearInterval(clockTimer);
   if (liveDownTimer) {
     clearTimeout(liveDownTimer);
