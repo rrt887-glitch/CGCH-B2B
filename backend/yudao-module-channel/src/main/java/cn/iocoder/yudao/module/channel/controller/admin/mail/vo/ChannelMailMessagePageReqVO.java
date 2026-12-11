@@ -22,4 +22,7 @@ public class ChannelMailMessagePageReqVO extends PageParam {
     @Schema(description = "关联客户编号", example = "1")
     private Long customerId;
 
+    @Schema(description = "只看客户邮件：排除 LinkedIn / SHEIN / Walmart 等营销与平台通知", example = "true")
+    private Boolean onlyCustomer;
+
 }

@@ -68,6 +68,28 @@ public class ChannelMailMessageController {
         return success(mailService.uploadAttachment(getLoginUserId(), file));
     }
 
+    @PostMapping("/batch-read")
+    @Operation(summary = "批量标记已读 / 未读")
+    @PreAuthorize("@ss.hasPermission('channel:mail-message:query')")
+    public CommonResult<Integer> batchRead(@RequestBody List<Long> ids, @RequestParam("read") Boolean read) {
+        return success(mailService.batchSetRead(getLoginUserId(), ids, Boolean.TRUE.equals(read)));
+    }
+
+    @PostMapping("/batch-archive")
+    @Operation(summary = "批量归档（restore=true 时取消归档）")
+    @PreAuthorize("@ss.hasPermission('channel:mail-message:query')")
+    public CommonResult<Integer> batchArchive(@RequestBody List<Long> ids,
+                                              @RequestParam(value = "restore", defaultValue = "false") Boolean restore) {
+        return success(mailService.batchArchive(getLoginUserId(), ids, Boolean.TRUE.equals(restore)));
+    }
+
+    @PostMapping("/batch-trash")
+    @Operation(summary = "批量移到已删除")
+    @PreAuthorize("@ss.hasPermission('channel:mail-message:delete')")
+    public CommonResult<Integer> batchTrash(@RequestBody List<Long> ids) {
+        return success(mailService.batchTrash(getLoginUserId(), ids));
+    }
+
     @DeleteMapping("/trash")
     @Operation(summary = "移到已删除")
     @Parameter(name = "id", description = "编号", required = true)

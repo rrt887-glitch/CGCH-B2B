@@ -63,9 +63,11 @@ public final class HtmlText {
         if (s.contains("{") && s.contains("}")) {
             s = CSS_BLOCK.matcher(s).replaceAll(" ");
         }
+        s = s.replaceAll("(?is)<!--.*?-->", " ");
         s = s.replaceAll("(?i)<br\\s*/?>", "\n")
                 .replaceAll("(?i)</(p|div|tr|li|h[1-6])>", "\n")
-                .replaceAll("<[^>]{1,200}>", " ");
+                // 带大量内联样式的标签可能很长（>200 字符），原来会整段留在摘要里
+                .replaceAll("<[^>]{1,4000}>", " ");
         s = decodeEntities(s);
         return s.replaceAll("[ \\t\\x0B\\f\\r]+", " ").replaceAll("\\n\\s*\\n+", "\n\n").trim();
     }

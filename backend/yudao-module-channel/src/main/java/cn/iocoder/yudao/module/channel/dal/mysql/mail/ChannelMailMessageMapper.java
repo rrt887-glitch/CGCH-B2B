@@ -9,7 +9,9 @@ import cn.iocoder.yudao.module.channel.dal.dataobject.mail.ChannelMailMessageDO;
 import org.apache.ibatis.annotations.Mapper;
 
 import java.util.Collection;
+import cn.iocoder.yudao.module.channel.service.mail.MailSenderNoise;
 import cn.iocoder.yudao.module.channel.util.SqlLikeUtils;
+import cn.iocoder.yudao.module.channel.util.SqlRegexpUtils;
 
 @Mapper
 public interface ChannelMailMessageMapper extends BaseMapperX<ChannelMailMessageDO> {
@@ -26,14 +28,28 @@ public interface ChannelMailMessageMapper extends BaseMapperX<ChannelMailMessage
             case "sent" -> q.eq(ChannelMailMessageDO::getFolder, ChannelMailMessageDO.FOLDER_SENT);
             case "draft" -> q.eq(ChannelMailMessageDO::getFolder, ChannelMailMessageDO.FOLDER_DRAFT);
             case "trash" -> q.eq(ChannelMailMessageDO::getFolder, ChannelMailMessageDO.FOLDER_TRASH);
+            case "archive" -> q.eq(ChannelMailMessageDO::getFolder, ChannelMailMessageDO.FOLDER_ARCHIVE);
             default -> q.eq(ChannelMailMessageDO::getFolder, ChannelMailMessageDO.FOLDER_INBOX);
         }
+        // MAIL-01：只看客户邮件，过滤营销 / 平台通知发件人
+        if (Boolean.TRUE.equals(req.getOnlyCustomer())) {
+            q.apply("NOT (LOWER(from_address) REGEXP {0})", MailSenderNoise.sqlDomainPattern());
+            q.apply("NOT (LOWER(SUBSTRING_INDEX(from_address, '@', 1)) REGEXP {0})", MailSenderNoise.sqlLocalPattern());
+        }
         if (StrUtil.isNotBlank(req.getKeyword())) {
-            String kw = SqlLikeUtils.escape(req.getKeyword().trim());
-            q.and(w -> w.like(ChannelMailMessageDO::getSubject, kw).or()
-                    .like(ChannelMailMessageDO::getFromAddress, kw).or()
-                    .like(ChannelMailMessageDO::getFromName, kw).or()
-                    .like(ChannelMailMessageDO::getToAddresses, kw));
+            String raw = req.getKeyword().trim();
+            if (SqlRegexpUtils.isAsciiWord(raw)) {
+                // MAIL-06：ASCII 单词按词边界匹配，搜 NDA 不再命中 Monday
+                String re = SqlRegexpUtils.wordRegexp(raw);
+                q.apply("(LOWER(subject) REGEXP {0} OR LOWER(from_address) REGEXP {0} "
+                        + "OR LOWER(from_name) REGEXP {0} OR LOWER(to_addresses) REGEXP {0})", re);
+            } else {
+                String kw = SqlLikeUtils.escape(raw);
+                q.and(w -> w.like(ChannelMailMessageDO::getSubject, kw).or()
+                        .like(ChannelMailMessageDO::getFromAddress, kw).or()
+                        .like(ChannelMailMessageDO::getFromName, kw).or()
+                        .like(ChannelMailMessageDO::getToAddresses, kw));
+            }
         }
         q.orderByDesc(ChannelMailMessageDO::getSentTime).orderByDesc(ChannelMailMessageDO::getId);
         return selectPage(req, q);

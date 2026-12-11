@@ -25,6 +25,7 @@ public class ChannelMailMessageDO extends TenantBaseDO {
     public static final String FOLDER_SENT = "SENT";
     public static final String FOLDER_DRAFT = "DRAFT";
     public static final String FOLDER_TRASH = "TRASH";
+    public static final String FOLDER_ARCHIVE = "ARCHIVE";
 
     public static final int DIRECTION_IN = 1;
     public static final int DIRECTION_OUT = 2;

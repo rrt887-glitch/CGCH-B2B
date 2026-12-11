@@ -58,13 +58,15 @@ export namespace ChannelMailApi {
     attachments?: Attachment[];
   }
 
-  export type View = 'draft' | 'inbox' | 'sent' | 'trash' | 'unreplied';
+  export type View = 'archive' | 'draft' | 'inbox' | 'sent' | 'trash' | 'unreplied';
 
   export interface PageReq extends PageParam {
     accountId?: number;
     view?: View;
     keyword?: string;
     customerId?: number;
+    /** 只看客户邮件：排除 LinkedIn / SHEIN / Walmart 等营销与平台通知 */
+    onlyCustomer?: boolean;
   }
 
   export interface SendReq {
@@ -102,6 +104,16 @@ export const getMailThread = (id: number) =>
   requestClient.get<ChannelMailApi.Message[]>(`/channel/mail-message/thread?id=${id}`);
 export const sendMail = (data: ChannelMailApi.SendReq) =>
   requestClient.post<number>('/channel/mail-message/send', data);
+export const batchReadMail = (ids: number[], read: boolean) =>
+  requestClient.post<number>('/channel/mail-message/batch-read', ids, {
+    params: { read },
+  });
+export const batchArchiveMail = (ids: number[], restore = false) =>
+  requestClient.post<number>('/channel/mail-message/batch-archive', ids, {
+    params: { restore },
+  });
+export const batchTrashMail = (ids: number[]) =>
+  requestClient.post<number>('/channel/mail-message/batch-trash', ids);
 export const trashMail = (id: number) =>
   requestClient.delete(`/channel/mail-message/trash?id=${id}`);
 export const uploadMailAttachment = (file: File) =>

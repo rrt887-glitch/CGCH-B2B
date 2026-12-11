@@ -459,6 +459,49 @@ public class ChannelMailService {
         messageMapper.updateById(new ChannelMailMessageDO().setId(id).setFolder(ChannelMailMessageDO.FOLDER_TRASH));
     }
 
+    /** 批量标记已读 / 未读（列表批量操作） */
+    public int batchSetRead(Long userId, List<Long> ids, boolean read) {
+        if (ids == null || ids.isEmpty()) {
+            return 0;
+        }
+        int n = 0;
+        for (ChannelMailMessageDO m : messageMapper.selectBatchIds(ids)) {
+            validateAccount(userId, m.getAccountId());
+            messageMapper.updateById(new ChannelMailMessageDO().setId(m.getId()).setReadStatus(read));
+            n++;
+        }
+        return n;
+    }
+
+    /** 批量归档 / 取消归档（ARCHIVE ↔ INBOX） */
+    public int batchArchive(Long userId, List<Long> ids, boolean restore) {
+        if (ids == null || ids.isEmpty()) {
+            return 0;
+        }
+        String folder = restore ? ChannelMailMessageDO.FOLDER_INBOX : ChannelMailMessageDO.FOLDER_ARCHIVE;
+        int n = 0;
+        for (ChannelMailMessageDO m : messageMapper.selectBatchIds(ids)) {
+            validateAccount(userId, m.getAccountId());
+            messageMapper.updateById(new ChannelMailMessageDO().setId(m.getId()).setFolder(folder));
+            n++;
+        }
+        return n;
+    }
+
+    /** 批量移到已删除 */
+    public int batchTrash(Long userId, List<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return 0;
+        }
+        int n = 0;
+        for (ChannelMailMessageDO m : messageMapper.selectBatchIds(ids)) {
+            validateAccount(userId, m.getAccountId());
+            messageMapper.updateById(new ChannelMailMessageDO().setId(m.getId()).setFolder(ChannelMailMessageDO.FOLDER_TRASH));
+            n++;
+        }
+        return n;
+    }
+
     public ChannelMailMessageDO getMessage(Long userId, Long id) {
         ChannelMailMessageDO m = messageMapper.selectById(id);
         if (m == null) {

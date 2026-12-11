@@ -4,6 +4,7 @@
  * 邮件 HTML 放在禁用脚本的 iframe 里展示，避免来信中的脚本执行。
  */
 import { fmtDateTime } from '#/utils/datetime';
+import { cleanMailPreview, mailListErrorText, stripHtmlTags } from './mail-preview';
 import { decodeHtmlEntities } from '#/utils/html-entities';
 import type { ChannelMailApi } from '#/api/channel/mail';
 import type { AiPolishScene, ChannelAiApi } from '#/api/channel/ai';
@@ -57,6 +58,9 @@ import {
   getMailThread,
   sendMail,
   syncMailAccount,
+  batchArchiveMail,
+  batchReadMail,
+  batchTrashMail,
   trashMail,
   uploadMailAttachment,
 } from '#/api/channel/mail';
@@ -76,6 +80,7 @@ const route = useRoute();
 const VIEWS: { key: ChannelMailApi.View; label: string }[] = [
   { key: 'inbox', label: '收件箱' },
   { key: 'unreplied', label: '未回复' },
+  { key: 'archive', label: '归档' },
   { key: 'sent', label: '已发送' },
   { key: 'trash', label: '已删除' },
 ];
@@ -90,6 +95,52 @@ watch(
 );
 const view = ref<ChannelMailApi.View>('inbox');
 const keyword = ref('');
+/** 只看客户邮件：服务端按发件人域名/系统前缀过滤营销通知（MAIL-01） */
+const onlyCustomer = ref(false);
+/** 列表批量选择（已读/未读/归档/删除）（MAIL-01） */
+const selectedIds = ref<number[]>([]);
+function toggleSelect(id: number) {
+  selectedIds.value = selectedIds.value.includes(id)
+    ? selectedIds.value.filter((x) => x !== id)
+    : [...selectedIds.value, id];
+}
+function selectAllVisible() {
+  const visible = list.value.map((m) => m.id);
+  const allSelected =
+    visible.length > 0 && visible.every((id) => selectedIds.value.includes(id));
+  selectedIds.value = allSelected
+    ? selectedIds.value.filter((id) => !visible.includes(id))
+    : Array.from(new Set([...selectedIds.value, ...visible]));
+}
+function setOnlyCustomer(v: boolean) {
+  onlyCustomer.value = v;
+  pageNo.value = 1;
+  selectedIds.value = [];
+  void loadList();
+}
+async function batchAction(kind: 'archive' | 'read' | 'trash' | 'unread') {
+  const ids = [...selectedIds.value];
+  if (ids.length === 0) return;
+  try {
+    if (kind === 'trash') await batchTrashMail(ids);
+    else if (kind === 'archive') await batchArchiveMail(ids, false);
+    else await batchReadMail(ids, kind === 'read');
+    message.success(
+      kind === 'trash'
+        ? `已删除 ${ids.length} 封`
+        : kind === 'archive'
+          ? `已归档 ${ids.length} 封`
+          : kind === 'read'
+            ? `已标记 ${ids.length} 封为已读`
+            : `已标记 ${ids.length} 封为未读`,
+    );
+    selectedIds.value = [];
+    if (current.value && ids.includes(current.value.id)) current.value = undefined;
+    await loadList();
+  } catch (error: any) {
+    message.error(error?.message || '批量操作失败，请重试');
+  }
+}
 const pageNo = ref(1);
 const pageSize = 20;
 const total = ref(0);
@@ -140,9 +191,11 @@ async function loadList() {
       accountId: accountId.value,
       view: view.value,
       keyword: keyword.value || undefined,
+      onlyCustomer: onlyCustomer.value || undefined,
     });
     list.value = res.list;
     total.value = res.total;
+    selectedIds.value = [];
   } catch (error: any) {
     // 加载失败要和「文件夹为空」区分开，否则用户会以为邮件没了
     list.value = [];
@@ -223,6 +276,44 @@ async function trash() {
   message.success('已移到已删除');
   current.value = undefined;
   await loadList();
+}
+
+/** 归档当前邮件（列表批量归档共用同一接口） */
+async function archiveCurrent() {
+  const m = current.value;
+  if (!m) return;
+  await batchArchiveMail([m.id], false);
+  message.success('已归档');
+  current.value = undefined;
+  await loadList();
+}
+
+/** 标记为未读（外贸场景常见的"稍后再看"） */
+async function markCurrentUnread() {
+  const m = current.value;
+  if (!m) return;
+  await batchReadMail([m.id], false);
+  m.readStatus = false;
+  message.success('已标记为未读');
+  await loadList();
+}
+
+/** 列表/详情里清洗预览：去掉残留标签与 HTML 实体（MAIL-04） */
+const stripTags = stripHtmlTags;
+const cleanPreview = cleanMailPreview;
+
+/** 转发：打开写信并引用原文（MAIL-02） */
+async function forwardMail() {
+  const m = current.value;
+  if (!m) return;
+  await openCompose();
+  templateId.value = undefined;
+  compose.html = '';
+  compose.subject = m.subject ? `转发：${m.subject}` : '转发邮件';
+  const body = (m.textBody || stripTags(m.htmlBody) || '').trim();
+  compose.text = `\n\n---------- 转发邮件 ----------\n发件人：${m.fromName || m.fromAddress || ''}\n时间：${
+    m.sentTime ? fmtDateTime(m.sentTime) : ''
+  }\n主题：${m.subject || ''}\n\n${body}`;
 }
 
 // ===== 附件（回复与写邮件共用） =====
@@ -594,6 +685,12 @@ const iframeDoc = (html: string) =>
     img{max-width:100%!important;height:auto!important;border-radius:8px}
     table{max-width:100%!important}
     a{color:#007aff}
+    @media (max-width:520px){
+      /* 窄屏下邮件里的宽表格不要被压缩成逐字换行，改为内部横向滚动（MAIL-03） */
+      body{overflow-x:auto}
+      table{min-width:480px}
+      img{max-width:100%!important}
+    }
   </style></head><body>${html}</body></html>`;
 
 const mailFrame = ref<HTMLIFrameElement>();
@@ -893,9 +990,45 @@ onMounted(async () => {
               >
             </button>
           </div>
+
+          <div class="mail-filter-row" role="group" aria-label="邮件筛选">
+            <button
+              type="button"
+              class="mail-filter-chip"
+              :class="{ on: !onlyCustomer }"
+              @click="setOnlyCustomer(false)"
+            >
+              全部邮件
+            </button>
+            <button
+              type="button"
+              class="mail-filter-chip"
+              :class="{ on: onlyCustomer }"
+              title="只看真实客户的来信，隐藏 LinkedIn / SHEIN / Walmart 等营销与平台通知"
+              @click="setOnlyCustomer(true)"
+            >
+              只看客户邮件
+            </button>
+            <button
+              v-if="list.length"
+              type="button"
+              class="mail-filter-chip"
+              @click="selectAllVisible"
+            >
+              {{ selectedIds.length ? `已选 ${selectedIds.length} 封` : '批量选择' }}
+            </button>
+          </div>
         </div>
 
         <div class="flex-1 overflow-auto py-1.5">
+          <div v-if="selectedIds.length" class="mail-batch-bar" role="status">
+            <span class="mail-batch-bar__count">已选 {{ selectedIds.length }} 封</span>
+            <button type="button" class="mail-batch-btn" @click="batchAction('read')">标记已读</button>
+            <button type="button" class="mail-batch-btn" @click="batchAction('unread')">标记未读</button>
+            <button type="button" class="mail-batch-btn" @click="batchAction('archive')">归档</button>
+            <button type="button" class="mail-batch-btn is-danger" @click="batchAction('trash')">删除</button>
+            <button type="button" class="mail-batch-btn ml-auto" @click="selectedIds = []">取消选择</button>
+          </div>
           <Spin :spinning="listLoading">
             <div
               v-if="list.length === 0"
@@ -911,7 +1044,7 @@ onMounted(async () => {
                   listLoading
                     ? '正在加载邮件…'
                     : listError
-                      ? `邮件列表加载失败：${listError}`
+                      ? mailListErrorText(listError)
                       : keyword.trim()
                         ? `没有找到与“${keyword.trim()}”匹配的邮件`
                         : '这个文件夹里还没有邮件'
@@ -929,10 +1062,18 @@ onMounted(async () => {
             <div
               v-for="item in list"
               :key="item.id"
-              class="mail-row flex cursor-pointer items-start gap-3"
+              class="mail-row flex cursor-pointer items-start gap-2.5"
               :class="{ 'is-selected': current?.id === item.id }"
               @click="open(item)"
             >
+              <input
+                type="checkbox"
+                class="mail-row-check"
+                :checked="selectedIds.includes(item.id)"
+                :aria-label="`选择邮件：${item.subject || '无主题'}`"
+                @click.stop
+                @change="toggleSelect(item.id)"
+              />
               <span
                 class="mail-avatar"
                 :style="{ background: mailAvatarBg(item) }"
@@ -970,7 +1111,7 @@ onMounted(async () => {
                   {{ item.subject || '（无主题）' }}
                 </div>
                 <div class="mt-0.5 truncate text-[12px] text-[#86868B]">
-                  {{ decodeHtmlEntities(item.snippet) }}
+                  {{ cleanPreview(item.snippet) }}
                 </div>
                 <div
                   v-if="
@@ -1087,6 +1228,36 @@ onMounted(async () => {
                 <h3 class="m-0 text-[18px] font-bold leading-snug tracking-tight text-[#1D1D1F]">
                   {{ current.subject || '（无主题）' }}
                 </h3>
+                <div class="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    class="mail-trash-btn"
+                    title="转发这封邮件"
+                    @click="forwardMail"
+                  >
+                    <IconifyIcon icon="lucide:forward" class="size-3.5" />
+                    <span>转发</span>
+                  </button>
+                  <button
+                    v-if="current.folder !== 'ARCHIVE'"
+                    type="button"
+                    class="mail-trash-btn"
+                    title="归档（收件箱里不再出现）"
+                    @click="archiveCurrent"
+                  >
+                    <IconifyIcon icon="lucide:archive" class="size-3.5" />
+                    <span>归档</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="mail-trash-btn"
+                    title="标记为未读"
+                    @click="markCurrentUnread"
+                  >
+                    <IconifyIcon icon="lucide:mail" class="size-3.5" />
+                    <span>未读</span>
+                  </button>
+                </div>
                 <Popconfirm
                   v-if="current.folder !== 'TRASH'"
                   title="移到已删除？"
@@ -1152,16 +1323,17 @@ onMounted(async () => {
 
             <div class="flex-1 overflow-auto px-6 py-5">
               <div class="rounded-2xl bg-white p-5 shadow-[0_1px_4px_rgba(0,0,0,0.04),0_0_0_0.5px_rgba(0,0,0,0.05)]">
-                <iframe
-                  v-if="current.htmlBody"
-                  ref="mailFrame"
-                  :srcdoc="iframeDoc(current.htmlBody)"
-                  :title="`邮件正文：${current.subject || '无标题'}`"
-                  sandbox="allow-popups allow-popups-to-escape-sandbox"
-                  class="w-full border-0"
-                  style="height: 420px"
-                  @load="onMailFrameLoad"
-                ></iframe>
+                <div v-if="current.htmlBody" class="mail-html-body">
+                  <iframe
+                    ref="mailFrame"
+                    :srcdoc="iframeDoc(current.htmlBody)"
+                    :title="`邮件正文：${current.subject || '无标题'}`"
+                    sandbox="allow-popups allow-popups-to-escape-sandbox"
+                    class="w-full border-0"
+                    style="height: 420px"
+                    @load="onMailFrameLoad"
+                  ></iframe>
+                </div>
                 <pre
                   v-else
                   class="m-0 whitespace-pre-wrap font-sans text-[14px] leading-relaxed text-[#1D1D1F]"
@@ -1733,5 +1905,88 @@ onMounted(async () => {
 }
 .mail-tool-btn--ai:hover:not(:disabled) {
   background: #ebe2ff;
+}
+
+/* ===== 邮件分诊：筛选、批量操作、窄屏正文 ===== */
+.mail-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 2px 2px 0;
+}
+
+.mail-filter-chip {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #6e6e73;
+  cursor: pointer;
+  background: rgb(118 118 128 / 9%);
+  border: 0;
+  border-radius: 999px;
+}
+
+.mail-filter-chip.on {
+  color: #0071e3;
+  background: rgb(0 113 227 / 12%);
+  font-weight: 600;
+}
+
+.mail-batch-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  padding: 7px 10px;
+  margin: 0 8px 6px;
+  font-size: 12px;
+  background: #f0f7ff;
+  border-radius: 10px;
+}
+
+.mail-batch-bar__count {
+  font-weight: 600;
+  color: #0071e3;
+}
+
+.mail-batch-btn {
+  height: 24px;
+  padding: 0 9px;
+  font-size: 12px;
+  color: #1d1d1f;
+  cursor: pointer;
+  background: #fff;
+  border: 0.5px solid rgb(0 113 227 / 25%);
+  border-radius: 7px;
+}
+
+.mail-batch-btn.is-danger {
+  color: #ff3b30;
+  border-color: rgb(255 59 48 / 35%);
+}
+
+.mail-batch-btn:hover {
+  background: rgb(0 113 227 / 6%);
+}
+
+.mail-row-check {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-top: 3px;
+  cursor: pointer;
+  accent-color: #0071e3;
+}
+
+.mail-html-body {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+@media (width <= 520px) {
+  .mail-html-body iframe {
+    min-width: 560px;
+  }
 }
 </style>
