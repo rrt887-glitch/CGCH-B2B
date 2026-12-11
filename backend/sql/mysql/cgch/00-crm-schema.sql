@@ -242,6 +242,7 @@ CREATE TABLE `crm_customer` (
   `level` int NULL COMMENT '客户等级',
   `source` int NULL COMMENT '客户来源',
   `demand_product` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL DEFAULT NULL COMMENT '需求产品',
+  `demand_product_ids` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL DEFAULT NULL COMMENT '需求产品编号列表（逗号分隔，关联 crm_demand_product）',
   `form_source` varchar(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL DEFAULT NULL COMMENT '表单来源',
   `remark` varchar(1024) NULL COMMENT '备注',
   `country_code` varchar(255) NULL COMMENT '国家/地区，ISO 3166-1 二字码，例如 US、DE',
@@ -488,3 +489,21 @@ CREATE TABLE `crm_tag` (
   `tenant_id` bigint NOT NULL DEFAULT 0 COMMENT '租户编号',
   PRIMARY KEY (`id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = 'CRM 标签 DO，树形结构，parentId = 0 表示顶级';
+
+-- ----------------------------
+-- CRM 客户需求产品选项（与迁移 062 保持一致）
+-- ----------------------------
+CREATE TABLE `crm_demand_product` (
+  `id` bigint NOT NULL AUTO_INCREMENT COMMENT '编号',
+  `name` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '产品名称',
+  `status` tinyint NOT NULL DEFAULT 0 COMMENT '状态（0 启用 1 停用）',
+  `sort` int NOT NULL DEFAULT 0 COMMENT '排序',
+  `creator` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL DEFAULT '' COMMENT '创建者',
+  `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `updater` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL DEFAULT '' COMMENT '更新者',
+  `update_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  `deleted` bit(1) NOT NULL DEFAULT b'0' COMMENT '是否删除',
+  `tenant_id` bigint NOT NULL DEFAULT 0 COMMENT '租户编号',
+  PRIMARY KEY (`id`) USING BTREE,
+  KEY `idx_tenant_status` (`tenant_id`, `deleted`, `status`) USING BTREE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='CRM 客户需求产品选项';
