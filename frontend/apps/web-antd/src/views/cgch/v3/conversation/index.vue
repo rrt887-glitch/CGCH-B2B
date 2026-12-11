@@ -63,16 +63,16 @@ function pickView(v: 'mine' | 'team') {
   });
 }
 const openId = ref<number>();
+/**
+ * 页面是 KeepAlive 的：从看板/通知点「接手」再次带 ?channel=…&ref=… 进来时不会重新执行 loadInbox，
+ * 必须监听 query 变化，否则会停在上次的空态（TODAY-02）。
+ */
 watch(
-  () => route.query.channel,
-  (channel) => {
-    if (channel === 'mail' && selected.value.kind !== 'mail') {
-      selected.value = { kind: 'mail' };
-      openId.value = undefined;
-    } else if (channel === undefined && selected.value.kind === 'mail') {
-      selected.value = { kind: 'im' };
-      openId.value = undefined;
-    }
+  () => [route.query.channel, route.query.ref] as const,
+  ([channel, ref]) => {
+    const link = resolveInboxLink(channel as string | undefined, ref as string | undefined);
+    if (selected.value.kind !== link.kind) selected.value = { kind: link.kind };
+    openId.value = link.openId;
   },
 );
 
@@ -107,6 +107,8 @@ function clearFilters() {
 const accountKey = computed(
   () => `${selected.value.kind}:${selected.value.id ?? 'all'}`,
 );
+import { resolveInboxLink } from './inbox-link';
+
 const PLATFORM_COLOR: Record<string, string> = {
   whatsapp: '#25D366',
   messenger: '#1877F2',

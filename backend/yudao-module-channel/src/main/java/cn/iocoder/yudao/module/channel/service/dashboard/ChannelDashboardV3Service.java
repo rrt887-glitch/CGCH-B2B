@@ -13,6 +13,7 @@ import cn.iocoder.yudao.module.channel.dal.mysql.mail.ChannelMailAccountMapper;
 import cn.iocoder.yudao.module.channel.dal.mysql.mail.ChannelMailMessageMapper;
 import cn.iocoder.yudao.module.channel.dal.mysql.whatsapp.ChannelWaAccountMapper;
 import cn.iocoder.yudao.module.channel.dal.mysql.whatsapp.ChannelWaConversationMapper;
+import cn.iocoder.yudao.module.channel.service.lead.LeadNoiseFilter;
 import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
 import jakarta.annotation.Resource;
 import org.springframework.stereotype.Service;
@@ -252,6 +253,10 @@ public class ChannelDashboardV3Service {
                 : channelWaConversationMapper.selectBatchIds(imRefIds).stream()
                         .collect(java.util.stream.Collectors.toMap(ChannelWaConversationDO::getId, c -> c, (a, b) -> a));
         for (ChannelAiDraftDO d : pending) {
+            // 系统通知（订单确认/取消/发货等）不进「待你处理」
+            if (LeadNoiseFilter.isSystemNotificationText(d.getQuestion())) {
+                continue;
+            }
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("draftId", d.getId());
             item.put("channel", d.getChannel());

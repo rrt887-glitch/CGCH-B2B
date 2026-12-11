@@ -631,6 +631,20 @@ const currentLocationClock = computed(() =>
   current.value ? convLocationClock(current.value) : undefined,
 );
 
+// 页面被 KeepAlive 时，从看板/通知再次带 openId 进来不会重新 onMounted：
+// 监听 openId 变化直接打开对应会话（TODAY-02：点了「接手」却停在空态）
+watch(
+  () => props.openId,
+  async (id) => {
+    if (!id || current.value?.id === id) return;
+    try {
+      await openConversation(await getWaConversation(id));
+    } catch {
+      // 会话已被删除 / 无权限：保持当前页面，不弹错
+    }
+  },
+);
+
 onMounted(async () => {
   clockTimer = setInterval(() => {
     clockNow.value = Date.now();

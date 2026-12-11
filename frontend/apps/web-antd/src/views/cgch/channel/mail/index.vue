@@ -109,6 +109,15 @@ const unrepliedTotal = computed(() =>
 
 const accountsLoading = ref(true);
 
+// 页面被 KeepAlive 时，从看板/通知再次带 openId 进来不会重新 onMounted：监听 openId 直接打开邮件
+watch(
+  () => props.openId,
+  async (id) => {
+    if (!id || current.value?.id === id) return;
+    await open({ id } as ChannelMailApi.Message).catch(() => {});
+  },
+);
+
 async function loadAccounts() {
   accountsLoading.value = true;
   try {

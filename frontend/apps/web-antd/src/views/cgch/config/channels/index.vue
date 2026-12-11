@@ -269,7 +269,14 @@ function mailRow(a: ChannelMailApi.Account): AccountRow {
   let status = { color: 'gray', text: '等待首次收信' } as AccountRow['status'];
   if (!a.enabled) status = { color: 'gray', text: '已暂停' };
   else if (a.lastSyncError)
-    status = { color: 'red', text: '收信失败', tip: a.lastSyncError };
+    status = {
+      color: 'red',
+      text: '收信失败',
+      // 带上最近一次尝试时间：说明系统会自动重试，不是永久故障（渠道页原来只有原因，看不出多久前失败的）
+      tip: a.lastSyncTime
+        ? `${a.lastSyncError}（最近尝试 ${fmtDateTime(a.lastSyncTime, 'MM-DD HH:mm')}，系统每 5 分钟自动重试）`
+        : `${a.lastSyncError}（系统每 5 分钟自动重试）`,
+    };
   else if (a.lastSyncTime)
     status = {
       color: 'green',

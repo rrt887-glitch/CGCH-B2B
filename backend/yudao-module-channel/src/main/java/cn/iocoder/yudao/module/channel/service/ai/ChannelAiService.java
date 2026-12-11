@@ -27,6 +27,7 @@ import cn.iocoder.yudao.module.channel.service.worktime.ChannelWorkTimeService;
 import cn.iocoder.yudao.module.channel.service.worktime.ChannelWorkTimeService.Decision;
 import cn.iocoder.yudao.module.channel.service.mail.ChannelMailService;
 import cn.iocoder.yudao.module.channel.service.mail.HtmlText;
+import cn.iocoder.yudao.module.channel.service.lead.LeadNoiseFilter;
 import cn.iocoder.yudao.module.channel.service.whatsapp.ChannelWhatsAppService;
 import cn.iocoder.yudao.module.crm.dal.dataobject.customer.CrmCustomerDO;
 import cn.iocoder.yudao.module.crm.dal.mysql.customer.CrmCustomerMapper;
@@ -1159,6 +1160,12 @@ public class ChannelAiService {
         }
         if (!recent.isEmpty() && recent.get(recent.size() - 1).getDirection() == ChannelWaMessageDO.DIRECTION_OUT) {
             return; // 已经有人回过了
+        }
+        // 系统/平台通知（Shopify 订单确认、取消、发货通知等）不触发 AI 接待，也不生成"转人工"草稿
+        if (LeadNoiseFilter.isSystemNotificationText(lastIn.get().getTextBody())) {
+            log.info("[handleWhatsAppInbound][{}] 系统通知，跳过 AI 接待: {}", conversationId,
+                    cn.hutool.core.util.StrUtil.maxLength(lastIn.get().getTextBody(), 120));
+            return;
         }
         ChannelWaAccountDO account = whatsAppService.getAccountInternal(conv.getAccountId());
         if (account == null) {

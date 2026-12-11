@@ -10,6 +10,7 @@ import { useRouter } from 'vue-router';
 import { IconifyIcon } from '@vben/icons';
 import { useUserStore } from '@vben/stores';
 import { message } from 'ant-design-vue';
+import dayjs from 'dayjs';
 
 import { getMailAccountList } from '#/api/channel/mail';
 import { generateReport, getReport, getReportPage } from '#/api/channel/report';
@@ -20,6 +21,10 @@ import AiHealthBanner, {
   useTenantAiStatus,
 } from '#/components/apple/AiHealthBanner.vue';
 import { fmtDateTime } from '#/utils/datetime';
+import {
+  briefIsToday as briefIsTodayHelper,
+  briefPeriodLabel as briefPeriodLabelHelper,
+} from './brief-period';
 import { crmAvatarBg, crmInitial } from '#/views/cgch/v3/crm/components/shared';
 
 const props = defineProps<{ data?: ChannelDashboardV3Api.Overview }>();
@@ -68,6 +73,17 @@ async function handleGenerateBrief() {
 
 const briefGapCount = computed(
   () => latestBrief.value?.stats?.gaps?.length ?? 0,
+);
+/** 首页展示的最新简报不一定是今天生成的（可能是几天前的），必须标出来，避免和"今天"卡片自相矛盾 */
+const briefStale = computed(() =>
+  latestBrief.value
+    ? !briefIsTodayHelper(latestBrief.value.periodStart, dayjs().format('YYYY-MM-DD'))
+    : false,
+);
+const briefPeriodText = computed(() =>
+  latestBrief.value
+    ? briefPeriodLabelHelper(latestBrief.value.periodStart, latestBrief.value.periodEnd)
+    : '',
 );
 const briefOneLiner = computed(() => {
   const s = (latestBrief.value?.summary || '').trim();
@@ -234,6 +250,17 @@ const hoverPoint = computed(() => {
   };
 });
 
+/** 邮箱同步失败时把「最近一次尝试时间」带上，说明系统会自动重试，不是永久故障 */
+function mailIssueDetail() {
+  const bad = mail.value?.find((a) => a.lastSyncError || a.enabled === false);
+  const when = bad?.lastSyncTime
+    ? fmtDateTime(bad.lastSyncTime, 'MM-DD HH:mm', '')
+    : '';
+  return when
+    ? `有邮箱收信失败（最近尝试 ${when}，系统每 5 分钟自动重试）`
+    : '有邮箱收信失败（系统会自动重试）';
+}
+
 const channels = computed(() => [
   ...(['whatsapp', 'messenger', 'instagram'] as const).map((platform) => {
     const list = accounts.value?.filter(
@@ -277,7 +304,7 @@ const channels = computed(() => [
       : !mail.value.length
         ? '尚未绑定邮箱'
         : mail.value.some((a) => a.lastSyncError || a.enabled === false)
-          ? '有邮箱同步异常'
+          ? mailIssueDetail()
           : `已绑定 ${mail.value.length} 个邮箱`,
     badge: !mail.value
       ? '同步中'
@@ -309,6 +336,23 @@ const channels = computed(() => [
             <span class="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#F5F0FF] px-2.5 py-0.5 text-[11.5px] font-semibold text-[#7C3AED]">
               <IconifyIcon icon="lucide:sparkles" class="size-3.5" />
               AI 经营简报
+            </span>
+            <span
+              v-if="briefPeriodText"
+              class="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium"
+              :class="
+                !briefStale
+                  ? 'bg-[#F2F2F7] text-[#6E6E73]'
+                  : 'bg-[#FFF4E5] text-[#B45309]'
+              "
+            >
+              {{ briefPeriodText }}
+            </span>
+            <span
+              v-if="latestBrief && briefStale"
+              class="shrink-0 text-[11.5px] font-medium text-[#B45309]"
+            >
+              非今日数据，刷新今日诊断后更新
             </span>
             <span v-if="latestBrief && !briefExpanded" class="min-w-0 truncate text-[#3A3A3C]">
               {{ briefOneLiner }}

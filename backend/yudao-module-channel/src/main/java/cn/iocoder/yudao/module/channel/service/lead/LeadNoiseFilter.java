@@ -55,6 +55,30 @@ public final class LeadNoiseFilter {
     private static final Pattern NOISE_SUBDOMAIN = Pattern.compile(
             "(?i)^(customeremail|communication|notifications?|notify|newsletter|marketing|promo|edm|alerts?|security|verify|letter\\d+)\\.");
 
+    /** 平台系统通知的"订单/发货/物流"词 + "状态变更"词（同时出现且文本很短才判为通知，避免误杀真实询价） */
+    private static final Pattern NOTICE_TOPIC = Pattern.compile(
+            "(?i)(order|orders|shipment|delivery|invoice|receipt|tracking|parcel|courier|payment|"
+                    + "订单|发货|物流|快递|运单|付款|收款|支付|账单)");
+    private static final Pattern NOTICE_STATUS = Pattern.compile(
+            "(?i)(confirmed|cancell?ed|canceled|shipped|delivered|dispatched|placed|paid|refunded|"
+                    + "on its way|out for delivery|ready for pickup|"
+                    + "已确认|已取消|已发货|已签收|已送达|已支付|支付成功|收款成功|订单完成|订单已创建|取消成功)");
+
+    /**
+     * IM 渠道的系统/平台通知（Shopify/独立站订单确认、取消、发货、收款、验证码等）。
+     * 这类消息不该触发 AI 接待、也不该进「待你处理」，否则会把真实客询淹没。
+     */
+    public static boolean isSystemNotificationText(String text) {
+        String t = StrUtil.trimToNull(text);
+        if (t == null || t.length() > 240) {
+            return false;
+        }
+        if (VERIFY_PATTERN.matcher(t).find()) {
+            return true;
+        }
+        return NOTICE_TOPIC.matcher(t).find() && NOTICE_STATUS.matcher(t).find();
+    }
+
     /** 高滥用垃圾域后缀 */
     private static final Set<String> SPAM_TLDS = Set.of("icu", "buzz", "cfd", "sbs", "click", "top", "xyz");
 
