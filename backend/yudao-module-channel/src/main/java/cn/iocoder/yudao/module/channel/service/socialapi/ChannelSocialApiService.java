@@ -79,34 +79,44 @@ public class ChannelSocialApiService {
         java.util.concurrent.CompletableFuture.runAsync(() -> {
             try {
                 List<ChannelSocialApiBrandDO> localBrands = TenantUtils.executeIgnore(() -> brandMapper.selectList());
-                if (localBrands == null || localBrands.isEmpty()) {
-                    return;
+                Map<String, Long> tenantByBrandId = new java.util.HashMap<>();
+                if (localBrands != null) {
+                    for (ChannelSocialApiBrandDO row : localBrands) {
+                        if (row.getTenantId() != null && StrUtil.isNotBlank(row.getBrandId())) {
+                            tenantByBrandId.put(row.getBrandId(), row.getTenantId());
+                        }
+                    }
                 }
                 JsonNode remoteList = SocialApiClient.listBrands(props);
-                Map<String, String> remoteNameById = new java.util.HashMap<>();
-                for (JsonNode b : remoteList.path("data")) {
-                    String id = b.path("id").asText("");
-                    if (StrUtil.isNotBlank(id)) {
-                        remoteNameById.put(id, StrUtil.trim(b.path("name").asText("")));
-                    }
+                JsonNode data = remoteList.path("data");
+                log.info("[syncBrandNames][开始同步 SocialAPI 品牌名称：远端 {} 个，本地映射 {} 条]",
+                        data.isArray() ? data.size() : 0, tenantByBrandId.size());
+                if (!data.isArray()) {
+                    return;
                 }
-                for (ChannelSocialApiBrandDO row : localBrands) {
-                    if (row.getTenantId() == null || StrUtil.isBlank(row.getBrandId())) {
+                for (JsonNode b : data) {
+                    String brandId = StrUtil.trim(b.path("id").asText(""));
+                    String currentName = StrUtil.trim(b.path("name").asText(""));
+                    if (StrUtil.isBlank(brandId)) {
                         continue;
                     }
-                    String currentName = remoteNameById.get(row.getBrandId());
-                    if (currentName == null) {
+                    // 优先按本地映射找租户；若远端仍叫 tenant-123（如历史残留未入表），直接解析编号兜底
+                    Long tenantId = tenantByBrandId.get(brandId);
+                    if (tenantId == null && currentName.matches("tenant-\\d+")) {
+                        tenantId = Long.valueOf(currentName.substring("tenant-".length()));
+                    }
+                    if (tenantId == null) {
                         continue;
                     }
-                    String desiredName = resolveBrandName(row.getTenantId());
-                    if (!desiredName.equals(currentName) && !desiredName.equals("tenant-" + row.getTenantId())) {
+                    String desiredName = resolveBrandName(tenantId);
+                    if (!desiredName.equals(currentName) && !desiredName.equals("tenant-" + tenantId)) {
                         try {
-                            SocialApiClient.updateBrand(props, row.getBrandId(), desiredName);
+                            SocialApiClient.updateBrand(props, brandId, desiredName);
                             log.info("[syncBrandNames][启动同步：已将 SocialAPI 品牌 {}（{}）重命名为「{}」]",
-                                    row.getBrandId(), currentName, desiredName);
+                                    brandId, currentName, desiredName);
                         } catch (Exception e) {
                             log.warn("[syncBrandNames][SocialAPI 品牌 {} 重命名为「{}」失败：{}]",
-                                    row.getBrandId(), desiredName, e.getMessage());
+                                    brandId, desiredName, e.getMessage());
                         }
                     }
                 }
@@ -156,7 +166,7 @@ public class ChannelSocialApiService {
 
     private String resolveBrandName(Long tenantId) {
         try {
-            TenantDO tenant = tenantService.getTenant(tenantId);
+            TenantDO tenant = TenantUtils.executeIgnore(() -> tenantService.getTenant(tenantId));
             if (tenant != null && StrUtil.isNotBlank(tenant.getName())) {
                 return StrUtil.maxLength(StrUtil.trim(tenant.getName()), 120);
             }
