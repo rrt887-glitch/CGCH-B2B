@@ -254,6 +254,8 @@ public class AdminUserServiceImpl implements AdminUserService {
         AdminUserDO updateObj = new AdminUserDO().setId(id);
         updateObj.setPassword(encodePassword(reqVO.getNewPassword())); // 加密密码
         userMapper.updateById(updateObj);
+        // 改密后吊销该用户全部会话，避免已泄露的 token 继续有效
+        oauth2TokenService.removeAccessToken(id, UserTypeEnum.ADMIN.getValue());
     }
 
     @Override
@@ -270,10 +272,11 @@ public class AdminUserServiceImpl implements AdminUserService {
         userMapper.updateById(updateObj);
         // 管理员重置密码后，顺便解除因输错密码造成的临时锁定
         unlockLogin(user);
+        // 重置密码后吊销该用户全部会话，避免旧 token 继续有效
+        oauth2TokenService.removeAccessToken(id, UserTypeEnum.ADMIN.getValue());
 
-        // 3. 记录操作日志上下文
+        // 3. 记录操作日志上下文（只记录昵称，不再记录密码哈希）
         LogRecordContext.putVariable("user", user);
-        LogRecordContext.putVariable("newPassword", updateObj.getPassword());
     }
 
     @Override
