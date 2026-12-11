@@ -46,16 +46,31 @@ docker run -d --name "$NAME" --memory=1g \
   -v cgch-restore-drill-data:/var/lib/mysql \
   mysql:8.0 --innodb-buffer-pool-size=256M --performance-schema=OFF >/dev/null || die "启动临时容器失败"
 
-say "等待 MySQL 就绪（最多 120 秒）"
-for i in $(seq 1 60); do
-  if docker exec "$NAME" mysqladmin ping -uroot -p"$PASS" --silent >/dev/null 2>&1; then break; fi
+say "等待 MySQL 就绪（最多 180 秒；MySQL 8.0 初始化期间会重启一次）"
+READY=0
+for i in $(seq 1 90); do
+  # 必须真正能执行查询才算就绪（初始化阶段的 mysqladmin ping 会误报成功）
+  if docker exec "$NAME" mysql -uroot -p"$PASS" -e "SELECT 1" >/dev/null 2>&1; then
+    sleep 3
+    if docker exec "$NAME" mysql -uroot -p"$PASS" -e "SELECT 1" >/dev/null 2>&1; then READY=1; break; fi
+  fi
   sleep 2
 done
-docker exec "$NAME" mysqladmin ping -uroot -p"$PASS" --silent >/dev/null 2>&1 || die "临时 MySQL 启动失败"
+if [ "$READY" != 1 ]; then
+  err "临时 MySQL 未就绪，容器日志如下："
+  docker logs --tail 30 "$NAME" 2>&1 || true
+  die "临时 MySQL 启动失败"
+fi
 
 say "创建演练库并导入备份（约 1-2 分钟）"
-docker exec "$NAME" mysql -uroot -p"$PASS" -e "CREATE DATABASE drill DEFAULT CHARACTER SET utf8mb4" 2>/dev/null \
-  || die "创建演练库失败"
+CREATE_OK=0
+for i in 1 2 3 4 5; do
+  if docker exec "$NAME" mysql -uroot -p"$PASS" -e "CREATE DATABASE IF NOT EXISTS drill DEFAULT CHARACTER SET utf8mb4"; then
+    CREATE_OK=1; break
+  fi
+  sleep 5
+done
+[ "$CREATE_OK" = 1 ] || die "创建演练库失败"
 START=$(date +%s)
 if ! gunzip -c "$SRC/mysql.sql.gz" | docker exec -i "$NAME" mysql -uroot -p"$PASS" drill 2>/tmp/drill-import.err; then
   err "导入失败，错误如下："
