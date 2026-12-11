@@ -562,7 +562,10 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
                 }
                 // 2.1 无损合并更新：仅用 Excel 非空字段补全/更新，绝不把老客户已有资料覆盖成空
                 CrmCustomerDO updateCustomer = new CrmCustomerDO().setId(existCustomer.getId());
-                if (StrUtil.isBlank(existCustomer.getName()) && StrUtil.isNotBlank(importCustomer.getName())) {
+                // 若原客户名称为空、或仅为号码/「未命名客户」等占位名，且导入行提供了真实姓名，则自动补全真实姓名
+                if (isPlaceholderCustomerName(existCustomer.getName())
+                        && StrUtil.isNotBlank(importCustomer.getName())
+                        && !isPlaceholderCustomerName(importCustomer.getName())) {
                     updateCustomer.setName(importCustomer.getName());
                     existCustomer.setName(importCustomer.getName());
                 }
@@ -730,6 +733,16 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
     private static String normalizeNameKey(String rawName) {
         String n = StrUtil.trim(StrUtil.nullToEmpty(rawName)).toLowerCase(Locale.ROOT);
         return n.isEmpty() ? null : n;
+    }
+
+    /** 判断原客户名称是否仅为占位名（空、未命名客户、或纯号码/@lid），这类情况导入有真实姓名时应自动补全 */
+    private static boolean isPlaceholderCustomerName(String rawName) {
+        String n = StrUtil.trim(StrUtil.nullToEmpty(rawName));
+        if (n.isEmpty() || "未命名客户".equals(n) || "未知客户".equals(n)) {
+            return true;
+        }
+        String stripped = n.replace("@lid", "").replaceAll("[\\s+\\-().]+", "");
+        return !stripped.isEmpty() && stripped.chars().allMatch(Character::isDigit);
     }
 
     /**
