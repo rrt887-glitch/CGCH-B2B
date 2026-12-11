@@ -107,6 +107,12 @@ public class AdminAuthServiceImpl implements AdminAuthService {
             throw loginFailed(failKey);
         }
         clearLoginFailures(failKey);
+        // 密码哈希强度过低（如历史 BCrypt cost=4）时，登录成功后静默升级；失败不影响登录
+        try {
+            userService.upgradePasswordHashIfNeeded(user, password);
+        } catch (Exception ex) {
+            log.warn("[authenticate][用户({}) 密码哈希升级失败]", user.getId(), ex);
+        }
         // 校验是否禁用
         validateUserStatus(user, username, logTypeEnum);
         return user;

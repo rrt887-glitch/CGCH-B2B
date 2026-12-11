@@ -255,4 +255,12 @@ public interface AdminUserService {
      */
     boolean isPasswordMatch(String rawPassword, String encodedPassword);
 
+    /**
+     * 如果用户的密码哈希强度低于当前配置（例如历史 BCrypt cost 过低），在登录成功后自动重新哈希
+     *
+     * @param user        用户
+     * @param rawPassword 明文密码
+     */
+    void upgradePasswordHashIfNeeded(AdminUserDO user, String rawPassword);
+
 }

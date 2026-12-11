@@ -47,5 +47,6 @@ public class SecurityProperties {
     /**
      * PasswordEncoder 加密复杂度，越高开销越大
      */
-    private Integer passwordEncoderLength = 4;
+    // BCrypt 工作因子：4 太弱（可低成本离线爆破），2026-12 提升到 10；旧哈希会在下次登录成功时自动升级
+    private Integer passwordEncoderLength = 10;
 }

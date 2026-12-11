@@ -757,6 +757,18 @@ public class AdminUserServiceImpl implements AdminUserService {
         return passwordEncoder.matches(rawPassword, encodedPassword);
     }
 
+    @Override
+    public void upgradePasswordHashIfNeeded(AdminUserDO user, String rawPassword) {
+        if (user == null || user.getPassword() == null || !passwordEncoder.upgradeEncoding(user.getPassword())) {
+            return;
+        }
+        AdminUserDO updateObj = new AdminUserDO();
+        updateObj.setId(user.getId());
+        updateObj.setPassword(passwordEncoder.encode(rawPassword));
+        userMapper.updateById(updateObj);
+        user.setPassword(updateObj.getPassword());
+    }
+
     /**
      * 对密码进行加密
      *
