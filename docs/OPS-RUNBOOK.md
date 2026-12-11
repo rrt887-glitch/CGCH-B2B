@@ -128,23 +128,34 @@ docker system df
 
 ---
 
-## 三、发布流程（收费客户必须遵守）
+## 三、发布流程（收费客户）
 
-> **当前状态（2026-12-11 起）：自动部署已暂停**（`cgch-autodeploy.timer` disabled），
-> 所有发布改为手动执行下面流程。
+> **当前策略（2026-12-11 起）：每天北京时间 01:00 自动部署一次**（夜间窗口，避免影响白天使用）。
+> 只有 CI 推送了新镜像才会真正升级；没有新版本时什么都不做。
 
-### 1. 自动部署状态
+### 1. 自动部署计划
+
+| 时间（北京时间） | 任务 |
+|---|---|
+| 每天 01:00（±5 分钟随机） | 检查新镜像并自动部署（含升级前备份） |
+| 每天 02:30 | 每日全量备份 + 上传 OSS |
+
+### 2. 查看/管理自动部署
 
 ```bash
-# 查看状态（应为 inactive / disabled）
-systemctl is-active cgch-autodeploy.timer
-systemctl is-enabled cgch-autodeploy.timer
+# 查看下次触发时间
+systemctl list-timers --all | grep cgch
 
-# 如需恢复自动部署（不建议：收费客户应手动发布）
-# sudo systemctl enable --now cgch-autodeploy.timer
+# 临时暂停（例如客户反馈问题时）
+sudo systemctl stop cgch-autodeploy.timer
+touch /opt/cgch/autodeploy.disabled
+
+# 恢复
+rm -f /opt/cgch/autodeploy.disabled
+sudo systemctl start cgch-autodeploy.timer
 ```
 
-### 2. 手动发布（唯一发布方式）
+### 3. 手动立即发布（紧急修复）
 
 ```bash
 sudo CGCH_VERSION=latest bash /opt/cgch/install.sh

@@ -52,15 +52,16 @@ IOSchedulingClass=best-effort
 IOSchedulingPriority=7
 EOF
 
-# 定时器：开机 5 分钟后开始，每 10 分钟检查一次
+# 定时器：每天北京时间 01:00 检查并部署新镜像（收费客户建议夜间发布，避免影响白天使用）
+# 服务器时区需为 Asia/Shanghai；若为 UTC，请把 OnCalendar 改成 17:00（= 北京 01:00）
 cat >/etc/systemd/system/cgch-autodeploy.timer <<'EOF'
 [Unit]
-Description=每 10 分钟检查一次 CGCH 新镜像
+Description=CGCH 每日 01:00 自动部署检查
 
 [Timer]
-OnBootSec=5min
-OnUnitActiveSec=10min
-AccuracySec=30s
+OnCalendar=*-*-* 01:00:00
+Persistent=true
+RandomizedDelaySec=300
 Unit=cgch-autodeploy.service
 
 [Install]
