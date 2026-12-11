@@ -17,6 +17,7 @@ import { Col, Row, Select, Spin, Table, Tooltip } from 'ant-design-vue';
 import { getDashboardOverview } from '#/api/channel/dashboard';
 import { getSimpleUserList } from '#/api/system/user';
 import { countryName } from '#/views/cgch/crm/shared/countries';
+import { formatRate } from './rate-format';
 import { crmAvatarBg, crmInitial, fmtMoney } from '#/views/cgch/v3/crm/components/shared';
 import { formatDelta } from './delta';
 import {
@@ -71,7 +72,8 @@ const scopeLabel = computed(() => {
 });
 const prev = computed(() => data.value?.previous);
 
-const pct = (v?: number) => `${((v ?? 0) * 100).toFixed(1)}%`;
+// 无数据（分母 0）统一显示「—」，和今天看板的环形指标保持一致
+const pct = (v?: number, denominator?: number) => formatRate(v, denominator);
 function delta(key: keyof ChannelDashboardApi.Totals, rate = false) {
   return formatDelta(
     Number(cur.value?.[key] ?? 0),
@@ -95,7 +97,7 @@ const tiles = computed(() => {
     },
     {
       label: '总回复率',
-      value: pct(c.replyRate),
+      value: pct(c.replyRate, c.inquiries),
       sub: `已回 ${c.mailReplied + c.waRepliedConversations} / ${c.inquiries}`,
       d: delta('replyRate', true),
       tip: '已回复的邮件和会话占新询盘的比例',
@@ -104,7 +106,7 @@ const tiles = computed(() => {
     },
     {
       label: 'AI 发送占比',
-      value: pct(c.aiShare),
+      value: pct(c.aiShare, c.mailOut + c.waOut),
       sub: `AI ${c.mailAiOut + c.waAiOut} / 总计 ${c.mailOut + c.waOut}`,
       d: delta('aiShare', true),
       tip: '发出的邮件和 WhatsApp 消息中，由 AI 自动回复或 AI 起草后发出的比例',

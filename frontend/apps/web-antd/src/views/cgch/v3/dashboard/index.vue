@@ -118,6 +118,13 @@ async function load(silent?: boolean | Event) {
   }
 }
 
+/** 当前筛选是否就是「今天」：AI 简报按日生成，切到近 7/30 天时要提示口径不同（TODAY-07） */
+const rangeIsToday = computed(
+  () =>
+    range.value[0].isSame(dayjs(), 'day') &&
+    range.value[1].isSame(dayjs(), 'day'),
+);
+
 const updated = computed(() => {
   const raw = data.value?.updateTime;
   if (!raw) return '';
@@ -194,16 +201,19 @@ onActivated(() => {
               </button>
             </div>
 
-            <div class="range-pill">
-              <IconifyIcon icon="lucide:calendar" class="size-3.5 shrink-0 text-[#8E8E93]" />
+            <div
+              class="range-pill"
+              :title="`${range[0].format('YYYY-MM-DD')} 至 ${range[1].format('YYYY-MM-DD')}`"
+            >
+              <!-- 不再自己画日历图标：会和 RangePicker 自带的图标叠在一起；用紧凑格式避免被裁切 -->
               <RangePicker
                 v-model:value="range"
                 :allow-clear="false"
                 :bordered="false"
                 size="small"
-                format="MM月DD日"
+                format="MM-DD"
                 :disabled-date="(d: Dayjs) => d.isAfter(dayjs(), 'day')"
-                class="w-44"
+                class="w-52"
                 @change="onRangeChange"
               />
             </div>
@@ -253,7 +263,9 @@ onActivated(() => {
           </div>
           <AppleToday
             :data="data"
+            :range-is-today="rangeIsToday"
             @open="openItem"
+            @refresh="load(true)"
             @go-report="tab = 'business'"
           />
         </Spin>

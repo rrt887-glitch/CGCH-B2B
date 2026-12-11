@@ -271,8 +271,9 @@ public class ChannelDashboardV3Service {
                 if (m == null || (mailAccounts != null && !mailAccounts.contains(m.getAccountId()))) {
                     continue;
                 }
-                item.put("contact", StrUtil.blankToDefault(m.getFromName(), m.getFromAddress()));
-                item.put("subject", m.getSubject());
+                item.put("contact", cn.iocoder.yudao.module.channel.service.mail.HtmlText.decodeEntities(
+                        StrUtil.blankToDefault(m.getFromName(), m.getFromAddress())));
+                item.put("subject", cn.iocoder.yudao.module.channel.service.mail.HtmlText.decodeEntities(m.getSubject()));
                 mail.add(item);
             } else {
                 ChannelWaConversationDO c = convById.get(d.getRefId());

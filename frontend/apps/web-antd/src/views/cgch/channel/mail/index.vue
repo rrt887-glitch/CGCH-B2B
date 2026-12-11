@@ -4,6 +4,7 @@
  * 邮件 HTML 放在禁用脚本的 iframe 里展示，避免来信中的脚本执行。
  */
 import { fmtDateTime } from '#/utils/datetime';
+import { decodeHtmlEntities } from '#/utils/html-entities';
 import type { ChannelMailApi } from '#/api/channel/mail';
 import type { AiPolishScene, ChannelAiApi } from '#/api/channel/ai';
 import type { MailTemplateApi } from '#/api/channel/mail-template';
@@ -969,7 +970,7 @@ onMounted(async () => {
                   {{ item.subject || '（无主题）' }}
                 </div>
                 <div class="mt-0.5 truncate text-[12px] text-[#86868B]">
-                  {{ item.snippet }}
+                  {{ decodeHtmlEntities(item.snippet) }}
                 </div>
                 <div
                   v-if="
@@ -1210,7 +1211,7 @@ onMounted(async () => {
                       <span class="tabular-nums">{{ fmtDateTime(t.sentTime) }}</span>
                     </div>
                     <div class="mt-1 truncate text-[13px] text-[#424245]">
-                      {{ t.snippet }}
+                      {{ decodeHtmlEntities(t.snippet) }}
                     </div>
                   </div>
                 </div>

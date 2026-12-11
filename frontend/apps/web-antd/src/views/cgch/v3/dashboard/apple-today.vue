@@ -13,6 +13,7 @@ import { message } from 'ant-design-vue';
 import dayjs from 'dayjs';
 
 import { getMailAccountList } from '#/api/channel/mail';
+import { closeDraft } from '#/api/channel/ai';
 import { generateReport, getReport, getReportPage } from '#/api/channel/report';
 import { getWaAccountList } from '#/api/channel/whatsapp';
 import { ApNumber } from '#/components/apple';
@@ -27,10 +28,15 @@ import {
 } from './brief-period';
 import { crmAvatarBg, crmInitial } from '#/views/cgch/v3/crm/components/shared';
 
-const props = defineProps<{ data?: ChannelDashboardV3Api.Overview }>();
+const props = defineProps<{
+  data?: ChannelDashboardV3Api.Overview;
+  /** 当前筛选是否就是「今天」：AI 简报按日生成，切到近 7/30 天时口径不同 */
+  rangeIsToday?: boolean;
+}>();
 const emit = defineEmits<{
   'go-report': [];
   open: [item: ChannelDashboardV3Api.SupportItem];
+  refresh: [];
 }>();
 const router = useRouter();
 const userStore = useUserStore();
@@ -41,6 +47,30 @@ const showAllSupport = ref(false);
 const latestBrief = ref<ChannelReportApi.Report | null>(null);
 const briefExpanded = ref(false);
 const generatingBrief = ref(false);
+const dismissingSupport = ref(false);
+
+/** 一键忽略待办（把 pending 草稿标记为已放弃），主要用来清理积压的旧邮件通知 */
+async function dismissAllSupport() {
+  if (dismissingSupport.value || support.value.length === 0) return;
+  dismissingSupport.value = true;
+  let ok = 0;
+  try {
+    for (const item of [...support.value]) {
+      try {
+        await closeDraft(item.draftId, false);
+        ok++;
+      } catch {
+        // 单条失败继续，最后提示成功数量
+      }
+    }
+  } finally {
+    dismissingSupport.value = false;
+  }
+  if (ok > 0) {
+    message.success(`已忽略 ${ok} 条待办`);
+    emit('refresh');
+  }
+}
 
 async function loadLatestBrief() {
   try {
@@ -80,6 +110,8 @@ const briefStale = computed(() =>
     ? !briefIsTodayHelper(latestBrief.value.periodStart, dayjs().format('YYYY-MM-DD'))
     : false,
 );
+/** 非「今天」筛选时：简报是日报口径，和卡片（近 N 天）不同，不能直接并列展示旧摘要 */
+const briefRangeMismatch = computed(() => props.rangeIsToday === false);
 const briefPeriodText = computed(() =>
   latestBrief.value
     ? briefPeriodLabelHelper(latestBrief.value.periodStart, latestBrief.value.periodEnd)
@@ -349,13 +381,21 @@ const channels = computed(() => [
               {{ briefPeriodText }}
             </span>
             <span
-              v-if="latestBrief && briefStale"
+              v-if="latestBrief && briefStale && !briefRangeMismatch"
               class="shrink-0 text-[11.5px] font-medium text-[#B45309]"
             >
               非今日数据，刷新今日诊断后更新
             </span>
-            <span v-if="latestBrief && !briefExpanded" class="min-w-0 truncate text-[#3A3A3C]">
-              {{ briefOneLiner }}
+            <span
+              v-if="latestBrief && !briefExpanded"
+              class="min-w-0 text-[#3A3A3C]"
+              :class="briefRangeMismatch ? 'text-[#B45309]' : 'truncate'"
+            >
+              {{
+                briefRangeMismatch
+                  ? `当前筛选不是「今天」，简报为 ${briefPeriodText}（日报口径），两者统计范围不同；切回「今天」可对比`
+                  : briefOneLiner
+              }}
             </span>
             <span v-else-if="!latestBrief" class="text-[#86868B]">
               结合今日进线、AI 接待与知识库命中情况，一键生成主管经营诊断与优先追单建议。
@@ -561,6 +601,16 @@ const channels = computed(() => [
           @click="router.push('/v3/conversation')"
         >
           去会话台 ›
+        </button>
+        <button
+          v-if="support.length > 0"
+          type="button"
+          class="text-action ml-1"
+          :disabled="dismissingSupport"
+          title="把这些积压的 AI 待审核草稿标记为已处理（不改动已发出的消息）"
+          @click="dismissAllSupport"
+        >
+          {{ dismissingSupport ? '处理中…' : '全部忽略' }}
         </button>
       </header>
 
@@ -1531,21 +1581,58 @@ footer {
 }
 
 @media (width <= 760px) {
+  .apple-today {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  .today-card {
+    padding: 16px 14px;
+  }
+
   .today-channels {
     grid-template-columns: 1fr;
   }
 
   .ring-body {
     flex-direction: column;
-    gap: 16px;
+    gap: 14px;
+    align-items: center;
+  }
+
+  /* 环形图在窄屏要固定像素，否则 flex 会把它压成几像素（TODAY-06） */
+  .rings-wrap {
+    flex: 0 0 auto;
+    width: 132px;
+    height: 132px;
+    align-self: center;
+  }
+
+  .rings {
+    display: block;
+    width: 132px;
+    height: 132px;
   }
 
   .ring-legend {
     width: 100%;
+    min-width: 0;
   }
 
   .today-stats {
     gap: 10px;
+  }
+}
+
+@media (width <= 480px) {
+  .today-stats {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .rings-wrap,
+  .rings {
+    width: 120px;
+    height: 120px;
   }
 }
 </style>
