@@ -92,6 +92,8 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
     private AdminUserApi adminUserApi;
     @Resource
     private cn.iocoder.yudao.module.crm.dal.mysql.followup.CrmFollowUpRecordMapper followUpRecordMapper;
+    @Resource
+    private cn.iocoder.yudao.module.crm.service.demandproduct.CrmDemandProductService demandProductService;
 
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -102,8 +104,13 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
         // 1. 校验拥有客户是否到达上限
         validateCustomerExceedOwnerLimit(createReqVO.getOwnerUserId(), 1);
 
-        // 2. 插入客户
+        // 2. 插入客户（若传了需求产品 ID 列表，则自动按选项表生成标准化展示文案）
         CrmCustomerDO customer = initCustomer(createReqVO, userId);
+        if (createReqVO.getDemandProductIds() != null) {
+            List<Long> cleanIds = createReqVO.getDemandProductIds().stream().filter(Objects::nonNull).distinct().toList();
+            customer.setDemandProductIds(cleanIds);
+            customer.setDemandProduct(demandProductService.formatDisplayNames(cleanIds));
+        }
         customerMapper.insert(customer);
 
         // 3. 创建数据权限
@@ -141,6 +148,11 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
 
         // 2. 更新客户
         CrmCustomerDO updateObj = BeanUtils.toBean(updateReqVO, CrmCustomerDO.class);
+        if (updateReqVO.getDemandProductIds() != null) {
+            List<Long> cleanIds = updateReqVO.getDemandProductIds().stream().filter(Objects::nonNull).distinct().toList();
+            updateObj.setDemandProductIds(cleanIds);
+            updateObj.setDemandProduct(demandProductService.formatDisplayNames(cleanIds));
+        }
         customerMapper.updateById(updateObj);
         if (oldCustomer.getContactNextTime() != null && updateReqVO.getContactNextTime() == null) {
             customerMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<CrmCustomerDO>()
@@ -452,6 +464,13 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
                 if (existCustomer == null) {
                     // 1.1 插入客户信息
                     CrmCustomerDO customer = initCustomer(importCustomer, rowOwnerUserId);
+                    if (StrUtil.isNotBlank(importCustomer.getDemandProduct())) {
+                        List<Long> prodIds = demandProductService.resolveOrCreateByText(importCustomer.getDemandProduct());
+                        if (CollUtil.isNotEmpty(prodIds)) {
+                            customer.setDemandProductIds(prodIds);
+                            customer.setDemandProduct(demandProductService.formatDisplayNames(prodIds));
+                        }
+                    }
                     if (StrUtil.isNotBlank(importCustomer.getContactLastContent())) {
                         customer.setContactLastContent(importCustomer.getContactLastContent().trim())
                                 .setFollowUpStatus(true)
@@ -478,6 +497,13 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
                 // 2.1 更新客户信息
                 CrmCustomerDO updateCustomer = BeanUtils.toBean(importCustomer, CrmCustomerDO.class)
                         .setId(existCustomer.getId());
+                if (StrUtil.isNotBlank(importCustomer.getDemandProduct())) {
+                    List<Long> prodIds = demandProductService.resolveOrCreateByText(importCustomer.getDemandProduct());
+                    if (CollUtil.isNotEmpty(prodIds)) {
+                        updateCustomer.setDemandProductIds(prodIds);
+                        updateCustomer.setDemandProduct(demandProductService.formatDisplayNames(prodIds));
+                    }
+                }
                 if (StrUtil.isNotBlank(importCustomer.getContactLastContent())) {
                     updateCustomer.setContactLastContent(importCustomer.getContactLastContent().trim())
                             .setFollowUpStatus(true)

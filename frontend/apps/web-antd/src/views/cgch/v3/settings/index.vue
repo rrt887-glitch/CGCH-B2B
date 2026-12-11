@@ -47,6 +47,13 @@ const groups: HubGroup[] = [
     label: '模板与物料',
     items: [
       {
+        key: 'demandProducts',
+        label: '需求产品选项',
+        icon: 'lucide:package',
+        load: () => import('./demand-products.vue'),
+        codes: ['channel:ai:config'],
+      },
+      {
         key: 'cloud',
         label: '云盘文件',
         icon: 'lucide:folder',

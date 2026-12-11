@@ -151,6 +151,11 @@ public class CrmCustomerDO extends BaseDO {
      */
     private String demandProduct;
     /**
+     * 需求产品编号列表，关联 crm_demand_product
+     */
+    @TableField(typeHandler = LongListTypeHandler.class)
+    private List<Long> demandProductIds;
+    /**
      * 表单来源（具体投放活动/官网表单/展会名）
      */
     private String formSource;

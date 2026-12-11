@@ -1,0 +1,198 @@
+<script lang="ts">
+import type { CrmDemandProductApi } from '#/api/crm/demandProduct';
+
+import { ref } from 'vue';
+
+import { getDemandProductList } from '#/api/crm/demandProduct';
+
+/** 模块级共享选项缓存：任一处新增/改名/停用后，新建客户、客户详情、分流设置即时同步 */
+export const sharedDemandProducts = ref<CrmDemandProductApi.Item[]>([]);
+let loaded = false;
+let inflight: null | Promise<CrmDemandProductApi.Item[]> = null;
+
+export async function refreshDemandProducts(force = false) {
+  if (!force && loaded && sharedDemandProducts.value.length > 0) {
+    return sharedDemandProducts.value;
+  }
+  if (!force && inflight) return inflight;
+  inflight = getDemandProductList(true)
+    .then((rows) => {
+      sharedDemandProducts.value = Array.isArray(rows) ? rows : [];
+      loaded = true;
+      return sharedDemandProducts.value;
+    })
+    .catch(() => sharedDemandProducts.value)
+    .finally(() => {
+      inflight = null;
+    });
+  return inflight;
+}
+
+export function resolveDemandProductNames(ids?: number[]): string[] {
+  if (!Array.isArray(ids) || !ids.length) return [];
+  const byId = new Map(sharedDemandProducts.value.map((p) => [p.id, p.name]));
+  return ids.map((id) => byId.get(id)).filter((n): n is string => Boolean(n));
+}
+</script>
+
+<script lang="ts" setup>
+import { computed, onMounted } from 'vue';
+
+import { useAccess } from '@vben/access';
+import { IconifyIcon } from '@vben/icons';
+import { useUserStore } from '@vben/stores';
+
+import { message, Select } from 'ant-design-vue';
+
+import { createDemandProduct } from '#/api/crm/demandProduct';
+
+const props = withDefaults(
+  defineProps<{
+    allowCreate?: boolean;
+    disabled?: boolean;
+    modelValue?: number[];
+    placeholder?: string;
+    size?: 'large' | 'middle' | 'small';
+  }>(),
+  {
+    allowCreate: true,
+    disabled: false,
+    modelValue: () => [],
+    placeholder: '搜索或选择需求产品',
+    size: 'middle',
+  },
+);
+
+const emit = defineEmits<{
+  change: [ids: number[], names: string[]];
+  'update:modelValue': [ids: number[]];
+}>();
+
+const userStore = useUserStore();
+const { hasAccessByCodes } = useAccess();
+
+const canCreate = computed(() => {
+  if (!props.allowCreate) return false;
+  const isAdmin = (userStore.userRoles ?? []).some(
+    (r) => r === 'tenant_admin' || r === 'super_admin',
+  );
+  return (
+    isAdmin ||
+    hasAccessByCodes([
+      'crm:customer:create',
+      'crm:customer:update',
+      'channel:ai:config',
+    ])
+  );
+});
+
+const searchText = ref('');
+const creating = ref(false);
+
+const selectedSet = computed(() => new Set(props.modelValue || []));
+
+const visibleOptions = computed(() => {
+  const q = searchText.value.trim().toLowerCase();
+  return sharedDemandProducts.value
+    .filter((item) => item.status === 0 || selectedSet.value.has(item.id))
+    .filter((item) => !q || item.name.toLowerCase().includes(q))
+    .map((item) => ({
+      value: item.id,
+      label: item.status === 0 ? item.name : `${item.name}（已停用）`,
+      disabled: item.status !== 0 && !selectedSet.value.has(item.id),
+    }));
+});
+
+const exactMatchItem = computed(() => {
+  const q = searchText.value.trim().toLowerCase();
+  if (!q) return undefined;
+  return sharedDemandProducts.value.find(
+    (item) => item.name.trim().toLowerCase() === q,
+  );
+});
+
+function handleChange(val: any) {
+  const ids = Array.isArray(val) ? val.map(Number).filter(Boolean) : [];
+  emit('update:modelValue', ids);
+  emit('change', ids, resolveDemandProductNames(ids));
+}
+
+function handleSearch(val: string) {
+  searchText.value = val;
+}
+
+async function handleQuickCreate() {
+  const name = searchText.value.trim();
+  if (!name || creating.value || !canCreate.value) return;
+  creating.value = true;
+  try {
+    const existed = exactMatchItem.value;
+    const item = await createDemandProduct(name);
+    if (!item?.id) return;
+    const idx = sharedDemandProducts.value.findIndex((p) => p.id === item.id);
+    if (idx >= 0) {
+      sharedDemandProducts.value[idx] = item;
+    } else {
+      sharedDemandProducts.value = [...sharedDemandProducts.value, item];
+    }
+    const current = Array.isArray(props.modelValue) ? props.modelValue : [];
+    const next = current.includes(item.id) ? current : [...current, item.id];
+    emit('update:modelValue', next);
+    emit('change', next, resolveDemandProductNames(next));
+    searchText.value = '';
+    message.success(
+      existed
+        ? `已选用公司产品「${item.name}」`
+        : `已新增公司产品「${item.name}」并自动选中（保存表单后生效）`,
+    );
+  } finally {
+    creating.value = false;
+  }
+}
+
+onMounted(() => {
+  void refreshDemandProducts();
+});
+</script>
+
+<template>
+  <Select
+    :value="modelValue"
+    mode="multiple"
+    show-search
+    allow-clear
+    :disabled="disabled"
+    :size="size"
+    :filter-option="false"
+    :search-value="searchText"
+    :options="visibleOptions"
+    :placeholder="placeholder"
+    class="w-full"
+    @search="handleSearch"
+    @change="handleChange"
+    @blur="searchText = ''"
+  >
+    <template #notFoundContent>
+      <div class="flex flex-col items-center gap-2 px-3 py-4 text-center">
+        <span class="text-[12.5px] text-[#6E6E73]">
+          {{ searchText.trim() ? '未找到匹配产品' : '暂无可选产品' }}
+        </span>
+        <template v-if="searchText.trim() && canCreate">
+          <button
+            type="button"
+            class="inline-flex cursor-pointer items-center gap-1 rounded-lg border-none bg-[#0071E3] px-3.5 py-1.5 text-[12.5px] font-semibold text-white transition hover:bg-[#0062C4] disabled:opacity-60"
+            :disabled="creating"
+            @mousedown.prevent
+            @click="handleQuickCreate"
+          >
+            <IconifyIcon icon="lucide:plus" class="size-3.5" />
+            <span>{{ creating ? '新增中…' : `新增产品「${searchText.trim()}」` }}</span>
+          </button>
+          <span class="text-[11px] text-[#86868B]">
+            新增后自动选中，可供团队使用；保存表单后绑定到当前记录
+          </span>
+        </template>
+      </div>
+    </template>
+  </Select>
+</template>

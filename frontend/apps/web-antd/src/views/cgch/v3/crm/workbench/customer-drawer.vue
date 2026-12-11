@@ -88,6 +88,9 @@ import {
   levelLabel,
   sourceLabel,
 } from '#/views/cgch/v3/crm/components/shared';
+import DemandProductSelect, {
+  resolveDemandProductNames,
+} from '#/views/cgch/v3/crm/components/DemandProductSelect.vue';
 
 import {
   buildSafeCustomerPayload,
@@ -168,6 +171,7 @@ const pitchResult = ref<AiFollowupResp | null>(null);
 const boardForm = reactive({
   currency: 'USD' as CurrencyCode,
   amount: undefined as number | undefined,
+  demandProductIds: [] as number[],
   productQty: '',
   quoteTerms: '',
   sampleInfo: '',
@@ -238,6 +242,7 @@ const profileForm = reactive({
   website: '',
   level: undefined as number | undefined,
   source: undefined as number | undefined,
+  demandProductIds: [] as number[],
   demandProduct: '',
   formSource: '',
   tagIds: [] as number[],
@@ -450,8 +455,10 @@ async function copyText(val?: string, label = '内容') {
 
 function syncFormsFromDetail(d: Record<string, any>) {
   const b = parseDealBoard(d.remark);
+  const dpIds = Array.isArray(d.demandProductIds) ? [...d.demandProductIds] : [];
   boardForm.currency = b.currency || 'USD';
   boardForm.amount = b.amount;
+  boardForm.demandProductIds = [...dpIds];
   boardForm.productQty = d.demandProduct || b.productQty || '';
   boardForm.quoteTerms = b.quoteTerms || '';
   boardForm.sampleInfo = b.sampleInfo || '';
@@ -469,6 +476,7 @@ function syncFormsFromDetail(d: Record<string, any>) {
   profileForm.website = d.website || '';
   profileForm.level = d.level ?? undefined;
   profileForm.source = d.source ?? undefined;
+  profileForm.demandProductIds = [...dpIds];
   profileForm.demandProduct = d.demandProduct || '';
   profileForm.formSource = d.formSource || '';
   profileForm.tagIds = Array.isArray(d.tagIds) ? [...d.tagIds] : [];
@@ -755,31 +763,36 @@ async function handleToggleAiHosted() {
   }
 }
 
-/** 保存核心交易备忘（需求产品同步写入 demandProduct，与 20 列标准资料对齐） */
+/** 保存核心交易备忘（需求产品按 ID 读写同一份客户数据，左右两栏始终一致） */
 async function handleSaveBoard() {
   if (!detail.value) return;
   boardSaving.value = true;
   try {
-    const demandProduct = boardForm.productQty.trim();
+    const dpIds = [...boardForm.demandProductIds];
+    const displayNames = resolveDemandProductNames(dpIds).join('、');
     const nextRemark = serializeDealBoard(
       {
         ...board.value,
         currency: boardForm.currency,
         amount: boardForm.amount ?? undefined,
-        productQty: demandProduct,
+        productQty: displayNames,
         quoteTerms: boardForm.quoteTerms,
         sampleInfo: boardForm.sampleInfo,
       },
       board.value.collisionHint,
     );
     const payload = buildSafeCustomerPayload(detail.value, {
-      demandProduct: demandProduct || undefined,
+      demandProductIds: dpIds,
+      demandProduct: displayNames || undefined,
       remark: nextRemark,
     });
     await updateCustomer(payload as any);
     detail.value.remark = nextRemark;
-    detail.value.demandProduct = demandProduct || undefined;
-    profileForm.demandProduct = demandProduct;
+    detail.value.demandProductIds = [...dpIds];
+    detail.value.demandProduct = displayNames;
+    profileForm.demandProductIds = [...dpIds];
+    profileForm.demandProduct = displayNames;
+    boardForm.productQty = displayNames;
     boardEditing.value = false;
     message.success('交易备忘已保存');
     emit('changed');
@@ -1010,14 +1023,18 @@ async function handleSaveProfile() {
       website: profileForm.website.trim() || undefined,
       level: profileForm.level,
       source: profileForm.source,
-      demandProduct: profileForm.demandProduct.trim() || undefined,
+      demandProductIds: [...profileForm.demandProductIds],
+      demandProduct: resolveDemandProductNames(profileForm.demandProductIds).join('、') || undefined,
       formSource: profileForm.formSource.trim() || undefined,
       tagIds: profileForm.tagIds,
     });
     await updateCustomer(payload as any);
     await saveCustomerDealBoard(
       { ...detail.value, ...payload },
-      { note: profileForm.note },
+      {
+        note: profileForm.note,
+        productQty: resolveDemandProductNames(profileForm.demandProductIds).join('、'),
+      },
     );
     await updateCustomerTags(
       detail.value.id,
@@ -1622,10 +1639,10 @@ defineExpose({
             <div v-else class="flex flex-col gap-2 pt-0.5">
               <div>
                 <div class="mb-1 text-[11px] font-medium text-[#6E6E73]">需求产品</div>
-                <Input
-                  v-model:value="boardForm.productQty"
+                <DemandProductSelect
+                  v-model="boardForm.demandProductIds"
                   size="small"
-                  placeholder="如：激光生发帽 T1 500台"
+                  placeholder="搜索或选择需求产品"
                 />
               </div>
               <div>
@@ -2364,10 +2381,9 @@ defineExpose({
                 </div>
                 <div>
                   <label class="cd-lbl">需求产品</label>
-                  <Input
-                    v-model:value="profileForm.demandProduct"
-                    :maxlength="255"
-                    placeholder="如：激光生发帽 T1 / OEM 定制"
+                  <DemandProductSelect
+                    v-model="profileForm.demandProductIds"
+                    placeholder="搜索或选择需求产品"
                   />
                 </div>
                 <div>

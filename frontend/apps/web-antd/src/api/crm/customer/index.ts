@@ -41,6 +41,7 @@ export namespace CrmCustomerApi {
     website?: string; // 公司官网
     whatsapp?: string; // WhatsApp 号码
     demandProduct?: string; // 需求产品
+    demandProductIds?: number[]; // 需求产品编号列表
     formSource?: string; // 表单来源
     stage?: number; // 客户阶段
     starred?: boolean; // 星标关注

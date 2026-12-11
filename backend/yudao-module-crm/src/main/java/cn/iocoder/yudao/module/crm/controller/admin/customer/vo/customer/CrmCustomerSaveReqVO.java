@@ -117,6 +117,9 @@ public class CrmCustomerSaveReqVO {
     @Size(max = 255, message = "需求产品长度不能超过 255 个字符")
     private String demandProduct;
 
+    @Schema(description = "需求产品编号列表（关联 crm_demand_product）", example = "[1, 2]")
+    private List<Long> demandProductIds;
+
     @Schema(description = "表单来源", example = "2026广交会表单")
     @DiffLogField(name = "表单来源")
     @Size(max = 128, message = "表单来源长度不能超过 128 个字符")

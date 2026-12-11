@@ -76,6 +76,11 @@ import {
   levelLabel,
   sourceLabel,
 } from '#/views/cgch/v3/crm/components/shared';
+import DemandProductSelect, {
+  refreshDemandProducts,
+  resolveDemandProductNames,
+  sharedDemandProducts,
+} from '#/views/cgch/v3/crm/components/DemandProductSelect.vue';
 
 import SettingsView from '../settings.vue';
 import {
@@ -239,11 +244,14 @@ const sourceOptions = computed(() =>
 );
 const demandProductOptions = computed(() => {
   const set = new Set<string>();
+  for (const item of sharedDemandProducts.value) {
+    if (item.status === 0 && item.name?.trim()) set.add(item.name.trim());
+  }
   for (const c of allCustomers.value) {
     const p = String(c.demandProduct || c._board?.productQty || '').trim();
     if (p) set.add(p);
   }
-  return [...set].slice(0, 40).map((value) => ({ value }));
+  return [...set].slice(0, 60).map((value) => ({ value }));
 });
 const formSourceOptions = computed(() => {
   const set = new Set<string>();
@@ -321,7 +329,7 @@ const newCustForm = reactive({
   email: '',
   ownerUserId: undefined as number | undefined,
   amount: undefined as number | undefined,
-  demandProduct: '',
+  demandProductIds: [] as number[],
   source: undefined as number | undefined,
   formSource: '',
   level: undefined as number | undefined,
@@ -813,6 +821,7 @@ async function loadTaxonomyAndUsers() {
   const [tList, uList] = await Promise.all([
     getTagList().catch(() => []),
     getSimpleUserList().catch(() => []),
+    refreshDemandProducts(),
   ]);
   tags.value = tList || [];
   simpleUsers.value = (uList as any[]) || [];
@@ -1131,7 +1140,9 @@ async function doCreateCustomer() {
         countryCode: newCustForm.countryCode,
         whatsapp: newCustForm.whatsapp.trim() || undefined,
         email: newCustForm.email.trim() || undefined,
-        demandProduct: newCustForm.demandProduct.trim() || undefined,
+        demandProductIds: [...newCustForm.demandProductIds],
+        demandProduct:
+          resolveDemandProductNames(newCustForm.demandProductIds).join('、') || undefined,
         source: newCustForm.source,
         formSource: newCustForm.formSource.trim() || undefined,
         level: newCustForm.level,
@@ -1161,7 +1172,7 @@ async function doCreateCustomer() {
       email: '',
       ownerUserId: userStore.userInfo?.id,
       amount: undefined,
-      demandProduct: '',
+      demandProductIds: [],
       source: undefined,
       formSource: '',
       level: undefined,
@@ -3109,11 +3120,9 @@ onBeforeUnmount(() => {
         </div>
         <div>
           <label class="wb-modal-lbl">需求产品</label>
-          <Input
-            v-model:value="newCustForm.demandProduct"
-            aria-label="需求产品"
-            :maxlength="255"
-            placeholder="如：激光生发帽 T1 / OEM 定制"
+          <DemandProductSelect
+            v-model="newCustForm.demandProductIds"
+            placeholder="搜索或选择需求产品"
           />
         </div>
         <div>

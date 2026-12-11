@@ -2391,7 +2391,7 @@ const MEDIA_LABEL: Record<string, string> = {
   sticker: '表情',
 };
 const initials = (c: ChannelWaApi.Conversation) => {
-  const raw = (c.remarkName || c.customerName || c.profileName || c.waId || '?').trim();
+  const raw = (c.remarkName || cleanText(c.profileName) || c.customerName || c.waId || '?').trim();
   const ch = raw.replace(/^[+\s]+/, '').slice(0, 1);
   return (ch || '?').toUpperCase();
 };
@@ -2745,7 +2745,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
             <div
               v-for="c in conversations"
               :key="c.id"
-              :aria-label="`打开会话 ${c.remarkName || c.customerName || contact(c)}`"
+              :aria-label="`打开会话 ${c.remarkName || cleanText(c.profileName) || c.customerName || contact(c)}`"
               class="im-contact flex cursor-pointer items-start gap-3"
               :class="{ 'im-selected': current?.id === c.id }"
               role="option"
@@ -2783,7 +2783,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                       v-if="c.group"
                       icon="lucide:users"
                       class="mr-1 inline size-3.5 align-[-2px] text-[#6E6E73]"
-                    />{{ cleanText(c.remarkName || c.customerName || contact(c)) }}
+                    />{{ cleanText(c.remarkName || cleanText(c.profileName) || c.customerName || contact(c)) }}
                   </span>
                   <span
                     class="shrink-0 text-[11.5px] tabular-nums"
