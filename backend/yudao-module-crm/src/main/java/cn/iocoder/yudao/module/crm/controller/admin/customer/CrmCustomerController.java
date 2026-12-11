@@ -298,7 +298,7 @@ public class CrmCustomerController {
                         .industryId(1)
                         .level(1)
                         .source(1)
-                        .demandProduct("激光生发帽 T1 500台")
+                        .demandProduct("生发帽-T1、红光面罩-AM9")
                         .ownerUserName("")
                         .remark("首次询盘，关注 CE/FDA 认证与交期")
                         .contactLastContent("已发产品目录和 FOB 报价单")

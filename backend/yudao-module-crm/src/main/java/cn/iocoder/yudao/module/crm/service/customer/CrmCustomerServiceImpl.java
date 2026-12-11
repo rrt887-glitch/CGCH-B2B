@@ -439,10 +439,12 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
             }
         }
 
-        // 逐条处理
+        // 逐条处理（带行号，避免同份表格里多行同名失败/跳过时 Map 键互相覆盖）
         CrmCustomerImportRespVO respVO = CrmCustomerImportRespVO.builder().createCustomerNames(new ArrayList<>())
                 .updateCustomerNames(new ArrayList<>()).failureCustomerNames(new LinkedHashMap<>()).build();
-        importCustomers.forEach(importCustomer -> {
+        for (int idx = 0; idx < importCustomers.size(); idx++) {
+            final int rowNo = idx + 2; // Excel 第 1 行为表头，数据从第 2 行起
+            CrmCustomerImportExcelVO importCustomer = importCustomers.get(idx);
             // 清洗首尾空白并规范国家二字码为大写，避免匹配与展示异常
             importCustomer.setName(StrUtil.trim(importCustomer.getName()));
             if (importCustomer.getMobile() != null) {
@@ -491,8 +493,8 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
             try {
                 validateCustomerForCreate(importCustomer);
             } catch (ServiceException ex) {
-                respVO.getFailureCustomerNames().put(importCustomer.getName(), ex.getMessage());
-                return;
+                putImportFailure(respVO.getFailureCustomerNames(), importCustomer.getName(), rowNo, ex.getMessage());
+                continue;
             }
             // 解析每行负责人：优先按 Excel「负责人」姓名匹配，留空则回退导入表单选择的默认负责人
             Long rowOwnerUserId = importReqVO.getOwnerUserId();
@@ -500,9 +502,9 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
             if (StrUtil.isNotBlank(excelOwner)) {
                 Long matchedId = userByNickname.get(excelOwner.toLowerCase(Locale.ROOT));
                 if (matchedId == null) {
-                    respVO.getFailureCustomerNames().put(importCustomer.getName(),
+                    putImportFailure(respVO.getFailureCustomerNames(), importCustomer.getName(), rowNo,
                             "未找到负责人「" + excelOwner + "」，请核对公司成员姓名");
-                    return;
+                    continue;
                 }
                 rowOwnerUserId = matchedId;
             }
@@ -566,14 +568,14 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
                     }
                     // 1.3 记录操作日志
                     getSelf().importCustomerLog(customer, false);
-                    return;
+                    continue;
                 }
 
                 // 情况二：命中重复客户，判断是否允许合并补全
                 if (!Boolean.TRUE.equals(importReqVO.getUpdateSupport())) {
-                    respVO.getFailureCustomerNames().put(importCustomer.getName(),
+                    putImportFailure(respVO.getFailureCustomerNames(), importCustomer.getName(), rowNo,
                             StrUtil.format("与已有客户「{}」的{}重复，已跳过", existCustomer.getName(), matchedBy));
-                    return;
+                    continue;
                 }
                 // 2.1 无损合并更新：仅用 Excel 非空字段补全/更新，绝不把老客户已有资料覆盖成空
                 CrmCustomerDO updateCustomer = new CrmCustomerDO().setId(existCustomer.getId());
@@ -694,13 +696,21 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
                 // 2.2 记录操作日志
                 getSelf().importCustomerLog(existCustomer, true);
             } catch (ServiceException ex) {
-                respVO.getFailureCustomerNames().put(importCustomer.getName(), ex.getMessage());
+                putImportFailure(respVO.getFailureCustomerNames(), importCustomer.getName(), rowNo, ex.getMessage());
             } catch (Exception ex) {
                 log.warn("[importCustomerList][导入客户({})失败]", importCustomer.getName(), ex);
-                respVO.getFailureCustomerNames().put(importCustomer.getName(), "数据格式有误，请核对字段长度与格式");
+                putImportFailure(respVO.getFailureCustomerNames(), importCustomer.getName(), rowNo, "数据格式有误，请核对字段长度与格式");
             }
-        });
+        }
         return respVO;
+    }
+
+    private static void putImportFailure(Map<String, String> failures, String name, int rowNo, String reason) {
+        String key = StrUtil.blankToDefault(StrUtil.trim(name), "第" + rowNo + "行");
+        if (failures.containsKey(key)) {
+            key = key + "（第" + rowNo + "行）";
+        }
+        failures.put(key, reason);
     }
 
     private static void indexCustomerForDedup(CrmCustomerDO c,

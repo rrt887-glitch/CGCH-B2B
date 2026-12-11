@@ -342,7 +342,7 @@ export function useImportFormSchema(): VbenFormSchema[] {
         unCheckedChildren: '否',
       },
       rules: z.boolean().default(false),
-      help: '是否更新已经存在的客户数据',
+      help: '按电话/WhatsApp/邮箱/客户名自动判重，开启后合并补全资料（空白列不覆盖原资料）',
     },
   ];
 }
