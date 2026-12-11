@@ -14,7 +14,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { IconifyIcon } from '@vben/icons';
 import { useUserStore } from '@vben/stores';
 
-import { RangePicker, Spin, Tooltip } from 'ant-design-vue';
+import { Button, Empty, RangePicker, Spin, Tooltip } from 'ant-design-vue';
 import dayjs from 'dayjs';
 
 import { getDashboardV3 } from '#/api/channel/dashboard';
@@ -74,6 +74,8 @@ const PRESETS = [
 ];
 const loading = ref(false);
 const data = ref<ChannelDashboardV3Api.Overview>();
+/** 首次加载失败的提示：不能静默显示成 0（上线前这是最容易被当成"没数据"的坑） */
+const loadError = ref('');
 
 function preset(days: number | string) {
   const n = Number(days);
@@ -104,16 +106,24 @@ async function load(silent?: boolean | Event) {
     );
     if (sequence === requestSequence) {
       data.value = result;
+      loadError.value = '';
       lastLoadedAt = Date.now();
+    }
+  } catch (error: any) {
+    if (sequence === requestSequence) {
+      loadError.value = error?.message || '看板数据加载失败，请检查网络后重试';
     }
   } finally {
     if (sequence === requestSequence) loading.value = false;
   }
 }
 
-const updated = computed(() =>
-  data.value ? dayjs(data.value.updateTime).format('HH:mm') : '',
-);
+const updated = computed(() => {
+  const raw = data.value?.updateTime;
+  if (!raw) return '';
+  const t = dayjs(raw);
+  return t.isValid() ? t.format('HH:mm') : '';
+});
 
 function openItem(i: ChannelDashboardV3Api.SupportItem) {
   router.push({
@@ -124,7 +134,11 @@ function openItem(i: ChannelDashboardV3Api.SupportItem) {
 
 onMounted(() => void load());
 onActivated(() => {
-  // KeepAlive 瞬切回看板时，距上次刷新超过 15 秒则后台静默拉取最新数据（无 Loading 闪烁）
+  // 之前加载失败 / 距上次刷新超过 15 秒：静默拉取最新数据（无 Loading 闪烁）
+  if (loadError.value) {
+    void load(true);
+    return;
+  }
   if (lastLoadedAt > 0 && Date.now() - lastLoadedAt > 15_000) {
     void load(true);
   }
@@ -212,8 +226,31 @@ onActivated(() => {
           </div>
         </div>
 
-        <ApSkeleton v-if="loading && !data" variant="cards" :rows="4" />
+        <div
+          v-if="loadError && !data"
+          class="flex h-[420px] flex-col items-center justify-center gap-3 rounded-2xl bg-white"
+          role="alert"
+        >
+          <Empty :description="`看板加载失败：${loadError}`">
+            <Button type="primary" shape="round" @click="load">重新加载</Button>
+          </Empty>
+        </div>
+        <ApSkeleton v-else-if="loading && !data" variant="cards" :rows="4" />
         <Spin v-else :spinning="loading">
+          <div
+            v-if="loadError && data"
+            class="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-solid border-[#FF9F0A]/25 bg-[#FFF7E8] px-3.5 py-2 text-[12.5px] text-[#8A5200]"
+            role="status"
+          >
+            <span>刷新失败：{{ loadError }}（下方为上次成功加载的数据）</span>
+            <button
+              type="button"
+              class="cursor-pointer border-0 bg-transparent font-semibold text-[#8A5200] underline"
+              @click="load()"
+            >
+              重试
+            </button>
+          </div>
           <AppleToday
             :data="data"
             @open="openItem"

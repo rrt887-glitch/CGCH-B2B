@@ -71,8 +71,11 @@ public class ChannelDashboardV3Service {
         long days = Math.max(1, Duration.between(start, end).toDays());
         LocalDateTime prevStart = start.minusDays(days);
 
-        List<Conv> convs = new ArrayList<>(conversations(channelDashboardV3Mapper.waMessages(start, end, waAccounts)));
-        convs.addAll(conversations(channelDashboardV3Mapper.mailMessages(start, end, mailAccounts)));
+        // 明细只查一次：会话归并和「AI 已回复条数」都用同一份数据，避免大范围重复扫描
+        List<Map<String, Object>> waRows = channelDashboardV3Mapper.waMessages(start, end, waAccounts);
+        List<Map<String, Object>> mailRows = channelDashboardV3Mapper.mailMessages(start, end, mailAccounts);
+        List<Conv> convs = new ArrayList<>(conversations(waRows));
+        convs.addAll(conversations(mailRows));
 
         Map<String, Object> r = new LinkedHashMap<>();
         r.put("startDate", startDate.toString());
@@ -84,7 +87,7 @@ public class ChannelDashboardV3Service {
         long total = convs.size();
         long aiReplied = convs.stream().filter(Conv::aiReplied).count();
         Map<String, Object> ai = new LinkedHashMap<>();
-        ai.put("replies", aiReplies(start, end, mailAccounts, waAccounts));
+        ai.put("replies", aiReplies(waRows) + aiReplies(mailRows));
         ai.put("tasks", n(channelDashboardV3Mapper.aiTasks(start, end)));
         ai.put("crmWrites", n(channelDashboardV3Mapper.aiCrmWrites(start, end, users)));
         ai.put("replyIn1hRate", rate(convs.stream().filter(Conv::aiWithin1h).count(), total));
@@ -223,19 +226,9 @@ public class ChannelDashboardV3Service {
         return out;
     }
 
-    private long aiReplies(LocalDateTime start, LocalDateTime end, List<Long> mailAccounts, List<Long> waAccounts) {
-        long n = 0;
-        for (Map<String, Object> m : channelDashboardV3Mapper.waMessages(start, end, waAccounts)) {
-            if (num(m.get("d")) == 2 && num(m.get("ai")) == 1) {
-                n++;
-            }
-        }
-        for (Map<String, Object> m : channelDashboardV3Mapper.mailMessages(start, end, mailAccounts)) {
-            if (num(m.get("d")) == 2 && num(m.get("ai")) == 1) {
-                n++;
-            }
-        }
-        return n;
+    /** AI 回复条数：直接数已经查出来的明细（d=2 发出，ai=1 由 AI 生成） */
+    private static long aiReplies(List<Map<String, Object>> rows) {
+        return rows.stream().filter(m -> num(m.get("d")) == 2 && num(m.get("ai")) == 1).count();
     }
 
     /** 待处理（未发出）的 AI 草稿中需要人工支持的事项，分会话与邮件 */
@@ -247,6 +240,17 @@ public class ChannelDashboardV3Service {
                 .orderByDesc(ChannelAiDraftDO::getId).last("LIMIT 200"));
         List<Map<String, Object>> im = new ArrayList<>();
         List<Map<String, Object>> mail = new ArrayList<>();
+        // 批量取关联的邮件 / 会话：原来每条草稿一次 selectById，最多 200 次查询，看板一刷新就打数据库 200 次
+        List<Long> mailRefIds = pending.stream().filter(d -> "mail".equals(d.getChannel()))
+                .map(ChannelAiDraftDO::getRefId).filter(java.util.Objects::nonNull).distinct().toList();
+        List<Long> imRefIds = pending.stream().filter(d -> !"mail".equals(d.getChannel()))
+                .map(ChannelAiDraftDO::getRefId).filter(java.util.Objects::nonNull).distinct().toList();
+        Map<Long, ChannelMailMessageDO> mailById = mailRefIds.isEmpty() ? Map.of()
+                : channelMailMessageMapper.selectBatchIds(mailRefIds).stream()
+                        .collect(java.util.stream.Collectors.toMap(ChannelMailMessageDO::getId, m -> m, (a, b) -> a));
+        Map<Long, ChannelWaConversationDO> convById = imRefIds.isEmpty() ? Map.of()
+                : channelWaConversationMapper.selectBatchIds(imRefIds).stream()
+                        .collect(java.util.stream.Collectors.toMap(ChannelWaConversationDO::getId, c -> c, (a, b) -> a));
         for (ChannelAiDraftDO d : pending) {
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("draftId", d.getId());
@@ -258,7 +262,7 @@ public class ChannelDashboardV3Service {
             item.put("question", StrUtil.maxLength(d.getQuestion(), 200));
             item.put("time", d.getCreateTime());
             if ("mail".equals(d.getChannel())) {
-                ChannelMailMessageDO m = channelMailMessageMapper.selectById(d.getRefId());
+                ChannelMailMessageDO m = mailById.get(d.getRefId());
                 if (m == null || (mailAccounts != null && !mailAccounts.contains(m.getAccountId()))) {
                     continue;
                 }
@@ -266,7 +270,7 @@ public class ChannelDashboardV3Service {
                 item.put("subject", m.getSubject());
                 mail.add(item);
             } else {
-                ChannelWaConversationDO c = channelWaConversationMapper.selectById(d.getRefId());
+                ChannelWaConversationDO c = convById.get(d.getRefId());
                 if (c == null || (waAccounts != null && !waAccounts.contains(c.getAccountId()))) {
                     continue;
                 }

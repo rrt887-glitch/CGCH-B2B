@@ -43,6 +43,8 @@ const days = ref(30);
 const userId = ref<number>();
 const loading = ref(false);
 const data = ref<ChannelDashboardApi.Overview>();
+/** 加载失败提示：失败时不能一直显示"正在同步经营统计…" */
+const loadError = ref('');
 const users = ref<{ id: number; nickname: string }[]>([]);
 /** 成员列表是否已加载完成（未完成时先显示「成员 #id」，不要误标成已删除） */
 const usersLoaded = ref(false);
@@ -262,8 +264,11 @@ async function renderCharts() {
 
 async function load() {
   loading.value = true;
+  loadError.value = '';
   try {
     data.value = await getDashboardOverview(days.value, userId.value);
+  } catch (error: any) {
+    loadError.value = error?.message || '经营统计加载失败，请检查网络后重试';
   } finally {
     loading.value = false;
   }
@@ -285,7 +290,19 @@ onMounted(async () => {
       <div>
         <h2 class="bo-title">经营分析</h2>
         <div class="bo-sub">
-          {{ data ? `${data.startDate} 至今 · 环比前 ${data.days} 天 · ${scopeLabel}` : '正在同步经营统计…' }}
+          <template v-if="loadError">
+            经营统计加载失败：{{ loadError }}
+            <button
+              type="button"
+              class="cursor-pointer border-0 bg-transparent font-semibold text-[#8A5200] underline"
+              @click="load"
+            >
+              重试
+            </button>
+          </template>
+          <template v-else>
+            {{ data ? `${data.startDate} 至今 · 环比前 ${data.days} 天 · ${scopeLabel}` : '正在同步经营统计…' }}
+          </template>
         </div>
       </div>
 

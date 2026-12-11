@@ -262,7 +262,8 @@ const channels = computed(() => [
           : issue
             ? '有账号需重新连接'
             : `已连接 ${list.length} 个账号`,
-      badge: !list?.length ? '去连接' : issue ? '需处理' : '在线',
+      // 账号列表还没拉回来时是"同步中"，不是"去连接"，避免上线首屏误导
+      badge: !list ? '同步中' : !list.length ? '去连接' : issue ? '需处理' : '在线',
       issue,
       connected,
     };
@@ -278,11 +279,13 @@ const channels = computed(() => [
         : mail.value.some((a) => a.lastSyncError || a.enabled === false)
           ? '有邮箱同步异常'
           : `已绑定 ${mail.value.length} 个邮箱`,
-    badge: !mail.value?.length
-      ? '去绑定'
-      : mail.value?.some((a) => a.lastSyncError || a.enabled === false)
-        ? '需处理'
-        : '在线',
+    badge: !mail.value
+      ? '同步中'
+      : !mail.value.length
+        ? '去绑定'
+        : mail.value.some((a) => a.lastSyncError || a.enabled === false)
+          ? '需处理'
+          : '在线',
     issue: mail.value?.some((a) => a.lastSyncError || a.enabled === false),
     connected: Boolean(
       mail.value?.length &&
