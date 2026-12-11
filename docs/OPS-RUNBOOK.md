@@ -130,13 +130,27 @@ docker system df
 
 ## 三、发布流程（收费客户必须遵守）
 
-### 1. 先暂停自动部署
+> **当前状态（2026-12-11 起）：自动部署已暂停**（`cgch-autodeploy.timer` disabled），
+> 所有发布改为手动执行下面流程。
+
+### 1. 自动部署状态
 
 ```bash
-sudo systemctl disable --now cgch-autodeploy.timer
-# 需要时手动触发：
-# sudo systemctl start cgch-autodeploy.service
+# 查看状态（应为 inactive / disabled）
+systemctl is-active cgch-autodeploy.timer
+systemctl is-enabled cgch-autodeploy.timer
+
+# 如需恢复自动部署（不建议：收费客户应手动发布）
+# sudo systemctl enable --now cgch-autodeploy.timer
 ```
+
+### 2. 手动发布（唯一发布方式）
+
+```bash
+sudo CGCH_VERSION=latest bash /opt/cgch/install.sh
+```
+
+发布脚本会自动：升级前备份（失败即中止）→ 拉镜像 → 执行迁移 → 启动新版本 → 健康检查。
 
 ### 2. 标准发布步骤
 
@@ -185,6 +199,12 @@ bash /opt/cgch/rollback.sh
 ## 五、租户到期与收费运营（当前系统没有自动提醒）
 
 系统行为：**租户到期当天，所有账号立即无法登录/操作**（登录校验 + 每请求校验），没有宽限期、没有自动提醒。
+
+### 收费方式（当前：线下收费，系统不记账）
+
+系统没有订阅/账单/收费模块，收费全部在线下完成（合同 + 转账）。平台只负责：
+1. 收款后手工在「客户管理」延长 `expire_time`
+2. 到期前 30/7/1 天由销售/客服主动联系客户（系统不自动提醒）
 
 ### 上线周必须手工执行
 
