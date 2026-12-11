@@ -822,7 +822,7 @@ public class ChannelWhatsAppService {
                 .setLastMessageTime(max(conv.getLastMessageTime(), time))
                 .setLastMessagePreview(preview(msg))
                 .setUnreadCount((conv.getUnreadCount() == null ? 0 : conv.getUnreadCount()) + 1).setArchived(false);
-        if (StrUtil.isNotBlank(profileName)) {
+        if (StrUtil.isNotBlank(profileName) && StrUtil.isBlank(conv.getProfileName())) {
             upd.setProfileName(profileName);
         }
         if (conv.getCustomerId() == null) {

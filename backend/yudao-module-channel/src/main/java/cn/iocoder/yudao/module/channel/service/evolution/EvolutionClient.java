@@ -102,6 +102,11 @@ public final class EvolutionClient {
     public record Created(String token, QrCode qr) {
     }
 
+    /** Webhook 订阅事件：含消息、连接状态，以及联系人/会话改备注事件 */
+    private static final java.util.List<String> WEBHOOK_EVENTS = java.util.List.of(
+            "CONNECTION_UPDATE", "MESSAGES_UPSERT", "MESSAGES_UPDATE", "MESSAGES_SET",
+            "CONTACTS_UPSERT", "CONTACTS_UPDATE", "CHATS_UPSERT", "CHATS_UPDATE");
+
     /**
      * 建实例并开始连接。传号码时返回 8 位配对码（在手机 WhatsApp「关联设备 → 改用电话号码关联」输入），否则返回二维码。
      *
@@ -130,9 +135,40 @@ public final class EvolutionClient {
         w.put("base64", false);
         w.putObject("headers").put(TOKEN_HEADER, webhookToken);
         ArrayNode ev = w.putArray("events");
-        ev.add("CONNECTION_UPDATE").add("MESSAGES_UPSERT").add("MESSAGES_UPDATE").add("MESSAGES_SET"); // MESSAGES_SET：关联时同步过来的最近聊天记录
+        WEBHOOK_EVENTS.forEach(ev::add);
         JsonNode r = call(c, "POST", "/instance/create", body, 60);
         return new Created(r.path("hash").asText(null), QrCode.of(r));
+    }
+
+    /**
+     * 为历史已连接的实例补全 Webhook 订阅事件（例如新增的 CONTACTS_UPDATE / CHATS_UPDATE 改备注推送），无需重新扫码。
+     * 返回是否做了更新。
+     */
+    public static boolean ensureWebhookEvents(ChannelOAuthProperties.Evolution c, String name,
+                                              String webhookUrl, String webhookToken) {
+        if (StrUtil.hasBlank(name, webhookUrl, webhookToken)) {
+            return false;
+        }
+        JsonNode cur = call(c, "GET", "/webhook/find/" + enc(name), null, 30);
+        java.util.Set<String> existing = new java.util.HashSet<>();
+        JsonNode evNode = cur.path("events");
+        if (evNode.isArray()) {
+            evNode.forEach(x -> existing.add(x.asText("")));
+        }
+        if (existing.containsAll(WEBHOOK_EVENTS) && cur.path("enabled").asBoolean(false)) {
+            return false;
+        }
+        ObjectNode body = JSON.createObjectNode();
+        ObjectNode w = body.putObject("webhook");
+        w.put("enabled", true);
+        w.put("url", webhookUrl);
+        w.put("webhookByEvents", false);
+        w.put("webhookBase64", false);
+        w.putObject("headers").put(TOKEN_HEADER, webhookToken);
+        ArrayNode ev = w.putArray("events");
+        WEBHOOK_EVENTS.forEach(ev::add);
+        call(c, "POST", "/webhook/set/" + enc(name), body, 30);
+        return true;
     }
 
     /** 连接状态：open、connecting、close；实例不存在返回 null */
@@ -274,12 +310,13 @@ public final class EvolutionClient {
         return list;
     }
 
-    public record ContactInfo(String jid, String pushName, String profilePicUrl) {}
+    /** savedName 为手机/网页端通讯录保存的备注名（优先级最高），pushName 为对方自设昵称 */
+    public record ContactInfo(String jid, String savedName, String pushName, String profilePicUrl) {}
 
-    public record ChatInfo(String jid, String altJid, String name) {}
+    public record ChatInfo(String jid, String altJid, String savedName, String pushName) {}
 
     /**
-     * Evolution 数据库里保存的联系人资料（昵称 + 头像地址），只读 Evolution 的数据库，不向 WhatsApp 发请求。
+     * Evolution 数据库里保存的联系人资料（备注名 + 昵称 + 头像地址），只读 Evolution 的数据库，不向 WhatsApp 发请求。
      * 返回 jid（8613800001111@s.whatsapp.net / 123@lid）→ ContactInfo
      */
     public static java.util.Map<String, ContactInfo> contacts(ChannelOAuthProperties.Evolution c, String name) {
@@ -292,17 +329,18 @@ public final class EvolutionClient {
             if (jid.isEmpty()) {
                 return;
             }
+            String savedName = StrUtil.trim(StrUtil.nullToEmpty(x.path("name").asText(null)));
             String pushName = StrUtil.trim(StrUtil.blankToDefault(
-                    x.path("pushName").asText(null),
-                    StrUtil.blankToDefault(x.path("name").asText(null), x.path("notify").asText(""))));
+                    x.path("pushName").asText(null), x.path("notify").asText("")));
             String url = x.path("profilePicUrl").asText("");
-            map.put(jid, new ContactInfo(jid, pushName, url.startsWith("http") ? url : null));
+            map.put(jid, new ContactInfo(jid, StrUtil.emptyToNull(savedName), StrUtil.emptyToNull(pushName),
+                    url.startsWith("http") ? url : null));
         });
         return map;
     }
 
     /**
-     * Evolution 数据库里保存的会话列表（只读 Evolution 数据库），用于补齐联系人昵称与 @lid ↔ 真实号码映射。
+     * Evolution 数据库里保存的会话列表（只读 Evolution 数据库），用于补齐联系人备注/昵称与 @lid ↔ 真实号码映射。
      */
     public static java.util.List<ChatInfo> chats(ChannelOAuthProperties.Evolution c, String name) {
         ObjectNode body = JSON.createObjectNode();
@@ -318,10 +356,11 @@ public final class EvolutionClient {
             String altJid = normalizeJid(StrUtil.blankToDefault(
                     x.path("remoteJidAlt").asText(null),
                     StrUtil.blankToDefault(lastKey.path("remoteJidAlt").asText(null), lastKey.path("senderPn").asText(""))));
-            String chatName = StrUtil.trim(StrUtil.blankToDefault(
-                    x.path("name").asText(null),
-                    StrUtil.blankToDefault(x.path("pushName").asText(null), x.path("lastMessage").path("pushName").asText(""))));
-            list.add(new ChatInfo(jid, StrUtil.trimToNull(altJid), chatName));
+            String savedName = StrUtil.trim(StrUtil.nullToEmpty(x.path("name").asText(null)));
+            String pushName = StrUtil.trim(StrUtil.blankToDefault(
+                    x.path("pushName").asText(null), x.path("lastMessage").path("pushName").asText("")));
+            list.add(new ChatInfo(jid, StrUtil.trimToNull(altJid),
+                    StrUtil.emptyToNull(savedName), StrUtil.emptyToNull(pushName)));
         });
         return list;
     }

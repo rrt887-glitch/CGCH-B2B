@@ -343,6 +343,13 @@ public class ChannelEvolutionService {
         } catch (Exception e) {
             log.info("[syncHistory][账号 {} 修改群聊设置失败] {}", a.getId(), e.getMessage());
         }
+        try {
+            if (EvolutionClient.ensureWebhookEvents(cfg(), a.getPhoneNumberId(), webhookUrl(), a.getAppSecret())) {
+                log.info("[syncHistory][账号 {} 已补齐联系人/会话备注变更 Webhook 订阅]", a.getId());
+            }
+        } catch (Exception e) {
+            log.info("[syncHistory][账号 {} 补齐 Webhook 订阅失败] {}", a.getId(), e.getMessage());
+        }
         java.util.List<JsonNode> all = new java.util.ArrayList<>();
         try {
             for (int page = 1; all.size() < historyMax; page++) {
@@ -555,6 +562,19 @@ public class ChannelEvolutionService {
             return;
         }
         for (ChannelWaAccountDO a : list) {
+            // 轻量升级：无论是否在 12 小时内同步过，先补齐 Webhook 改备注订阅并刷新最新联系人备注（只读 Evolution 库，耗时极低）
+            try {
+                TenantUtils.execute(a.getTenantId(), () -> {
+                    try {
+                        EvolutionClient.ensureWebhookEvents(cfg(), a.getPhoneNumberId(), webhookUrl(), a.getAppSecret());
+                    } catch (Exception ignored) {
+                        // 单个实例补订阅失败不阻塞后续同步
+                    }
+                    refreshContactProfiles(a);
+                });
+            } catch (Exception e) {
+                log.info("[syncAllAccounts][账号 {} 同步联系人备注失败] {}", a.getId(), e.getMessage());
+            }
             // 12 小时内已经补过就不再重复：频繁部署/重启时每次都全量跑，会把 CPU 打满
             if (a.getHistorySyncTime() != null
                     && a.getHistorySyncTime().isAfter(java.time.LocalDateTime.now().minusHours(12))) {
@@ -648,15 +668,17 @@ public class ChannelEvolutionService {
     }
 
     /**
-     * 从 Evolution 本地数据库（findContacts + findChats）补齐联系人昵称，并自动合并已拿到真实号码的 @lid 会话。
-     * 只读 Evolution 数据库，不向 WhatsApp 发起额外请求。
+     * 从 Evolution 本地数据库（findChats + findContacts）同步联系人备注与昵称，并自动合并已拿到真实号码的 @lid 会话。
+     * - 通讯录/WhatsApp 备注名（savedName）优先级最高：即使会话已有旧名字，也会同步更新为最新备注；
+     * - 对方自设昵称（pushName）仅在会话尚无名称时补齐，避免覆盖已改好的备注。
      */
     public int refreshContactProfiles(ChannelWaAccountDO a) {
         if (!enabled() || !a.isEvolution()) {
             return 0;
         }
-        java.util.Map<String, String> nameByJid = new java.util.HashMap<>();
-        // 1. 从 findChats 提取 @lid <-> 真实号码双向映射及会话名称
+        java.util.Map<String, String> savedNameByJid = new java.util.HashMap<>();
+        java.util.Map<String, String> pushNameByJid = new java.util.HashMap<>();
+        // 1. 从 findChats 提取 @lid <-> 真实号码双向映射及会话备注/昵称
         try {
             for (EvolutionClient.ChatInfo chat : EvolutionClient.chats(cfg(), a.getPhoneNumberId())) {
                 String j1 = chat.jid();
@@ -670,49 +692,68 @@ public class ChannelEvolutionService {
                         whatsAppService.mergeLidConversation(a, lid, phone);
                     }
                 }
-                String clean = cleanNickname(chat.name());
-                if (clean != null) {
-                    nameByJid.putIfAbsent(j1, clean);
+                String cleanSaved = cleanNickname(chat.savedName());
+                if (cleanSaved != null) {
+                    savedNameByJid.put(j1, cleanSaved);
                     if (j2 != null) {
-                        nameByJid.putIfAbsent(j2, clean);
+                        savedNameByJid.put(j2, cleanSaved);
+                    }
+                }
+                String cleanPush = cleanNickname(chat.pushName());
+                if (cleanPush != null) {
+                    pushNameByJid.putIfAbsent(j1, cleanPush);
+                    if (j2 != null) {
+                        pushNameByJid.putIfAbsent(j2, cleanPush);
                     }
                 }
             }
         } catch (Exception e) {
             log.info("[refreshContactProfiles][账号 {} 读取会话列表失败] {}", a.getId(), e.getMessage());
         }
-        // 2. 从 findContacts 提取联系人昵称（pushName 优先）
+        // 2. 从 findContacts 提取通讯录备注（savedName 优先）与对方昵称（pushName）
         try {
             EvolutionClient.contacts(cfg(), a.getPhoneNumberId()).forEach((jid, info) -> {
-                String clean = cleanNickname(info.pushName());
-                if (clean != null) {
-                    nameByJid.put(jid, clean);
+                String cleanSaved = cleanNickname(info.savedName());
+                if (cleanSaved != null) {
+                    savedNameByJid.put(jid, cleanSaved);
+                }
+                String cleanPush = cleanNickname(info.pushName());
+                if (cleanPush != null) {
+                    pushNameByJid.put(jid, cleanPush);
                 }
             });
         } catch (Exception e) {
-            log.info("[refreshContactProfiles][账号 {} 读取联系人昵称失败] {}", a.getId(), e.getMessage());
+            log.info("[refreshContactProfiles][账号 {} 读取联系人资料失败] {}", a.getId(), e.getMessage());
         }
-        if (nameByJid.isEmpty()) {
+        if (savedNameByJid.isEmpty() && pushNameByJid.isEmpty()) {
             return 0;
         }
-        java.util.List<ChannelWaConversationDO> unnamed = conversationMapper.selectList(
+        java.util.List<ChannelWaConversationDO> convs = conversationMapper.selectList(
                 new LambdaQueryWrapperX<ChannelWaConversationDO>()
-                        .eq(ChannelWaConversationDO::getAccountId, a.getId())
-                        .and(w -> w.isNull(ChannelWaConversationDO::getProfileName).or().eq(ChannelWaConversationDO::getProfileName, "")));
+                        .select(ChannelWaConversationDO::getId, ChannelWaConversationDO::getWaId, ChannelWaConversationDO::getProfileName)
+                        .eq(ChannelWaConversationDO::getAccountId, a.getId()));
         int updated = 0;
-        for (ChannelWaConversationDO c : unnamed) {
+        for (ChannelWaConversationDO c : convs) {
             if (ChannelWaConversationDO.isGroup(c.getWaId())) {
                 continue;
             }
-            String name = nameByJid.get(jidOf(c.getWaId()));
-            if (name != null) {
+            String jid = jidOf(c.getWaId());
+            String saved = savedNameByJid.get(jid);
+            String target = null;
+            if (saved != null && !saved.equals(c.getProfileName())) {
+                // WhatsApp 通讯录备注变更：无条件同步到系统
+                target = saved;
+            } else if (StrUtil.isBlank(c.getProfileName())) {
+                target = pushNameByJid.get(jid);
+            }
+            if (target != null) {
                 conversationMapper.updateById(new ChannelWaConversationDO()
-                        .setId(c.getId()).setProfileName(StrUtil.maxLength(name, 200)));
+                        .setId(c.getId()).setProfileName(StrUtil.maxLength(target, 200)));
                 updated++;
             }
         }
         if (updated > 0) {
-            log.info("[refreshContactProfiles][账号 {} 补齐联系人昵称 {} 个]", a.getId(), updated);
+            log.info("[refreshContactProfiles][账号 {} 同步联系人备注/昵称 {} 个]", a.getId(), updated);
         }
         return updated;
     }
@@ -936,7 +977,53 @@ public class ChannelEvolutionService {
                     statusUpdate(a, data);
                 }
             }
+            case "contacts.upsert", "contacts.update", "chats.upsert", "chats.update" -> {
+                if (data.isArray()) {
+                    data.forEach(d -> contactRemarkUpdate(a, d));
+                } else if (data.isObject()) {
+                    contactRemarkUpdate(a, data);
+                }
+            }
             default -> {
+            }
+        }
+    }
+
+    /** 实时同步 WhatsApp 手机端/网页端修改的联系人备注名（CONTACTS_UPDATE / CHATS_UPDATE） */
+    private void contactRemarkUpdate(ChannelWaAccountDO a, JsonNode d) {
+        if (d == null || !d.isObject()) {
+            return;
+        }
+        String jid = StrUtil.trim(StrUtil.blankToDefault(d.path("remoteJid").asText(null), d.path("id").asText("")));
+        String altJid = StrUtil.trim(StrUtil.blankToDefault(d.path("remoteJidAlt").asText(null), d.path("senderPn").asText("")));
+        String wa1 = chatJidToWaId(jid);
+        String wa2 = chatJidToWaId(altJid);
+        if (wa1 != null && wa2 != null && !wa1.equals(wa2)) {
+            String lid = wa1.endsWith("@lid") ? wa1 : wa2.endsWith("@lid") ? wa2 : null;
+            String phone = !wa1.endsWith("@lid") && !ChannelWaConversationDO.isGroup(wa1) ? wa1
+                    : !wa2.endsWith("@lid") && !ChannelWaConversationDO.isGroup(wa2) ? wa2 : null;
+            if (lid != null && phone != null) {
+                whatsAppService.mergeLidConversation(a, lid, phone);
+            }
+        }
+        String savedName = cleanNickname(d.path("name").asText(null));
+        String pushName = cleanNickname(StrUtil.blankToDefault(d.path("pushName").asText(null), d.path("notify").asText("")));
+        if (savedName == null && pushName == null) {
+            return;
+        }
+        for (String waId : new String[]{wa1, wa2}) {
+            if (waId == null || ChannelWaConversationDO.isGroup(waId)) {
+                continue;
+            }
+            ChannelWaConversationDO conv = conversationMapper.selectByAccountIdAndWaId(a.getId(), ChannelWhatsAppService.waKey(waId));
+            if (conv == null) {
+                continue;
+            }
+            String next = savedName != null ? savedName : (StrUtil.isBlank(conv.getProfileName()) ? pushName : null);
+            if (next != null && !next.equals(conv.getProfileName())) {
+                conversationMapper.updateById(new ChannelWaConversationDO()
+                        .setId(conv.getId()).setProfileName(StrUtil.maxLength(next, 200)));
+                log.info("[contactRemarkUpdate][账号 {} 会话 {} 备注同步为「{}」]", a.getId(), conv.getId(), next);
             }
         }
     }
