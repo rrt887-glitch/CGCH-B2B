@@ -1337,10 +1337,10 @@ async function handleDoImport() {
     importOpen.value = false;
     importFile.value = undefined;
     importFileList.value = [];
-    await loadPipeline();
+    await Promise.all([loadPipeline(), refreshDemandProducts(true)]);
     if (failures.length) {
       Modal.warning({
-        title: `导入完成：新增 ${created}、更新 ${updated}、失败 ${failures.length}`,
+        title: `导入完成：新增 ${created}、合并更新 ${updated}、跳过/失败 ${failures.length}`,
         content: h(
           'div',
           {
@@ -1348,7 +1348,7 @@ async function handleDoImport() {
               'max-height: 260px; overflow: auto; font-size: 12.5px; line-height: 1.6;',
           },
           [
-            h('div', `失败 ${failures.length} 条：`),
+            h('div', `跳过/失败 ${failures.length} 条：`),
             h(
               'ul',
               { style: 'margin: 4px 0 0; padding-left: 18px;' },

@@ -404,8 +404,14 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
     @Override
     public CrmCustomerImportRespVO importCustomerList(List<CrmCustomerImportExcelVO> importCustomers,
                                                       CrmCustomerImportReqVO importReqVO) {
-        // 校验非空（同时过滤仅含空白字符的空行）
-        importCustomers = filterList(importCustomers, item -> StrUtil.isNotBlank(item.getName()));
+        // 校验非空（只要客户名称、公司名称或任一联系方式非空即保留；若客户名称留空则自动用公司名/联系方式兜底）
+        importCustomers = filterList(importCustomers, item ->
+                StrUtil.isNotBlank(item.getName())
+                        || StrUtil.isNotBlank(item.getCompanyName())
+                        || StrUtil.isNotBlank(item.getWhatsapp())
+                        || StrUtil.isNotBlank(item.getMobile())
+                        || StrUtil.isNotBlank(item.getTelephone())
+                        || StrUtil.isNotBlank(item.getEmail()));
         if (CollUtil.isEmpty(importCustomers)) {
             throw exception(CUSTOMER_IMPORT_LIST_IS_EMPTY);
         }
@@ -440,10 +446,10 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
             // 清洗首尾空白并规范国家二字码为大写，避免匹配与展示异常
             importCustomer.setName(StrUtil.trim(importCustomer.getName()));
             if (importCustomer.getMobile() != null) {
-                importCustomer.setMobile(StrUtil.trim(importCustomer.getMobile()));
+                importCustomer.setMobile(cleanPhoneText(importCustomer.getMobile()));
             }
             if (importCustomer.getTelephone() != null) {
-                importCustomer.setTelephone(StrUtil.trim(importCustomer.getTelephone()));
+                importCustomer.setTelephone(cleanPhoneText(importCustomer.getTelephone()));
             }
             if (importCustomer.getEmail() != null) {
                 importCustomer.setEmail(StrUtil.trim(importCustomer.getEmail()));
@@ -470,7 +476,16 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
                 importCustomer.setWebsite(StrUtil.trim(importCustomer.getWebsite()));
             }
             if (importCustomer.getWhatsapp() != null) {
-                importCustomer.setWhatsapp(StrUtil.trim(importCustomer.getWhatsapp()));
+                importCustomer.setWhatsapp(cleanPhoneText(importCustomer.getWhatsapp()));
+            }
+            if (StrUtil.isBlank(importCustomer.getName())) {
+                String fallbackName = firstNonBlank(
+                        importCustomer.getCompanyName(),
+                        importCustomer.getWhatsapp(),
+                        importCustomer.getMobile(),
+                        importCustomer.getTelephone(),
+                        importCustomer.getEmail());
+                importCustomer.setName(StrUtil.trim(fallbackName));
             }
             // 校验，判断是否有不符合的原因
             try {
@@ -708,21 +723,64 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
         }
     }
 
+    private static String cleanPhoneText(String raw) {
+        String s = StrUtil.trim(raw);
+        if (s == null) {
+            return null;
+        }
+        // Excel 数字单元格有时会带 .0 后缀（如 13800138000.0），先去掉避免误变成多一位 0
+        if (s.matches("^[+]?\\d+\\.0+$")) {
+            s = s.replaceFirst("\\.0+$", "");
+        }
+        return s;
+    }
+
     private static List<String> extractPhoneKeys(String... rawPhones) {
         List<String> keys = new ArrayList<>();
         if (rawPhones == null) {
             return keys;
         }
         for (String raw : rawPhones) {
-            if (StrUtil.isBlank(raw)) {
+            String cleaned = cleanPhoneText(raw);
+            if (StrUtil.isBlank(cleaned)) {
                 continue;
             }
-            String digits = raw.replaceAll("\\D+", "");
+            String digits = cleaned.replaceAll("\\D+", "");
+            // 去除国际拨号前缀 00（如 0086... -> 86...）
+            if (digits.startsWith("00") && digits.length() > 9) {
+                digits = digits.substring(2);
+            }
             if (digits.length() >= 7 && !keys.contains(digits)) {
                 keys.add(digits);
             }
+            // 兼容带/不带国码：中国大陆 861xxxxxxxxxx <-> 1xxxxxxxxxx；北美显式带 +1/1-/1 /001 前缀时兼容 10 位本地号
+            if (digits.length() == 13 && digits.startsWith("861")) {
+                String local = digits.substring(2);
+                if (!keys.contains(local)) {
+                    keys.add(local);
+                }
+            } else if (digits.length() == 11 && digits.startsWith("1")
+                    && (cleaned.startsWith("+1") || cleaned.startsWith("1 ")
+                    || cleaned.startsWith("1-") || cleaned.startsWith("001"))) {
+                String local = digits.substring(1);
+                if (local.length() == 10 && !keys.contains(local)) {
+                    keys.add(local);
+                }
+            }
         }
         return keys;
+    }
+
+    private static String firstNonBlank(String... values) {
+        if (values == null) {
+            return null;
+        }
+        for (String v : values) {
+            if (StrUtil.isNotBlank(v)) {
+                return v;
+            }
+        }
+        return null;
     }
 
     private static String normalizeEmailKey(String rawEmail) {
