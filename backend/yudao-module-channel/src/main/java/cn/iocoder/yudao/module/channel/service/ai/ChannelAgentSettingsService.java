@@ -89,7 +89,13 @@ public class ChannelAgentSettingsService {
         }
         ChannelAiConfigDO upd = new ChannelAiConfigDO();
         if (req.containsKey("skills")) {
-            upd.setSkillsJson(ChannelAgentSettings.write(convert(req.get("skills"), ChannelAgentSettings.Skills.class)));
+            ChannelAgentSettings.Skills oldSkills = ChannelAgentSettings.skills(cfg);
+            ChannelAgentSettings.Skills nextSkills = convert(req.get("skills"), ChannelAgentSettings.Skills.class);
+            // deepModel 由模型抽屉单独维护，切换技能开关时保留原值，防止被前端旧缓存覆盖清空
+            if (StrUtil.isBlank(nextSkills.getDeepModel()) && StrUtil.isNotBlank(oldSkills.getDeepModel())) {
+                nextSkills.setDeepModel(oldSkills.getDeepModel());
+            }
+            upd.setSkillsJson(ChannelAgentSettings.write(nextSkills));
         }
         if (req.containsKey("handoff")) {
             ChannelAgentSettings.Handoff h = convert(req.get("handoff"), ChannelAgentSettings.Handoff.class);
@@ -104,8 +110,8 @@ public class ChannelAgentSettingsService {
         }
         if (req.containsKey("opening")) {
             ChannelAgentSettings.Opening o = convert(req.get("opening"), ChannelAgentSettings.Opening.class);
-            o.setGreeting(StrUtil.maxLength(StrUtil.nullToEmpty(o.getGreeting()), 1000));
-            o.setFallback(StrUtil.maxLength(StrUtil.nullToEmpty(o.getFallback()), 1000));
+            o.setGreeting(StrUtil.subPre(StrUtil.nullToEmpty(o.getGreeting()), 1000));
+            o.setFallback(StrUtil.subPre(StrUtil.nullToEmpty(o.getFallback()), 1000));
             upd.setOpeningJson(ChannelAgentSettings.write(o));
         }
         if (req.containsKey("learn")) {

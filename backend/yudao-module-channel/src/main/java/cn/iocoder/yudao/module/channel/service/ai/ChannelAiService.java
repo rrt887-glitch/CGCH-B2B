@@ -1570,8 +1570,13 @@ public class ChannelAiService {
     }
 
     private static boolean humanRepliedRecently(List<LocalDateTime> humanTimes, ChannelAiConfigDO cfg) {
-        if ("none".equals(ChannelAgentSettings.handoff(cfg).getTakeoverMode())) {
+        String mode = ChannelAgentSettings.handoff(cfg).getTakeoverMode();
+        if ("none".equals(mode)) {
             return false; // 人工介入不影响 AI 托管
+        }
+        if ("off".equals(mode)) {
+            // 「真人回复后永久交给真人」模式：只要存在历史人工回复，不再受 12 小时窗口限制
+            return humanTimes.stream().anyMatch(Objects::nonNull);
         }
         int hours = cfg.getHumanPauseHours() == null ? 12 : cfg.getHumanPauseHours();
         LocalDateTime since = LocalDateTime.now().minusHours(hours);

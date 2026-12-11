@@ -32,7 +32,7 @@ const groups: HubGroup[] = [
         label: '成员与角色',
         icon: 'lucide:users',
         load: () => import('./members.vue'),
-        codes: ['system:user:create'],
+        codes: ['system:user:query', 'system:user:create', 'system:role:query'],
       },
       {
         key: 'routing',
@@ -64,6 +64,7 @@ const groups: HubGroup[] = [
         label: '消息模板',
         icon: 'lucide:message-square',
         load: () => import('#/views/cgch/config/templates/index.vue'),
+        codes: ['channel:wa-account:query'],
       },
       {
         key: 'emailTemplates',
@@ -76,12 +77,14 @@ const groups: HubGroup[] = [
         label: '话术库',
         icon: 'lucide:book-marked',
         load: () => import('./quick-replies.vue'),
+        codes: ['channel:wa-message:send', 'channel:mail-message:send', 'channel:quick-reply:manage'],
       },
       {
         key: 'materials',
         label: '我的物料',
         icon: 'lucide:book-open',
         load: () => import('./my-materials.vue'),
+        codes: ['channel:wa-message:send', 'channel:mail-message:send', 'channel:ai:knowledge', 'channel:ai:draft'],
       },
     ],
   },
