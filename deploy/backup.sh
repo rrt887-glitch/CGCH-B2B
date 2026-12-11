@@ -34,10 +34,18 @@ err() { printf '\033[1;31m错误：%s\033[0m\n' "$*" >&2; }
 
 notify() {
   local status="$1" message="$2"
-  if [ -n "${BACKUP_NOTIFY_WEBHOOK:-}" ]; then
+  [ -n "${BACKUP_NOTIFY_WEBHOOK:-}" ] || return 0
+  local text="[CGCH 备份] $status\n主机: $(hostname)\n时间: $(date '+%F %T')\n$message"
+  local url="${BACKUP_NOTIFY_WEBHOOK}"
+  # 飞书自定义机器人格式与企微不同，按 URL 自动识别
+  if printf '%s' "$url" | grep -qiE 'feishu|larksuite'; then
     curl -fsS -m 10 -H 'Content-Type: application/json' \
-      -d "{\"msgtype\":\"text\",\"text\":{\"content\":\"[CGCH 备份] $status\n主机: $(hostname)\n时间: $(date '+%F %T')\n$message\"}}" \
-      "$BACKUP_NOTIFY_WEBHOOK" >/dev/null 2>&1 || warn "备份通知发送失败"
+      -d "{\"msg_type\":\"text\",\"content\":{\"text\":\"$text\"}}" \
+      "$url" >/dev/null 2>&1 || warn "备份通知发送失败"
+  else
+    curl -fsS -m 10 -H 'Content-Type: application/json' \
+      -d "{\"msgtype\":\"text\",\"text\":{\"content\":\"$text\"}}" \
+      "$url" >/dev/null 2>&1 || warn "备份通知发送失败"
   fi
 }
 
