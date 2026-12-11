@@ -53,8 +53,12 @@ public final class AiPromptBuilder {
         sb.append("mail".equals(channel)
                 ? "邮件格式：称呼、正文、结尾问候。不要写签名、公司地址或主题行，系统会自动添加。\n"
                 : "WhatsApp 格式：口语化、简短，一般不超过 3 段，不用邮件式称呼和签名。\n");
+        String fallbackLang = StrUtil.trim(StrUtil.nullToEmpty(cfg.getDefaultLanguage()));
+        if (fallbackLang.isEmpty() || "auto".equalsIgnoreCase(fallbackLang)) {
+            fallbackLang = "English";
+        }
         sb.append("\n## 语种\n用客户使用的语言回复；无法判断时用 ")
-                .append(StrUtil.blankToDefault(cfg.getDefaultLanguage(), "English")).append("。\n");
+                .append(fallbackLang).append("。\n");
         sb.append("\n## 规则\n")
                 .append("1. 只能使用下方「企业资料」中的事实。价格、起订量、交期、认证、付款方式等资料里没有的，不要编造，回复「我会和同事确认后尽快答复您」。\n")
                 .append("2. 不承诺资料之外的折扣、赔偿、质量保证或交货日期。\n")
@@ -143,7 +147,7 @@ public final class AiPromptBuilder {
         return hits;
     }
 
-    private record MemoryPick(String prompt, Set<Long> injectedIds) {
+    static record MemoryPick(String prompt, Set<Long> injectedIds) {
     }
 
     /** 是否为场景级按需召回记忆（sort == 0 且标题以【场景 开头） */

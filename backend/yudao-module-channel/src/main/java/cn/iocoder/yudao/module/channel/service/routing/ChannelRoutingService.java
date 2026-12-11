@@ -3,6 +3,7 @@ package cn.iocoder.yudao.module.channel.service.routing;
 import cn.hutool.core.util.StrUtil;
 import cn.iocoder.yudao.module.channel.dal.dataobject.routing.ChannelRoutingRuleDO;
 import cn.iocoder.yudao.module.channel.dal.mysql.routing.ChannelRoutingRuleMapper;
+import cn.iocoder.yudao.module.crm.service.demandproduct.CrmDemandProductService;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -21,9 +22,21 @@ public class ChannelRoutingService {
 
     @Resource
     private ChannelRoutingRuleMapper channelRoutingRuleMapper;
+    @Resource
+    private CrmDemandProductService demandProductService;
 
     public List<ChannelRoutingRuleDO> list() {
-        return channelRoutingRuleMapper.selectOrdered();
+        List<ChannelRoutingRuleDO> rules = channelRoutingRuleMapper.selectOrdered();
+        // 按 productIds 动态同步最新产品名称，确保产品改名后分流规则列表即时显示新名
+        for (ChannelRoutingRuleDO r : rules) {
+            if (r.getProductIds() != null && !r.getProductIds().isEmpty()) {
+                List<String> resolved = demandProductService.resolveNames(r.getProductIds());
+                if (!resolved.isEmpty()) {
+                    r.setProductCategories(String.join(",", resolved));
+                }
+            }
+        }
+        return rules;
     }
 
     public Long save(ChannelRoutingRuleDO req) {
@@ -36,10 +49,14 @@ public class ChannelRoutingService {
             throw exception(AI_LLM_FAIL, "请选择客户国家");
         }
         String prodOp = "in".equals(req.getProductOp()) || "not_in".equals(req.getProductOp()) ? req.getProductOp() : null;
-        List<String> productCategories = StrUtil.split(StrUtil.nullToEmpty(req.getProductCategories()), ',', true, true).stream()
-                .map(StrUtil::trim).filter(StrUtil::isNotBlank).distinct().toList();
-        if (prodOp != null && productCategories.isEmpty()) {
-            throw exception(AI_LLM_FAIL, "请选择或输入产品分类");
+        List<Long> productIds = req.getProductIds() == null ? List.of()
+                : req.getProductIds().stream().filter(Objects::nonNull).distinct().toList();
+        List<String> productCategories = !productIds.isEmpty()
+                ? demandProductService.resolveNames(productIds)
+                : StrUtil.split(StrUtil.nullToEmpty(req.getProductCategories()), ',', true, true).stream()
+                        .map(StrUtil::trim).filter(StrUtil::isNotBlank).distinct().toList();
+        if (prodOp != null && productIds.isEmpty() && productCategories.isEmpty()) {
+            throw exception(AI_LLM_FAIL, "请选择需求产品");
         }
         List<Long> assignees = req.getAssigneeIds() == null ? List.of() : req.getAssigneeIds().stream().filter(Objects::nonNull).distinct().toList();
         if (assignees.isEmpty()) {
@@ -53,7 +70,8 @@ public class ChannelRoutingService {
                 .countryOp(op == null ? "" : op)
                 .countries(op == null ? "" : String.join(",", countries))
                 .productOp(prodOp == null ? "" : prodOp)
-                .productCategories(prodOp == null ? "" : StrUtil.maxLength(String.join(",", productCategories), 500))
+                .productIds(prodOp == null ? List.of() : productIds)
+                .productCategories(prodOp == null ? "" : StrUtil.subPre(String.join(",", productCategories), 500))
                 .assigneeIds(assignees).build();
         if (req.getId() == null) {
             r.setNextIndex(0);
@@ -109,11 +127,14 @@ public class ChannelRoutingService {
                 }
             }
             if (r.getProductOp() != null && !r.getProductOp().isEmpty()) {
-                List<String> cats = StrUtil.split(StrUtil.nullToEmpty(r.getProductCategories()), ',', true, true);
+                // 优先按 productIds 动态取最新产品名称（改名后实时生效），兼容历史文本 productCategories
+                List<String> cats = (r.getProductIds() != null && !r.getProductIds().isEmpty())
+                        ? demandProductService.resolveNames(r.getProductIds())
+                        : StrUtil.split(StrUtil.nullToEmpty(r.getProductCategories()), ',', true, true);
                 boolean matched = !textLower.isEmpty() && cats.stream()
                         .anyMatch(c -> StrUtil.isNotBlank(c) && textLower.contains(c.trim().toLowerCase(Locale.ROOT)));
                 if ("in".equals(r.getProductOp()) != matched) {
-                    continue; // 属于：询盘文本须命中任一产品分类；不属于：未命中（文本为空不算属于）
+                    continue; // 包含：询盘文本须命中任一需求产品；不包含：均未命中（文本为空不算包含）
                 }
             }
             int idx = Math.floorMod(r.getNextIndex() == null ? 0 : r.getNextIndex(), r.getAssigneeIds().size());

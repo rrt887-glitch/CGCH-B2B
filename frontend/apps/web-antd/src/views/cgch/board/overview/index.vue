@@ -274,13 +274,15 @@ async function load() {
   } finally {
     loading.value = false;
   }
-  await renderCharts();
+  if (data.value) {
+    await renderCharts();
+  }
 }
 
 watch([days, userId], load);
 watch(isDark, renderCharts);
 onMounted(async () => {
-  users.value = (await getSimpleUserList()) as any;
+  users.value = (await getSimpleUserList().catch(() => [])) as any;
   usersLoaded.value = true;
   await load();
 });

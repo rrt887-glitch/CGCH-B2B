@@ -206,13 +206,19 @@ public class CrmPermissionServiceImpl implements CrmPermissionService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void transferPermission(CrmPermissionTransferReqBO transferReqBO) {
-        // 1. 校验数据权限：是否是负责人，只有负责人才可以转移
-        CrmPermissionDO oldPermission = permissionMapper.selectByBizTypeAndBizIdByUserId(
-                transferReqBO.getBizType(), transferReqBO.getBizId(), transferReqBO.getUserId());
+        // 1. 校验数据权限：是否是负责人，只有负责人才可以转移（超管/租户管理员可代为转移他人客户）
+        List<CrmPermissionDO> permissions = permissionMapper.selectByBizTypeAndBizId(
+                transferReqBO.getBizType(), transferReqBO.getBizId());
+        CrmPermissionDO oldPermission = CollUtil.findOne(permissions,
+                item -> ObjUtil.equal(item.getUserId(), transferReqBO.getUserId()));
         String bizTypeName = CrmBizTypeEnum.getNameByType(transferReqBO.getBizType());
-        if ((oldPermission == null || !isOwner(oldPermission.getLevel()))
-                && !CrmPermissionUtils.isCrmAdmin()) { // 并且不是超管
+        boolean isAdmin = CrmPermissionUtils.isCrmAdmin();
+        if ((oldPermission == null || !isOwner(oldPermission.getLevel())) && !isAdmin) {
             throw exception(CRM_PERMISSION_DENIED, bizTypeName);
+        }
+        // 若是管理员代转他人数据，定位真正的原 OWNER 权限记录，避免 NPE 或误删管理员自身权限
+        if (isAdmin && (oldPermission == null || !isOwner(oldPermission.getLevel()))) {
+            oldPermission = CollUtil.findOne(permissions, item -> isOwner(item.getLevel()));
         }
         // 1.1 校验转移对象是否已经是该负责人
         if (oldPermission != null && ObjUtil.equal(transferReqBO.getNewOwnerUserId(), oldPermission.getUserId())) {
@@ -222,8 +228,6 @@ public class CrmPermissionServiceImpl implements CrmPermissionService {
         adminUserApi.validateUserList(Collections.singletonList(transferReqBO.getNewOwnerUserId()));
 
         // 2. 修改新负责人的权限
-        List<CrmPermissionDO> permissions = permissionMapper.selectByBizTypeAndBizId(
-                transferReqBO.getBizType(), transferReqBO.getBizId()); // 获得所有数据权限
         CrmPermissionDO permission = CollUtil.findOne(permissions,
                 item -> ObjUtil.equal(item.getUserId(), transferReqBO.getNewOwnerUserId()));
         if (permission == null) {
@@ -235,12 +239,14 @@ public class CrmPermissionServiceImpl implements CrmPermissionService {
                     .setLevel(CrmPermissionLevelEnum.OWNER.getLevel()));
         }
 
-        // 3. 修改老负责人的权限
-        if (transferReqBO.getOldOwnerPermissionLevel() != null) {
-            permissionMapper.updateById(new CrmPermissionDO().setId(oldPermission.getId())
-                    .setLevel(transferReqBO.getOldOwnerPermissionLevel()));
-        } else {
-            permissionMapper.deleteById(oldPermission.getId());
+        // 3. 修改老负责人的权限（公海/历史缺失权限记录时安全跳过）
+        if (oldPermission != null) {
+            if (transferReqBO.getOldOwnerPermissionLevel() != null) {
+                permissionMapper.updateById(new CrmPermissionDO().setId(oldPermission.getId())
+                        .setLevel(transferReqBO.getOldOwnerPermissionLevel()));
+            } else {
+                permissionMapper.deleteById(oldPermission.getId());
+            }
         }
     }
 
@@ -260,10 +266,8 @@ public class CrmPermissionServiceImpl implements CrmPermissionService {
 
     @Override
     public void deletePermission(Integer bizType, Long bizId) {
-        int deletedCount = permissionMapper.deletePermission(bizType, bizId);
-        if (deletedCount == 0) {
-            throw exception(CRM_PERMISSION_NOT_EXISTS);
-        }
+        // 公海客户可能已无权限记录，删除 0 条时安全幂等返回，避免阻断公海客户删除
+        permissionMapper.deletePermission(bizType, bizId);
     }
 
     @Override

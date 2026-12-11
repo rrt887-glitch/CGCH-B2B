@@ -246,21 +246,21 @@ public class ChannelAiController {
 
     @GetMapping("/material/my/list")
     @Operation(summary = "我的个人物料")
-    @PreAuthorize("@ss.hasAnyPermissions('channel:wa-message:send', 'channel:mail-message:send', 'channel:ai:knowledge')")
+    @PreAuthorize("@ss.hasAnyPermissions('channel:wa-message:send', 'channel:mail-message:send', 'channel:ai:knowledge', 'channel:ai:draft')")
     public CommonResult<List<ChannelAiKnowledgeDO>> listMyMaterials() {
         return success(aiService.listPersonal(getLoginUserId()));
     }
 
     @PostMapping("/material/my/save")
     @Operation(summary = "新增或修改个人物料")
-    @PreAuthorize("@ss.hasAnyPermissions('channel:wa-message:send', 'channel:mail-message:send', 'channel:ai:knowledge')")
+    @PreAuthorize("@ss.hasAnyPermissions('channel:wa-message:send', 'channel:mail-message:send', 'channel:ai:knowledge', 'channel:ai:draft')")
     public CommonResult<Long> saveMyMaterial(@RequestBody ChannelAiKnowledgeDO req) {
         return success(aiService.savePersonal(getLoginUserId(), req));
     }
 
     @DeleteMapping("/material/my/delete")
     @Operation(summary = "删除个人物料")
-    @PreAuthorize("@ss.hasAnyPermissions('channel:wa-message:send', 'channel:mail-message:send', 'channel:ai:knowledge')")
+    @PreAuthorize("@ss.hasAnyPermissions('channel:wa-message:send', 'channel:mail-message:send', 'channel:ai:knowledge', 'channel:ai:draft')")
     public CommonResult<Boolean> deleteMyMaterial(@RequestParam("id") Long id) {
         aiService.deletePersonal(getLoginUserId(), id);
         return success(true);
@@ -268,21 +268,21 @@ public class ChannelAiController {
 
     @PostMapping("/material/my/memory/teach")
     @Operation(summary = "写入即演进：对话教 AI 我的个人长期记忆")
-    @PreAuthorize("@ss.hasAnyPermissions('channel:wa-message:send', 'channel:mail-message:send', 'channel:ai:knowledge')")
+    @PreAuthorize("@ss.hasAnyPermissions('channel:wa-message:send', 'channel:mail-message:send', 'channel:ai:knowledge', 'channel:ai:draft')")
     public CommonResult<Map<String, Object>> teachMyMemory(@RequestBody Map<String, String> req) {
         return success(aiService.teachMemory(req == null ? null : req.get("instruction"), getLoginUserId()));
     }
 
     @PostMapping("/material/my/memory/consolidate")
     @Operation(summary = "一键 AI 梳理合并我的个人长期记忆")
-    @PreAuthorize("@ss.hasAnyPermissions('channel:wa-message:send', 'channel:mail-message:send', 'channel:ai:knowledge')")
+    @PreAuthorize("@ss.hasAnyPermissions('channel:wa-message:send', 'channel:mail-message:send', 'channel:ai:knowledge', 'channel:ai:draft')")
     public CommonResult<Map<String, Object>> consolidateMyMemories() {
         return success(aiService.consolidateMemories(getLoginUserId()));
     }
 
     @GetMapping("/material/my/search")
     @Operation(summary = "检索测试：公司物料 + 我的个人物料里哪些会被这句话命中")
-    @PreAuthorize("@ss.hasAnyPermissions('channel:wa-message:send', 'channel:mail-message:send', 'channel:ai:knowledge')")
+    @PreAuthorize("@ss.hasAnyPermissions('channel:wa-message:send', 'channel:mail-message:send', 'channel:ai:knowledge', 'channel:ai:draft')")
     public CommonResult<List<Map<String, Object>>> searchMyMaterials(@RequestParam("q") String q) {
         return success(aiService.searchKnowledge(getLoginUserId(), q));
     }
@@ -436,7 +436,7 @@ public class ChannelAiController {
 
     @PostMapping("/assist/rescreen-clues")
     @Operation(summary = "一键 AI 复筛待甄别来信：自动清理营销/系统通知/垃圾信，并为真实线索生成结构化初筛报告与跟进建议")
-    @PreAuthorize("@ss.hasAnyPermissions('crm:clue:query', 'crm:clue:delete', 'crm:customer:query', 'channel:ai:config')")
+    @PreAuthorize("@ss.hasAnyPermissions('crm:clue:delete', 'channel:ai:config')")
     public CommonResult<Map<String, Object>> rescreenClues(
             @RequestParam(value = "useAi", defaultValue = "true") boolean useAi) {
         return success(channelLeadService.rescreenUntransformedClues(getLoginUserId(), useAi));

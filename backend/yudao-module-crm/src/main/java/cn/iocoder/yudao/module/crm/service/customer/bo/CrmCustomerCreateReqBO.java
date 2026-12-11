@@ -130,6 +130,8 @@ public class CrmCustomerCreateReqBO {
     private String whatsapp;
     /** 需求产品 */
     private String demandProduct;
+    /** 需求产品编号列表 */
+    private java.util.List<Long> demandProductIds;
     /** 表单来源 */
     private String formSource;
     /** 客户分组 */

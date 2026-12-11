@@ -57,13 +57,18 @@ public class ChannelRoutingRuleDO extends TenantBaseDO {
      */
     private String countries;
     /**
-     * 产品分类条件：in 包含、not_in 不包含；为空表示不限产品分类
+     * 需求产品条件：in 包含、not_in 不包含；为空表示不限需求产品
      */
     private String productOp;
     /**
-     * 产品分类关键词，逗号分隔
+     * 需求产品关键词，逗号分隔（兼容历史文本配置与展示）
      */
     private String productCategories;
+    /**
+     * 需求产品编号列表，关联 crm_demand_product（按 ID 绑定，产品改名后自动生效）
+     */
+    @TableField(typeHandler = LongListTypeHandler.class)
+    private List<Long> productIds;
     /**
      * 负责人编号列表（多人时轮流分配）
      */

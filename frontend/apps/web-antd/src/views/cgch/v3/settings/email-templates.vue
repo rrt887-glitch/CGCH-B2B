@@ -183,13 +183,17 @@ onMounted(load);
 
     <Table :columns="columns" :data-source="paged" :loading="loading" :pagination="false" row-key="id" size="middle" :scroll="{ x: 860 }">
       <template #bodyCell="{ column, record }">
-        <a v-if="column.key === 'name'" class="font-medium" @click="edit(record as any)">{{ record.name }}</a>
+        <template v-if="column.key === 'name'">
+          <a v-if="canEdit(record as any)" class="font-medium" @click="edit(record as any)">{{ record.name }}</a>
+          <span v-else class="font-medium text-gray-800">{{ record.name }}</span>
+        </template>
         <template v-else-if="column.key === 'category'">{{ catLabel(record.category) }}</template>
         <template v-else-if="column.key === 'visibility'">{{ record.visibility === 'self' ? '仅自己' : '全员' }}</template>
         <Switch v-else-if="column.key === 'enabled'" size="small" :disabled="!canEdit(record as any)" :checked="!!record.enabled" @change="(v: any) => toggle(record as any, !!v)" />
         <template v-else-if="column.key === 'defaulted'">
           <Tag v-if="record.defaulted" color="blue" class="m-0">默认</Tag>
-          <a v-else class="text-xs" @click="makeDefault(record as any)">设为默认</a>
+          <a v-else-if="canEdit(record as any)" class="text-xs" @click="makeDefault(record as any)">设为默认</a>
+          <span v-else class="text-xs text-gray-400">—</span>
         </template>
         <template v-else-if="column.key === 'updateTime'">{{ fmtDateTime(record.updateTime) }}</template>
         <div v-else-if="column.key === 'action'" class="flex gap-3">

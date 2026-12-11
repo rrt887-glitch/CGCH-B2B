@@ -146,6 +146,9 @@ public class CrmCustomerRespVO {
     @Schema(description = "需求产品", example = "激光生发帽 T1")
     private String demandProduct;
 
+    @Schema(description = "需求产品编号列表", example = "[1, 2]")
+    private List<Long> demandProductIds;
+
     @Schema(description = "表单来源", example = "2026广交会表单")
     private String formSource;
 

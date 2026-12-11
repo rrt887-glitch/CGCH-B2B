@@ -133,6 +133,10 @@ public class ChannelLeadService {
     private CrmClueService crmClueService;
     @Resource
     private CrmPermissionService crmPermissionService;
+    @Resource
+    private cn.iocoder.yudao.module.channel.service.dashboard.ChannelDashboardService channelDashboardService;
+    @Resource
+    private cn.iocoder.yudao.module.channel.service.realtime.ChannelRealtimeService channelRealtimeService;
 
     /**
      * 单次 AI 提取与初筛结果：
@@ -303,7 +307,10 @@ public class ChannelLeadService {
             log.info("[handleWhatsApp][内部号码] 清理误建线索 clueId={} convId={}", clue.getId(), c.getId());
         }
         if (c.getClueId() != null) {
-            channelWaConversationMapper.updateById(new ChannelWaConversationDO().setId(c.getId()).setClueId(null));
+            channelWaConversationMapper.update(null,
+                    new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<ChannelWaConversationDO>()
+                            .eq(ChannelWaConversationDO::getId, c.getId())
+                            .set(ChannelWaConversationDO::getClueId, null));
         }
     }
 
@@ -503,9 +510,18 @@ public class ChannelLeadService {
                 .level(ex.level())
                 .remark(remark(c.platformLabel(), subj, ex, domainColleague, domain))
                 .build();
+        Long beforeOwner = clue.getOwnerUserId();
         Long customerId = createClueAndMaybePromote(clue, force || structured || INTENT_INQUIRY.equals(ex.intent()));
-        channelWaConversationMapper.updateById(new ChannelWaConversationDO()
-                .setId(c.getId()).setClueId(clue.getId()).setCustomerId(customerId));
+        ChannelWaConversationDO convUpd = new ChannelWaConversationDO()
+                .setId(c.getId()).setClueId(clue.getId()).setCustomerId(customerId);
+        // 若消息分流规则改派了负责人，同步更新 IM 会话归属人，避免业务员有客户却看不到对应会话
+        if (clue.getOwnerUserId() != null && !Objects.equals(beforeOwner, clue.getOwnerUserId())) {
+            convUpd.setOwnerUserId(clue.getOwnerUserId());
+        }
+        channelWaConversationMapper.updateById(convUpd);
+        if (convUpd.getOwnerUserId() != null) {
+            channelRealtimeService.conversationChanged(c.getId(), null, "route");
+        }
         return customerId;
     }
 
@@ -960,10 +976,21 @@ public class ChannelLeadService {
      *    - 保留的真实/潜在意向线索统一补全结构化「[AI初筛报告]」（结论 + 依据 + 跟进建议）与缺失公司/国家信息。
      */
     public Map<String, Object> rescreenUntransformedClues(Long operatorUserId, boolean useAi) {
-        List<CrmClueDO> clues = crmClueMapper.selectList(new LambdaQueryWrapperX<CrmClueDO>()
+        cn.iocoder.yudao.module.channel.controller.admin.dashboard.vo.ChannelDashboardRespVO.Scope scope =
+                channelDashboardService.resolveScope(operatorUserId, null);
+        LambdaQueryWrapperX<CrmClueDO> clueQuery = new LambdaQueryWrapperX<CrmClueDO>()
                 .eq(CrmClueDO::getTransformStatus, false)
                 .orderByDesc(CrmClueDO::getId)
-                .last("LIMIT 200"));
+                .last("LIMIT 200");
+        if (!scope.isAll()) {
+            List<Long> allowedUsers = scope.getUserIds();
+            if (allowedUsers == null || allowedUsers.isEmpty()) {
+                clueQuery.eq(CrmClueDO::getOwnerUserId, operatorUserId);
+            } else {
+                clueQuery.in(CrmClueDO::getOwnerUserId, allowedUsers);
+            }
+        }
+        List<CrmClueDO> clues = crmClueMapper.selectList(clueQuery);
         ChannelAiConfigDO cfg = channelAiConfigMapper.selectCurrent();
         boolean canUseAi = useAi && cfg != null
                 && !Boolean.FALSE.equals(cfg.getLeadAiExtract())

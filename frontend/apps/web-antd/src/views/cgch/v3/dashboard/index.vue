@@ -99,6 +99,7 @@ let lastLoadedAt = 0;
 async function load(silent?: boolean | Event) {
   const sequence = ++requestSequence;
   if (silent !== true) loading.value = true;
+  loadError.value = '';
   try {
     const result = await getDashboardV3(
       range.value[0].format('YYYY-MM-DD'),

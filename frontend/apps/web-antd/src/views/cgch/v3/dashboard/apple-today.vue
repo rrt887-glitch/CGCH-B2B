@@ -7,6 +7,7 @@ import type { ChannelWaApi } from '#/api/channel/whatsapp';
 import { computed, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 
+import { useAccess } from '@vben/access';
 import { IconifyIcon } from '@vben/icons';
 import { useUserStore } from '@vben/stores';
 import { message, Popconfirm } from 'ant-design-vue';
@@ -44,6 +45,21 @@ const emit = defineEmits<{
 }>();
 const router = useRouter();
 const userStore = useUserStore();
+const { hasAccessByCodes } = useAccess();
+const isAdminRole = computed(() =>
+  (userStore.userRoles ?? []).some(
+    (r) => r === 'tenant_admin' || r === 'super_admin',
+  ),
+);
+const canViewReport = computed(
+  () => isAdminRole.value || hasAccessByCodes(['channel:ai:report']),
+);
+const canViewWaAccounts = computed(
+  () => isAdminRole.value || hasAccessByCodes(['channel:wa-account:query']),
+);
+const canViewMailAccounts = computed(
+  () => isAdminRole.value || hasAccessByCodes(['channel:mail-account:query']),
+);
 const { aiHealth } = useTenantAiStatus();
 const accounts = ref<ChannelWaApi.Account[]>();
 const mail = ref<ChannelMailApi.Account[]>();
@@ -77,6 +93,7 @@ async function dismissAllSupport() {
 }
 
 async function loadLatestBrief() {
+  if (!canViewReport.value) return;
   try {
     const page = await getReportPage({ pageNo: 1, pageSize: 1 });
     const first = page?.list?.[0];
@@ -130,8 +147,8 @@ const briefOneLiner = computed(() => {
 onMounted(async () => {
   void loadLatestBrief();
   const [imResult, mailResult] = await Promise.allSettled([
-    getWaAccountList({ mineOnly: true }),
-    getMailAccountList(),
+    canViewWaAccounts.value ? getWaAccountList({ mineOnly: true }) : Promise.resolve([]),
+    canViewMailAccounts.value ? getMailAccountList() : Promise.resolve([]),
   ]);
   if (imResult.status === 'fulfilled') {
     const myId = userStore.userInfo?.id ?? (userStore.userInfo as any)?.userId;
@@ -430,7 +447,7 @@ const channels = computed(() => [
               {{ briefExpanded ? '收起' : '展开详情' }}
             </button>
             <button
-              v-if="aiHealth.configured"
+              v-if="aiHealth.configured && canViewReport"
               type="button"
               class="cursor-pointer rounded-full border-0 bg-[#F2F2F7] px-2.5 py-1 text-[11.5px] font-medium text-[#1D1D1F] transition hover:bg-[#E5E5EA]"
               :disabled="generatingBrief"

@@ -33,6 +33,8 @@ import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router';
 import { Page } from '@vben/common-ui';
 import { IconifyIcon } from '@vben/icons';
 
+import { onChannelRealtime } from '#/utils/channel-realtime';
+
 import {
   Badge,
   Button,
@@ -228,7 +230,9 @@ function syncMailUrl(id?: number) {
   void router.replace({ query });
 }
 
+let mailOpenSeq = 0;
 async function open(item: ChannelMailApi.Message) {
+  const seq = ++mailOpenSeq;
   // 同一封邮件只是刷新详情时，保留正在编辑的内容，不走暂存/恢复
   const sameMail = current.value?.id === item.id;
   // 切到别的邮件前，先把当前这封没发出去的回复存起来，重开时能接着写
@@ -239,18 +243,23 @@ async function open(item: ChannelMailApi.Message) {
       getMail(item.id),
       getMailThread(item.id),
     ]);
+    if (seq !== mailOpenSeq) return;
     current.value = detail;
     thread.value = history;
     syncMailUrl(detail.id);
     item.readStatus = true;
     if (!sameMail) restoreReply(detail.id);
     // 已经填过内容（或已经采用过草稿）就不再弹 AI 草稿卡片，避免重复
-    aiDraft.value =
+    const draft =
       detail.direction === 1 && !replyText.value.trim()
         ? ((await getPendingDraft('mail', detail.id)) ?? undefined)
         : undefined;
+    if (seq !== mailOpenSeq) return;
+    aiDraft.value = draft;
   } finally {
-    detailLoading.value = false;
+    if (seq === mailOpenSeq) {
+      detailLoading.value = false;
+    }
   }
 }
 
@@ -544,8 +553,27 @@ function onBeforeUnload(e: BeforeUnloadEvent) {
   e.returnValue = '';
 }
 
-onMounted(() => window.addEventListener('beforeunload', onBeforeUnload));
-onUnmounted(() => window.removeEventListener('beforeunload', onBeforeUnload));
+let stopMailRealtime: (() => void) | undefined;
+let mailRealtimeTimer: ReturnType<typeof setTimeout> | undefined;
+onMounted(() => {
+  window.addEventListener('beforeunload', onBeforeUnload);
+  stopMailRealtime = onChannelRealtime((e) => {
+    if (e.channel !== 'mail') return;
+    if (mailRealtimeTimer) return;
+    mailRealtimeTimer = setTimeout(() => {
+      mailRealtimeTimer = undefined;
+      void loadList();
+    }, 400);
+  });
+});
+onUnmounted(() => {
+  window.removeEventListener('beforeunload', onBeforeUnload);
+  if (mailRealtimeTimer) {
+    clearTimeout(mailRealtimeTimer);
+    mailRealtimeTimer = undefined;
+  }
+  stopMailRealtime?.();
+});
 
 // 只在独立路由下注册：嵌入「会话」页时本组件不是路由组件，注册了也收不到离开事件
 if (!props.embedded) {

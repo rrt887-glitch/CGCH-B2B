@@ -148,9 +148,15 @@ async function saveEdit(item: ChannelAiApi.Knowledge) {
     return;
   }
   const shortTitle = next.length > 26 ? `${next.slice(0, 26)}…` : next;
+  // 保留原有的【红线·...】/【场景·...】前缀与末尾英文召回词 (keywords)，避免场景记忆被降级或丢失召回
+  const oldTitle = item.title || '';
+  const prefixMatch = oldTitle.match(/^(【[^】]+】)/);
+  const kwMatch = oldTitle.match(/(\s*\([^()]+\)\s*)$/);
+  const keptPrefix = prefixMatch?.[1] || MEMORY_PREFIX;
+  const keptKw = kwMatch?.[1] ? kwMatch[1].trimEnd() : '';
   await saveMyMaterial({
     ...item,
-    title: `${MEMORY_PREFIX}${shortTitle}`,
+    title: `${keptPrefix}${shortTitle}${keptKw}`,
     content: next,
   });
   editingId.value = null;

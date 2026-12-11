@@ -9,7 +9,9 @@ import type { CgchCrmApi } from '#/api/crm/cgch';
 
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 
+import { useAccess } from '@vben/access';
 import { IconifyIcon } from '@vben/icons';
+import { useUserStore } from '@vben/stores';
 
 import {
   Empty,
@@ -59,6 +61,20 @@ const emit = defineEmits<{
   claimed: [];
   inspect: [customerId: number];
 }>();
+
+const userStore = useUserStore();
+const { hasAccessByCodes } = useAccess();
+const isAdminRole = computed(() =>
+  (userStore.userRoles ?? []).some(
+    (r) => r === 'tenant_admin' || r === 'super_admin',
+  ),
+);
+const canReceivePool = computed(
+  () => isAdminRole.value || hasAccessByCodes(['crm:customer:receive']),
+);
+const canDistributePool = computed(
+  () => isAdminRole.value || hasAccessByCodes(['crm:customer:distribute']),
+);
 
 const mode = ref<'dedup' | 'pool'>(props.initialMode);
 watch(
@@ -290,6 +306,7 @@ defineExpose({ reload: loadPool });
             已选 {{ selectedIds.length }} 位
           </span>
           <Popconfirm
+            v-if="canReceivePool"
             :title="`确定批量认领选中的 ${selectedIds.length} 位公海客户吗？`"
             description="认领后将计入您的个人客户额度并进入「1. 新询盘」管道。"
             ok-text="确认认领"
@@ -305,6 +322,7 @@ defineExpose({ reload: loadPool });
             </button>
           </Popconfirm>
           <button
+            v-if="canDistributePool"
             type="button"
             class="pp-btn"
             @click="openDistribute(selectedIds)"
@@ -436,6 +454,7 @@ defineExpose({ reload: loadPool });
             <template v-else-if="column.key === 'action'">
               <div class="flex justify-end gap-1.5">
                 <Popconfirm
+                  v-if="canReceivePool"
                   title="认领这个客户？"
                   description="认领后会加入你的跟进管道，并从公海移除；可随时在客户详情里退回公海。"
                   ok-text="认领"
@@ -451,6 +470,7 @@ defineExpose({ reload: loadPool });
                   </button>
                 </Popconfirm>
                 <button
+                  v-if="canDistributePool"
                   type="button"
                   class="pp-btn"
                   @click.stop="openDistribute([record.id])"

@@ -666,9 +666,9 @@ public class ChannelWhatsAppService {
                 .waMessageId(mid).type(type).textBody(text).mediaId(mediaUrl)
                 .status(ChannelWaMessageDO.STATUS_SENT).messageTime(time).aiGenerated(false).build();
         messageMapper.insert(msg);
-        channelRealtimeService.conversationChanged(msg.getConversationId(), msg.getId(), "out");
         conversationMapper.updateById(new ChannelWaConversationDO().setId(conv.getId())
                 .setLastMessageTime(max(conv.getLastMessageTime(), time)).setLastMessagePreview(preview(msg)));
+        channelRealtimeService.conversationChanged(msg.getConversationId(), msg.getId(), "out");
     }
 
     // ==================== Facebook / Instagram 聊天记录 ====================
@@ -822,7 +822,7 @@ public class ChannelWhatsAppService {
                 .setLastMessageTime(max(conv.getLastMessageTime(), time))
                 .setLastMessagePreview(preview(msg))
                 .setUnreadCount((conv.getUnreadCount() == null ? 0 : conv.getUnreadCount()) + 1).setArchived(false);
-        if (StrUtil.isNotBlank(profileName)) {
+        if (StrUtil.isNotBlank(profileName) && StrUtil.isBlank(conv.getProfileName())) {
             upd.setProfileName(profileName);
         }
         if (conv.getCustomerId() == null) {
@@ -888,6 +888,10 @@ public class ChannelWhatsAppService {
      * @param outbound 是否是企业一方发出的
      */
     private void saveSynced(ChannelWaAccountDO a, JsonNode m, String customer, boolean outbound, String profileName) {
+        saveSynced(a, m, customer, outbound, profileName, true);
+    }
+
+    private void saveSynced(ChannelWaAccountDO a, JsonNode m, String customer, boolean outbound, String profileName, boolean notify) {
         String wamid = m.path("id").asText();
         // 非 WhatsApp（LinkedIn / Instagram / Telegram）的会话 id 是字母数字，不能按号码归一化
         String waId = a.isWhatsApp() ? waKey(customer) : StrUtil.trimToEmpty(customer);
@@ -917,7 +921,6 @@ public class ChannelWhatsAppService {
         }
         msg.setConversationId(conv.getId());
         messageMapper.insert(msg);
-        channelRealtimeService.conversationChanged(msg.getConversationId(), msg.getId(), "out");
         ChannelWaConversationDO upd = new ChannelWaConversationDO().setId(conv.getId())
                 .setLastMessageTime(max(conv.getLastMessageTime(), time));
         if (conv.getLastMessageTime() == null || !time.isBefore(conv.getLastMessageTime())) {
@@ -930,6 +933,9 @@ public class ChannelWhatsAppService {
             upd.setProfileName(profileName);
         }
         conversationMapper.updateById(upd);
+        if (notify) {
+            channelRealtimeService.conversationChanged(msg.getConversationId(), msg.getId(), "out");
+        }
     }
 
     /** 共存模式的推送：smb_message_echoes（手机端发出的消息）、history（聊天记录）、smb_app_state_sync（通讯录） */
@@ -1031,7 +1037,7 @@ public class ChannelWhatsAppService {
         if (id.isEmpty() || messageMapper.selectByWaMessageId(a.getId(), id) != null) {
             return false;
         }
-        saveSynced(a, metaMessage, customer, fromMe, profileName);
+        saveSynced(a, metaMessage, customer, fromMe, profileName, false);
         return true;
     }
 
@@ -1117,9 +1123,9 @@ public class ChannelWhatsAppService {
                 .templateName(template ? req.getTemplateName() : null)
                 .status(ChannelWaMessageDO.STATUS_SENT).messageTime(now).aiGenerated(ai).build();
         messageMapper.insert(msg);
-        channelRealtimeService.conversationChanged(msg.getConversationId(), msg.getId(), "out");
         conversationMapper.updateById(new ChannelWaConversationDO().setId(conv.getId())
                 .setLastMessageTime(now).setLastMessagePreview(preview(msg)));
+        channelRealtimeService.conversationChanged(msg.getConversationId(), msg.getId(), "out");
         return BeanUtils.toBean(msg, ChannelWaMessageRespVO.class);
     }
 
@@ -1386,6 +1392,7 @@ public class ChannelWhatsAppService {
             uploadMime = "application/octet-stream"; // 非 JPEG/PNG 的图片按文件发送
         }
         String name = StrUtil.blankToDefault(originalFilename, "file" + extension(uploadMime));
+        channelSendPolicyService.checkWhatsApp(a.getId(), conv.getWaId(), false);
         String url = StrUtil.isNotBlank(existingUrl) ? existingUrl : fileHelper.save(bytes, name, "whatsapp", rawContentType);
         String wamid;
         try {
@@ -1405,9 +1412,9 @@ public class ChannelWhatsAppService {
                 .fileName(name).fileUrl(url).fileSize((long) bytes.length)
                 .status(ChannelWaMessageDO.STATUS_SENT).messageTime(now).build();
         messageMapper.insert(msg);
-        channelRealtimeService.conversationChanged(msg.getConversationId(), msg.getId(), "out");
         conversationMapper.updateById(new ChannelWaConversationDO().setId(conv.getId())
                 .setLastMessageTime(now).setLastMessagePreview(preview(msg)));
+        channelRealtimeService.conversationChanged(msg.getConversationId(), msg.getId(), "out");
         return BeanUtils.toBean(msg, ChannelWaMessageRespVO.class);
     }
 
@@ -1439,9 +1446,9 @@ public class ChannelWhatsAppService {
                 .fileName(name).fileUrl(url).fileSize((long) bytes.length)
                 .status(ChannelWaMessageDO.STATUS_SENT).messageTime(now).build();
         messageMapper.insert(msg);
-        channelRealtimeService.conversationChanged(msg.getConversationId(), msg.getId(), "out");
         conversationMapper.updateById(new ChannelWaConversationDO().setId(conv.getId())
                 .setLastMessageTime(now).setLastMessagePreview(preview(msg)));
+        channelRealtimeService.conversationChanged(msg.getConversationId(), msg.getId(), "out");
         if (StrUtil.isNotBlank(caption)) {
             send(userId, new ChannelWaSendReqVO().setConversationId(conv.getId()).setText(caption));
         }
@@ -1466,9 +1473,9 @@ public class ChannelWhatsAppService {
                 .mimeType(rawContentType).fileName(name).fileUrl(url).fileSize((long) bytes.length)
                 .status(ChannelWaMessageDO.STATUS_SENT).messageTime(now).build();
         messageMapper.insert(msg);
-        channelRealtimeService.conversationChanged(msg.getConversationId(), msg.getId(), "out");
         conversationMapper.updateById(new ChannelWaConversationDO().setId(conv.getId())
                 .setLastMessageTime(now).setLastMessagePreview(preview(msg)));
+        channelRealtimeService.conversationChanged(msg.getConversationId(), msg.getId(), "out");
         return BeanUtils.toBean(msg, ChannelWaMessageRespVO.class);
     }
 
@@ -1861,7 +1868,6 @@ public class ChannelWhatsAppService {
      * 只有管理员能转交别人的号码；普通成员只能转交自己名下的号码。
      * 返回一起转交的会话数。
      */
-    @org.springframework.transaction.annotation.Transactional(rollbackFor = Exception.class)
     /**
      * 离职检查：成员名下还有多少号码、会话、客户。
      * 停用/删除成员前用它提示管理员先转交，避免「人走了，号码和客户没人接」。
@@ -1893,6 +1899,11 @@ public class ChannelWhatsAppService {
         m.put("customers", customers);
         return m;
     }
+
+    /**
+     * 把号码转交给同事：号码归属人和他名下（未转交出去的）会话一起换人。
+     */
+    @org.springframework.transaction.annotation.Transactional(rollbackFor = Exception.class)
     public int transferAccount(Long userId, Long accountId, Long toUserId) {
         ChannelWaAccountDO a = validateAccount(userId, accountId);
         cn.iocoder.yudao.module.system.api.user.dto.AdminUserRespDTO to =
@@ -2031,7 +2042,9 @@ public class ChannelWhatsAppService {
 
     /** 收件箱数量：我的会话各状态、团队进行中、每个号码的未读（只算未归档的） */
     public ChannelWaInboxCountsRespVO getInboxCounts(Long userId) {
-        List<Long> mine = accountMapper.selectListByUserId(userId).stream().filter(x -> !isLegacyAccount(x))
+        boolean allScope = channelDashboardService.resolveScope(userId, null).isAll();
+        List<Long> mine = (allScope ? accountMapper.selectList() : accountMapper.selectListByUserId(userId))
+                .stream().filter(x -> !isLegacyAccount(x))
                 .map(ChannelWaAccountDO::getId).toList();
         Collection<Long> accountIds = mine.isEmpty() ? List.of(-1L) : mine;
         // 内部会话（同事之间互发消息）不展示，也不能计入未读/各状态数量（CRM-03）
@@ -2040,8 +2053,13 @@ public class ChannelWhatsAppService {
         for (String st : List.of(ChannelWaConversationDO.STATUS_OPEN, ChannelWaConversationDO.STATUS_PENDING, ChannelWaConversationDO.STATUS_RESOLVED)) {
             ChannelWaConversationPageReqVO req = new ChannelWaConversationPageReqVO();
             req.setStatus(st);
-            long n = conversationMapper.selectCount(conversationMapper.applyFilters(conversationMapper.mineQuery(accountIds, userId, false), req))
+            LambdaQueryWrapperX<ChannelWaConversationDO> baseQuery = allScope
+                    ? new LambdaQueryWrapperX<ChannelWaConversationDO>()
+                            .in(ChannelWaConversationDO::getAccountId, accountIds)
+                    : conversationMapper.mineQuery(accountIds, userId, false);
+            long n = conversationMapper.selectCount(conversationMapper.applyFilters(baseQuery, req))
                     - countInternalConversations(accountIds, userId, req, ownNumbers);
+            if (n < 0) n = 0;
             switch (st) {
                 case ChannelWaConversationDO.STATUS_OPEN -> r.setOpen(n);
                 case ChannelWaConversationDO.STATUS_PENDING -> r.setPending(n);
@@ -2059,7 +2077,11 @@ public class ChannelWhatsAppService {
         ChannelWaConversationPageReqVO unread = new ChannelWaConversationPageReqVO();
         unread.setUnreadOnly(true);
         Map<Long, Integer> byAccount = new HashMap<>();
-        conversationMapper.selectList(conversationMapper.applyFilters(conversationMapper.mineQuery(accountIds, userId, false), unread))
+        LambdaQueryWrapperX<ChannelWaConversationDO> unreadBase = allScope
+                ? new LambdaQueryWrapperX<ChannelWaConversationDO>()
+                        .in(ChannelWaConversationDO::getAccountId, accountIds)
+                : conversationMapper.mineQuery(accountIds, userId, false);
+        conversationMapper.selectList(conversationMapper.applyFilters(unreadBase, unread))
                 .forEach(c -> byAccount.merge(c.getAccountId(), c.getUnreadCount() == null ? 0 : c.getUnreadCount(), Integer::sum));
         if (!ownNumbers.isEmpty()) {
             LambdaQueryWrapperX<ChannelWaConversationDO> internalQ = conversationMapper.mineQuery(accountIds, userId, false);

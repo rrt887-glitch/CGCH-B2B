@@ -62,12 +62,20 @@ public class ChannelMailTemplateService {
         if (StrUtil.isBlank(req.getSubject()) && StrUtil.isBlank(req.getHtml())) {
             throw exception(AI_LLM_FAIL, "请填写邮件标题或正文");
         }
+        String targetVisibility = ChannelMailTemplateDO.VISIBILITY_SELF.equals(req.getVisibility())
+                ? ChannelMailTemplateDO.VISIBILITY_SELF
+                : ChannelMailTemplateDO.VISIBILITY_ALL;
+        // 非管理员禁止新建或修改为全员可见模板，避免越权劫持全公司默认邮件模板
+        if (ChannelMailTemplateDO.VISIBILITY_ALL.equals(targetVisibility)
+                && !securityFrameworkService.hasPermission(PERMISSION_MANAGE)) {
+            throw exception(GlobalErrorCodeConstants.FORBIDDEN);
+        }
         ChannelMailTemplateDO t = ChannelMailTemplateDO.builder()
-                .name(StrUtil.maxLength(req.getName().trim(), 100))
+                .name(StrUtil.subPre(req.getName().trim(), 100))
                 .category(CATEGORIES.contains(req.getCategory()) ? req.getCategory() : ChannelMailTemplateDO.CATEGORY_PROMO)
-                .visibility(ChannelMailTemplateDO.VISIBILITY_SELF.equals(req.getVisibility()) ? ChannelMailTemplateDO.VISIBILITY_SELF : ChannelMailTemplateDO.VISIBILITY_ALL)
-                .subject(StrUtil.maxLength(StrUtil.nullToEmpty(req.getSubject()), 250))
-                .html(StrUtil.maxLength(StrUtil.nullToEmpty(req.getHtml()), 200_000))
+                .visibility(targetVisibility)
+                .subject(StrUtil.subPre(StrUtil.nullToEmpty(req.getSubject()), 250))
+                .html(StrUtil.subPre(StrUtil.nullToEmpty(req.getHtml()), 200_000))
                 .enabled(req.getEnabled() == null || req.getEnabled())
                 .defaulted(Boolean.TRUE.equals(req.getDefaulted()))
                 .build();

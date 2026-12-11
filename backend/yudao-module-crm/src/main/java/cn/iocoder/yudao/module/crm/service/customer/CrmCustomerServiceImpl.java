@@ -92,6 +92,8 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
     private AdminUserApi adminUserApi;
     @Resource
     private cn.iocoder.yudao.module.crm.dal.mysql.followup.CrmFollowUpRecordMapper followUpRecordMapper;
+    @Resource
+    private cn.iocoder.yudao.module.crm.service.demandproduct.CrmDemandProductService demandProductService;
 
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -99,11 +101,16 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
             success = CRM_CUSTOMER_CREATE_SUCCESS)
     public Long createCustomer(CrmCustomerSaveReqVO createReqVO, Long userId) {
         createReqVO.setId(null);
-        // 1. 校验拥有客户是否到达上限
-        validateCustomerExceedOwnerLimit(createReqVO.getOwnerUserId(), 1);
+        // 1. 校验拥有客户是否到达上限（实际负责人为当前创建人 userId）
+        validateCustomerExceedOwnerLimit(userId, 1);
 
-        // 2. 插入客户
+        // 2. 插入客户（若传了需求产品 ID 列表，则自动按选项表生成标准化展示文案）
         CrmCustomerDO customer = initCustomer(createReqVO, userId);
+        if (createReqVO.getDemandProductIds() != null) {
+            List<Long> cleanIds = createReqVO.getDemandProductIds().stream().filter(Objects::nonNull).distinct().toList();
+            customer.setDemandProductIds(cleanIds);
+            customer.setDemandProduct(demandProductService.formatDisplayNames(cleanIds));
+        }
         customerMapper.insert(customer);
 
         // 3. 创建数据权限
@@ -141,6 +148,20 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
 
         // 2. 更新客户
         CrmCustomerDO updateObj = BeanUtils.toBean(updateReqVO, CrmCustomerDO.class);
+        if (updateReqVO.getDemandProductIds() != null) {
+            List<Long> cleanIds = updateReqVO.getDemandProductIds().stream().filter(Objects::nonNull).distinct().toList();
+            if (!cleanIds.isEmpty()) {
+                updateObj.setDemandProductIds(cleanIds);
+                updateObj.setDemandProduct(demandProductService.formatDisplayNames(cleanIds));
+            } else if (CollUtil.isNotEmpty(oldCustomer.getDemandProductIds())) {
+                // 客户此前已有结构化产品 ID，用户全部移除时同步清空
+                updateObj.setDemandProductIds(cleanIds);
+                updateObj.setDemandProduct("");
+            } else {
+                // 历史纯文本需求产品客户在未选新 ID 时，保留原 demandProduct 文本不被误清空
+                updateObj.setDemandProductIds(null);
+            }
+        }
         customerMapper.updateById(updateObj);
         if (oldCustomer.getContactNextTime() != null && updateReqVO.getContactNextTime() == null) {
             customerMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<CrmCustomerDO>()
@@ -206,7 +227,12 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
         // 列表按 name 模糊匹配名称 + 公司名，这里跟随同样的关键词，保证「全部 / 各阶段」数字口径一致
         com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<CrmCustomerDO> wrapper =
                 new com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<CrmCustomerDO>()
-                        .select("stage", "COUNT(*) AS cnt").groupBy("stage");
+                        .select("stage", "COUNT(*) AS cnt")
+                        .isNotNull("owner_user_id")
+                        .groupBy("stage");
+        if (!cn.iocoder.yudao.module.crm.util.CrmPermissionUtils.isCrmAdmin() && userId != null) {
+            wrapper.eq("owner_user_id", userId);
+        }
         if (cn.hutool.core.util.StrUtil.isNotBlank(keyword)) {
             String kw = keyword.trim();
             wrapper.and(w -> w.like("name", kw).or().like("company_name", kw));
@@ -305,9 +331,10 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
         customerMapper.updateById(new CrmCustomerDO().setId(reqVO.getId())
                 .setOwnerUserId(reqVO.getNewOwnerUserId()).setOwnerTime(LocalDateTime.now()));
 
-        // 2.3 同时转移
+        // 2.3 同时转移（使用客户原负责人查询关联资源，避免管理员代转时查错人）
         if (CollUtil.isNotEmpty(reqVO.getToBizTypes())) {
-            transfer(reqVO, userId);
+            Long originalOwnerId = customer.getOwnerUserId() != null ? customer.getOwnerUserId() : userId;
+            transfer(reqVO, originalOwnerId);
         }
 
         // 3. 记录转移日志
@@ -383,11 +410,26 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
     @Override
     public CrmCustomerImportRespVO importCustomerList(List<CrmCustomerImportExcelVO> importCustomers,
                                                       CrmCustomerImportReqVO importReqVO) {
-        // 校验非空（同时过滤仅含空白字符的空行）
-        importCustomers = filterList(importCustomers, item -> StrUtil.isNotBlank(item.getName()));
-        if (CollUtil.isEmpty(importCustomers)) {
+        // 保留原始 Excel 行号后再过滤空行，保证报错/跳过行号与表格真实行号完全一致
+        List<Map.Entry<Integer, CrmCustomerImportExcelVO>> indexedRows = new ArrayList<>();
+        if (CollUtil.isNotEmpty(importCustomers)) {
+            for (int i = 0; i < importCustomers.size(); i++) {
+                CrmCustomerImportExcelVO item = importCustomers.get(i);
+                if (item != null && (StrUtil.isNotBlank(item.getName())
+                        || StrUtil.isNotBlank(item.getCompanyName())
+                        || StrUtil.isNotBlank(item.getWhatsapp())
+                        || StrUtil.isNotBlank(item.getMobile())
+                        || StrUtil.isNotBlank(item.getTelephone())
+                        || StrUtil.isNotBlank(item.getEmail()))) {
+                    indexedRows.add(Map.entry(i + 2, item));
+                }
+            }
+        }
+        if (CollUtil.isEmpty(indexedRows)) {
             throw exception(CUSTOMER_IMPORT_LIST_IS_EMPTY);
         }
+        boolean isImportAdmin = cn.iocoder.yudao.module.crm.util.CrmPermissionUtils.isCrmAdmin();
+        Long operatorUserId = cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils.getLoginUserId();
 
         // 预加载本公司全部启用成员（姓名 -> 用户编号），用于解析 Excel「负责人」列
         Map<String, Long> userByNickname = new HashMap<>();
@@ -401,14 +443,42 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
             }
         }
 
-        // 逐条处理
+        // 预加载当前租户已有客户，建立多维度去重索引（电话/WhatsApp > 邮箱 > 客户名称），同时防止同一份 Excel 内重复行
+        Map<String, CrmCustomerDO> existingByPhone = new HashMap<>();
+        Map<String, CrmCustomerDO> existingByEmail = new HashMap<>();
+        Map<String, CrmCustomerDO> existingByName = new HashMap<>();
+        List<CrmCustomerDO> tenantCustomers = customerMapper.selectList();
+        if (CollUtil.isNotEmpty(tenantCustomers)) {
+            for (CrmCustomerDO existing : tenantCustomers) {
+                indexCustomerForDedup(existing, existingByPhone, existingByEmail, existingByName);
+            }
+        }
+
+        // 逐条处理（带原始 Excel 行号，避免空行或同名跳过导致计数偏移）
         CrmCustomerImportRespVO respVO = CrmCustomerImportRespVO.builder().createCustomerNames(new ArrayList<>())
                 .updateCustomerNames(new ArrayList<>()).failureCustomerNames(new LinkedHashMap<>()).build();
-        importCustomers.forEach(importCustomer -> {
+        for (Map.Entry<Integer, CrmCustomerImportExcelVO> entry : indexedRows) {
+            final int rowNo = entry.getKey();
+            CrmCustomerImportExcelVO importCustomer = entry.getValue();
             // 清洗首尾空白并规范国家二字码为大写，避免匹配与展示异常
             importCustomer.setName(StrUtil.trim(importCustomer.getName()));
+            if (importCustomer.getMobile() != null) {
+                importCustomer.setMobile(cleanPhoneText(importCustomer.getMobile()));
+            }
+            if (importCustomer.getTelephone() != null) {
+                importCustomer.setTelephone(cleanPhoneText(importCustomer.getTelephone()));
+            }
+            if (importCustomer.getEmail() != null) {
+                importCustomer.setEmail(StrUtil.trim(importCustomer.getEmail()));
+            }
+            if (importCustomer.getQq() != null) {
+                importCustomer.setQq(StrUtil.trim(importCustomer.getQq()));
+            }
+            if (importCustomer.getWechat() != null) {
+                importCustomer.setWechat(StrUtil.trim(importCustomer.getWechat()));
+            }
             if (StrUtil.isNotBlank(importCustomer.getCountryCode())) {
-                importCustomer.setCountryCode(importCustomer.getCountryCode().trim().toUpperCase());
+                importCustomer.setCountryCode(importCustomer.getCountryCode().trim().toUpperCase(Locale.ROOT));
             }
             if (importCustomer.getDemandProduct() != null) {
                 importCustomer.setDemandProduct(StrUtil.trim(importCustomer.getDemandProduct()));
@@ -423,41 +493,88 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
                 importCustomer.setWebsite(StrUtil.trim(importCustomer.getWebsite()));
             }
             if (importCustomer.getWhatsapp() != null) {
-                importCustomer.setWhatsapp(StrUtil.trim(importCustomer.getWhatsapp()));
+                importCustomer.setWhatsapp(cleanPhoneText(importCustomer.getWhatsapp()));
+            }
+            if (StrUtil.isBlank(importCustomer.getName())) {
+                String fallbackName = firstNonBlank(
+                        importCustomer.getCompanyName(),
+                        importCustomer.getWhatsapp(),
+                        importCustomer.getMobile(),
+                        importCustomer.getTelephone(),
+                        importCustomer.getEmail());
+                importCustomer.setName(StrUtil.trim(fallbackName));
             }
             // 校验，判断是否有不符合的原因
             try {
                 validateCustomerForCreate(importCustomer);
             } catch (ServiceException ex) {
-                respVO.getFailureCustomerNames().put(importCustomer.getName(), ex.getMessage());
-                return;
+                putImportFailure(respVO.getFailureCustomerNames(), importCustomer.getName(), rowNo, ex.getMessage());
+                continue;
             }
             // 解析每行负责人：优先按 Excel「负责人」姓名匹配，留空则回退导入表单选择的默认负责人
             Long rowOwnerUserId = importReqVO.getOwnerUserId();
             String excelOwner = StrUtil.trim(importCustomer.getOwnerUserName());
             if (StrUtil.isNotBlank(excelOwner)) {
-                Long matchedId = userByNickname.get(excelOwner.toLowerCase());
+                Long matchedId = userByNickname.get(excelOwner.toLowerCase(Locale.ROOT));
                 if (matchedId == null) {
-                    respVO.getFailureCustomerNames().put(importCustomer.getName(),
+                    putImportFailure(respVO.getFailureCustomerNames(), importCustomer.getName(), rowNo,
                             "未找到负责人「" + excelOwner + "」，请核对公司成员姓名");
-                    return;
+                    continue;
                 }
                 rowOwnerUserId = matchedId;
             }
 
             try {
-                // 情况一：判断如果不存在，再进行插入（使用 selectList 取首条，避免历史同名数据导致 selectOne 抛异常）
-                CrmCustomerDO existCustomer = CollUtil.getFirst(
-                        customerMapper.selectList(CrmCustomerDO::getName, importCustomer.getName()));
+                // 多维度判重：电话/WhatsApp > 邮箱 > 客户名称
+                CrmCustomerDO existCustomer = null;
+                String matchedBy = null;
+                for (String phoneKey : extractPhoneKeys(importCustomer.getWhatsapp(),
+                        importCustomer.getMobile(), importCustomer.getTelephone())) {
+                    CrmCustomerDO hit = existingByPhone.get(phoneKey);
+                    if (hit != null) {
+                        existCustomer = hit;
+                        matchedBy = "电话/WhatsApp";
+                        break;
+                    }
+                }
+                if (existCustomer == null) {
+                    String emailKey = normalizeEmailKey(importCustomer.getEmail());
+                    if (emailKey != null) {
+                        CrmCustomerDO hit = existingByEmail.get(emailKey);
+                        if (hit != null) {
+                            existCustomer = hit;
+                            matchedBy = "邮箱";
+                        }
+                    }
+                }
+                if (existCustomer == null) {
+                    String nameKey = normalizeNameKey(importCustomer.getName());
+                    if (nameKey != null) {
+                        CrmCustomerDO hit = existingByName.get(nameKey);
+                        if (hit != null) {
+                            existCustomer = hit;
+                            matchedBy = "客户名称";
+                        }
+                    }
+                }
+
                 if (existCustomer == null) {
                     // 1.1 插入客户信息
                     CrmCustomerDO customer = initCustomer(importCustomer, rowOwnerUserId);
+                    if (StrUtil.isNotBlank(importCustomer.getDemandProduct())) {
+                        List<Long> prodIds = demandProductService.resolveOrCreateByText(importCustomer.getDemandProduct());
+                        if (CollUtil.isNotEmpty(prodIds)) {
+                            customer.setDemandProductIds(prodIds);
+                            customer.setDemandProduct(demandProductService.formatDisplayNames(prodIds));
+                        }
+                    }
                     if (StrUtil.isNotBlank(importCustomer.getContactLastContent())) {
                         customer.setContactLastContent(importCustomer.getContactLastContent().trim())
                                 .setFollowUpStatus(true)
                                 .setContactLastTime(LocalDateTime.now());
                     }
                     customerMapper.insert(customer);
+                    indexCustomerForDedup(customer, existingByPhone, existingByEmail, existingByName);
                     respVO.getCreateCustomerNames().add(importCustomer.getName());
                     // 1.2 创建数据权限
                     if (rowOwnerUserId != null) {
@@ -466,18 +583,111 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
                     }
                     // 1.3 记录操作日志
                     getSelf().importCustomerLog(customer, false);
-                    return;
+                    continue;
                 }
 
-                // 情况二：如果存在，判断是否允许更新
-                if (!importReqVO.getUpdateSupport()) {
-                    respVO.getFailureCustomerNames().put(importCustomer.getName(),
-                            StrUtil.format(CUSTOMER_NAME_EXISTS.getMsg(), importCustomer.getName()));
-                    return;
+                // 情况二：命中重复客户，判断是否允许合并补全
+                if (!Boolean.TRUE.equals(importReqVO.getUpdateSupport())) {
+                    putImportFailure(respVO.getFailureCustomerNames(), importCustomer.getName(), rowNo,
+                            StrUtil.format("与已有客户「{}」的{}重复，已跳过", existCustomer.getName(), matchedBy));
+                    continue;
                 }
-                // 2.1 更新客户信息
-                CrmCustomerDO updateCustomer = BeanUtils.toBean(importCustomer, CrmCustomerDO.class)
-                        .setId(existCustomer.getId());
+                // 非管理员禁止通过 Excel 覆盖或抢占其他同事名下的客户
+                if (!isImportAdmin && existCustomer.getOwnerUserId() != null
+                        && !Objects.equals(existCustomer.getOwnerUserId(), operatorUserId)) {
+                    putImportFailure(respVO.getFailureCustomerNames(), importCustomer.getName(), rowNo,
+                            StrUtil.format("与同事名下已有客户「{}」的{}重复，无权覆盖修改", existCustomer.getName(), matchedBy));
+                    continue;
+                }
+                // 2.1 无损合并更新：仅用 Excel 非空字段补全/更新，绝不把老客户已有资料覆盖成空
+                CrmCustomerDO updateCustomer = new CrmCustomerDO().setId(existCustomer.getId());
+                // 若原客户名称为空、或仅为号码/「未命名客户」等占位名，且导入行提供了真实姓名，则自动补全真实姓名
+                if (isPlaceholderCustomerName(existCustomer.getName())
+                        && StrUtil.isNotBlank(importCustomer.getName())
+                        && !isPlaceholderCustomerName(importCustomer.getName())) {
+                    updateCustomer.setName(importCustomer.getName());
+                    existCustomer.setName(importCustomer.getName());
+                }
+                if (StrUtil.isNotBlank(importCustomer.getMobile())) {
+                    updateCustomer.setMobile(importCustomer.getMobile());
+                    existCustomer.setMobile(importCustomer.getMobile());
+                }
+                if (StrUtil.isNotBlank(importCustomer.getTelephone())) {
+                    updateCustomer.setTelephone(importCustomer.getTelephone());
+                    existCustomer.setTelephone(importCustomer.getTelephone());
+                }
+                if (StrUtil.isNotBlank(importCustomer.getWhatsapp())) {
+                    updateCustomer.setWhatsapp(importCustomer.getWhatsapp());
+                    existCustomer.setWhatsapp(importCustomer.getWhatsapp());
+                }
+                if (StrUtil.isNotBlank(importCustomer.getEmail())) {
+                    updateCustomer.setEmail(importCustomer.getEmail());
+                    existCustomer.setEmail(importCustomer.getEmail());
+                }
+                if (StrUtil.isNotBlank(importCustomer.getQq())) {
+                    updateCustomer.setQq(importCustomer.getQq());
+                }
+                if (StrUtil.isNotBlank(importCustomer.getWechat())) {
+                    updateCustomer.setWechat(importCustomer.getWechat());
+                }
+                if (importCustomer.getAreaId() != null) {
+                    updateCustomer.setAreaId(importCustomer.getAreaId());
+                }
+                if (StrUtil.isNotBlank(importCustomer.getDetailAddress())) {
+                    updateCustomer.setDetailAddress(importCustomer.getDetailAddress());
+                }
+                if (importCustomer.getIndustryId() != null) {
+                    updateCustomer.setIndustryId(importCustomer.getIndustryId());
+                }
+                if (importCustomer.getLevel() != null) {
+                    updateCustomer.setLevel(importCustomer.getLevel());
+                }
+                if (importCustomer.getSource() != null) {
+                    updateCustomer.setSource(importCustomer.getSource());
+                }
+                if (StrUtil.isNotBlank(importCustomer.getFormSource())) {
+                    updateCustomer.setFormSource(importCustomer.getFormSource());
+                }
+                if (StrUtil.isNotBlank(importCustomer.getCompanyName())) {
+                    updateCustomer.setCompanyName(importCustomer.getCompanyName());
+                }
+                if (StrUtil.isNotBlank(importCustomer.getCountryCode())) {
+                    updateCustomer.setCountryCode(importCustomer.getCountryCode());
+                }
+                if (StrUtil.isNotBlank(importCustomer.getWebsite())) {
+                    updateCustomer.setWebsite(importCustomer.getWebsite());
+                }
+                if (StrUtil.isNotBlank(importCustomer.getRemark())) {
+                    String newNote = importCustomer.getRemark().trim();
+                    String oldRemark = StrUtil.nullToEmpty(existCustomer.getRemark());
+                    if (StrUtil.isBlank(oldRemark)) {
+                        updateCustomer.setRemark(newNote);
+                        existCustomer.setRemark(newNote);
+                    } else if (!oldRemark.contains(newNote)) {
+                        String mergedRemark = StrUtil.subPre(oldRemark + "\n" + newNote, 500);
+                        updateCustomer.setRemark(mergedRemark);
+                        existCustomer.setRemark(mergedRemark);
+                    }
+                }
+                // 需求产品取并集合并（保留老客户已选产品 + 追加本次导入的新产品）
+                if (StrUtil.isNotBlank(importCustomer.getDemandProduct())) {
+                    List<Long> incomingIds = demandProductService.resolveOrCreateByText(importCustomer.getDemandProduct());
+                    if (CollUtil.isNotEmpty(incomingIds)) {
+                        Set<Long> mergedSet = new LinkedHashSet<>();
+                        if (CollUtil.isNotEmpty(existCustomer.getDemandProductIds())) {
+                            mergedSet.addAll(existCustomer.getDemandProductIds());
+                        } else if (StrUtil.isNotBlank(existCustomer.getDemandProduct())) {
+                            mergedSet.addAll(demandProductService.resolveOrCreateByText(existCustomer.getDemandProduct()));
+                        }
+                        mergedSet.addAll(incomingIds);
+                        List<Long> mergedIds = new ArrayList<>(mergedSet);
+                        String mergedNames = demandProductService.formatDisplayNames(mergedIds);
+                        updateCustomer.setDemandProductIds(mergedIds);
+                        updateCustomer.setDemandProduct(mergedNames);
+                        existCustomer.setDemandProductIds(mergedIds);
+                        existCustomer.setDemandProduct(mergedNames);
+                    }
+                }
                 if (StrUtil.isNotBlank(importCustomer.getContactLastContent())) {
                     updateCustomer.setContactLastContent(importCustomer.getContactLastContent().trim())
                             .setFollowUpStatus(true)
@@ -500,19 +710,129 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
                                 rowOwnerUserId,
                                 null));
                     }
+                    existCustomer.setOwnerUserId(rowOwnerUserId);
                 }
                 customerMapper.updateById(updateCustomer);
-                respVO.getUpdateCustomerNames().add(importCustomer.getName());
+                indexCustomerForDedup(existCustomer, existingByPhone, existingByEmail, existingByName);
+                respVO.getUpdateCustomerNames().add(existCustomer.getName());
                 // 2.2 记录操作日志
-                getSelf().importCustomerLog(updateCustomer, true);
+                getSelf().importCustomerLog(existCustomer, true);
             } catch (ServiceException ex) {
-                respVO.getFailureCustomerNames().put(importCustomer.getName(), ex.getMessage());
+                putImportFailure(respVO.getFailureCustomerNames(), importCustomer.getName(), rowNo, ex.getMessage());
             } catch (Exception ex) {
                 log.warn("[importCustomerList][导入客户({})失败]", importCustomer.getName(), ex);
-                respVO.getFailureCustomerNames().put(importCustomer.getName(), "数据格式有误，请核对字段长度与格式");
+                putImportFailure(respVO.getFailureCustomerNames(), importCustomer.getName(), rowNo, "数据格式有误，请核对字段长度与格式");
             }
-        });
+        }
         return respVO;
+    }
+
+    private static void putImportFailure(Map<String, String> failures, String name, int rowNo, String reason) {
+        String key = StrUtil.blankToDefault(StrUtil.trim(name), "第" + rowNo + "行");
+        if (failures.containsKey(key)) {
+            key = key + "（第" + rowNo + "行）";
+        }
+        failures.put(key, reason);
+    }
+
+    private static void indexCustomerForDedup(CrmCustomerDO c,
+                                              Map<String, CrmCustomerDO> byPhone,
+                                              Map<String, CrmCustomerDO> byEmail,
+                                              Map<String, CrmCustomerDO> byName) {
+        if (c == null) {
+            return;
+        }
+        for (String phoneKey : extractPhoneKeys(c.getWhatsapp(), c.getMobile(), c.getTelephone())) {
+            byPhone.putIfAbsent(phoneKey, c);
+        }
+        String emailKey = normalizeEmailKey(c.getEmail());
+        if (emailKey != null) {
+            byEmail.putIfAbsent(emailKey, c);
+        }
+        String nameKey = normalizeNameKey(c.getName());
+        if (nameKey != null) {
+            byName.putIfAbsent(nameKey, c);
+        }
+    }
+
+    private static String cleanPhoneText(String raw) {
+        String s = StrUtil.trim(raw);
+        if (s == null) {
+            return null;
+        }
+        // Excel 数字单元格有时会带 .0 后缀（如 13800138000.0），先去掉避免误变成多一位 0
+        if (s.matches("^[+]?\\d+\\.0+$")) {
+            s = s.replaceFirst("\\.0+$", "");
+        }
+        return s;
+    }
+
+    private static List<String> extractPhoneKeys(String... rawPhones) {
+        List<String> keys = new ArrayList<>();
+        if (rawPhones == null) {
+            return keys;
+        }
+        for (String raw : rawPhones) {
+            String cleaned = cleanPhoneText(raw);
+            if (StrUtil.isBlank(cleaned)) {
+                continue;
+            }
+            String digits = cleaned.replaceAll("\\D+", "");
+            // 去除国际拨号前缀 00（如 0086... -> 86...）
+            if (digits.startsWith("00") && digits.length() > 9) {
+                digits = digits.substring(2);
+            }
+            if (digits.length() >= 7 && !keys.contains(digits)) {
+                keys.add(digits);
+            }
+            // 兼容带/不带国码：中国大陆 861xxxxxxxxxx <-> 1xxxxxxxxxx；北美显式带 +1/1-/1 /001 前缀时兼容 10 位本地号
+            if (digits.length() == 13 && digits.startsWith("861")) {
+                String local = digits.substring(2);
+                if (!keys.contains(local)) {
+                    keys.add(local);
+                }
+            } else if (digits.length() == 11 && digits.startsWith("1")
+                    && (cleaned.startsWith("+1") || cleaned.startsWith("1 ")
+                    || cleaned.startsWith("1-") || cleaned.startsWith("001"))) {
+                String local = digits.substring(1);
+                if (local.length() == 10 && !keys.contains(local)) {
+                    keys.add(local);
+                }
+            }
+        }
+        return keys;
+    }
+
+    private static String firstNonBlank(String... values) {
+        if (values == null) {
+            return null;
+        }
+        for (String v : values) {
+            if (StrUtil.isNotBlank(v)) {
+                return v;
+            }
+        }
+        return null;
+    }
+
+    private static String normalizeEmailKey(String rawEmail) {
+        String e = StrUtil.trim(StrUtil.nullToEmpty(rawEmail)).toLowerCase(Locale.ROOT);
+        return e.contains("@") ? e : null;
+    }
+
+    private static String normalizeNameKey(String rawName) {
+        String n = StrUtil.trim(StrUtil.nullToEmpty(rawName)).toLowerCase(Locale.ROOT);
+        return n.isEmpty() ? null : n;
+    }
+
+    /** 判断原客户名称是否仅为占位名（空、未命名客户、或纯号码/@lid），这类情况导入有真实姓名时应自动补全 */
+    private static boolean isPlaceholderCustomerName(String rawName) {
+        String n = StrUtil.trim(StrUtil.nullToEmpty(rawName));
+        if (n.isEmpty() || "未命名客户".equals(n) || "未知客户".equals(n)) {
+            return true;
+        }
+        String stripped = n.replace("@lid", "").replaceAll("[\\s+\\-().]+", "");
+        return !stripped.isEmpty() && stripped.chars().allMatch(Character::isDigit);
     }
 
     /**

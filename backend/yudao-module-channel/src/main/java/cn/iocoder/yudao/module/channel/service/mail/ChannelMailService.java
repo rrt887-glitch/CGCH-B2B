@@ -60,6 +60,12 @@ public class ChannelMailService {
     private ChannelFileHelper fileHelper;
     @Resource
     private ApplicationEventPublisher eventPublisher;
+    @Resource
+    private cn.iocoder.yudao.module.channel.service.realtime.ChannelRealtimeService channelRealtimeService;
+
+    /** 按邮箱账号维度的同步互斥锁，防止定时任务与手动同步并发拉取同一批 UID 导致重复入库 */
+    private final java.util.concurrent.ConcurrentHashMap<Long, java.util.concurrent.locks.ReentrantLock> syncLocks =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     // ==================== 账号 ====================
 
@@ -174,6 +180,20 @@ public class ChannelMailService {
      * 调用方需已处于该账号的租户上下文中。
      */
     public int syncAccount(ChannelMailAccountDO account) {
+        java.util.concurrent.locks.ReentrantLock lock =
+                syncLocks.computeIfAbsent(account.getId(), k -> new java.util.concurrent.locks.ReentrantLock());
+        if (!lock.tryLock()) {
+            log.info("[syncAccount][{}] 已有同步任务在执行，跳过并发重入", account.getEmail());
+            return 0;
+        }
+        try {
+            return doSyncAccount(account);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private int doSyncAccount(ChannelMailAccountDO account) {
         MailClient.FetchResult fetched;
         try {
             fetched = MailClient.fetchInbox(credential(account));
@@ -317,6 +337,7 @@ public class ChannelMailService {
         if (original != null) {
             messageMapper.updateById(new ChannelMailMessageDO().setId(original.getId()).setReplied(true).setReadStatus(true));
         }
+        channelRealtimeService.mailChanged(sent.getId(), "out");
         return sent.getId();
     }
 

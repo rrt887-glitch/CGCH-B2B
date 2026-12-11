@@ -36,9 +36,13 @@ import {
   getTagList,
   updateTreeNode,
 } from '#/api/crm/cgch';
-import { getProductCategoryList } from '#/api/crm/product/category';
 import { getSimpleUserList, getUserList } from '#/api/system/user';
 import { COUNTRY_OPTIONS } from '#/views/cgch/crm/shared/countries';
+import DemandProductSelect, {
+  refreshDemandProducts,
+  resolveDemandProductNames,
+  sharedDemandProducts,
+} from '#/views/cgch/v3/crm/components/DemandProductSelect.vue';
 
 const PoolConfig = defineAsyncComponent(
   () => import('#/views/crm/customer/poolConfig/index.vue'),
@@ -55,7 +59,6 @@ const routingLoading = ref(false);
 const routingSaving = ref(false);
 const rules = ref<RoutingApi.Rule[]>([]);
 const users = ref<{ id: number; nickname: string }[]>([]);
-const productCategoryOptions = ref<{ label: string; value: string }[]>([]);
 const editingRule = ref<null | RoutingApi.Rule>(null);
 const editSources = ref<string[]>([]);
 const editHasCountry = ref(false);
@@ -63,7 +66,7 @@ const editCountryOp = ref<'in' | 'not_in'>('in');
 const editCountries = ref<string[]>([]);
 const editHasProduct = ref(false);
 const editProductOp = ref<'in' | 'not_in'>('in');
-const editProductCategories = ref<string[]>([]);
+const editProductIds = ref<number[]>([]);
 
 const splitCsv = (s?: string) => (s ? s.split(',').filter(Boolean) : []);
 const userOptions = computed(() =>
@@ -85,10 +88,14 @@ function ruleCountrySummary(r: RoutingApi.Rule) {
 }
 
 function ruleProductSummary(r: RoutingApi.Rule) {
-  if (!r.productOp || !r.productCategories) return '';
-  const cats = splitCsv(r.productCategories);
-  const opLabel = r.productOp === 'not_in' ? '不含产品' : '产品';
-  return `${opLabel}：${cats.slice(0, 3).join('、')}${cats.length > 3 ? ` 等${cats.length}类` : ''}`;
+  if (!r.productOp) return '';
+  const names =
+    Array.isArray(r.productIds) && r.productIds.length
+      ? resolveDemandProductNames(r.productIds)
+      : splitCsv(r.productCategories);
+  if (!names.length) return '';
+  const opLabel = r.productOp === 'not_in' ? '不含需求产品' : '需求产品';
+  return `${opLabel}：${names.slice(0, 3).join('、')}${names.length > 3 ? ` 等${names.length}项` : ''}`;
 }
 
 function ruleAssigneeSummary(r: RoutingApi.Rule) {
@@ -129,23 +136,14 @@ async function resolveMissingAssignees(rules: RoutingApi.Rule[]) {
 async function loadRouting() {
   routingLoading.value = true;
   try {
-    const [uList, rList, cats] = await Promise.all([
+    const [uList, rList] = await Promise.all([
       getSimpleUserList().catch(() => []),
       getRoutingRules().catch(() => []),
-      getProductCategoryList().catch(() => []),
+      refreshDemandProducts(),
     ]);
     users.value = (uList as any[]) || [];
     rules.value = rList || [];
     if (rules.value.length) await resolveMissingAssignees(rules.value);
-    const seen = new Set<string>();
-    productCategoryOptions.value = (cats || [])
-      .map((c: any) => String(c?.name || '').trim())
-      .filter((name: string) => {
-        if (!name || seen.has(name)) return false;
-        seen.add(name);
-        return true;
-      })
-      .map((name: string) => ({ label: name, value: name }));
   } finally {
     routingLoading.value = false;
   }
@@ -162,6 +160,7 @@ function startEditRule(r?: RoutingApi.Rule) {
         countries: '',
         productOp: '',
         productCategories: '',
+        productIds: [],
         assigneeIds: [],
         sort: rules.value.length,
       };
@@ -172,7 +171,16 @@ function startEditRule(r?: RoutingApi.Rule) {
   editCountries.value = splitCsv(copy.countries);
   editHasProduct.value = Boolean(copy.productOp);
   editProductOp.value = copy.productOp === 'not_in' ? 'not_in' : 'in';
-  editProductCategories.value = splitCsv(copy.productCategories);
+  editProductIds.value =
+    Array.isArray(copy.productIds) && copy.productIds.length
+      ? [...copy.productIds]
+      : splitCsv(copy.productCategories)
+          .map((name) =>
+            sharedDemandProducts.value.find(
+              (p) => p.name.trim().toLowerCase() === name.trim().toLowerCase(),
+            )?.id,
+          )
+          .filter((id): id is number => Boolean(id));
 }
 
 /** 接单业务员必填：没选就置灰保存按钮，而不是点了才提示（ROUTING-01） */
@@ -181,7 +189,7 @@ const canSaveRule = computed(() => {
   if (!r) return false;
   if (!r.assigneeIds?.length) return false;
   if (editHasCountry.value && !editCountries.value.length) return false;
-  if (editHasProduct.value && !editProductCategories.value.some((s) => s.trim())) return false;
+  if (editHasProduct.value && !editProductIds.value.length) return false;
   return true;
 });
 
@@ -195,9 +203,8 @@ async function handleSaveRule() {
     message.warning('请选择适用国家，或关闭国家筛选条件');
     return;
   }
-  const cleanedProducts = editProductCategories.value.map((s) => s.trim()).filter(Boolean);
-  if (editHasProduct.value && !cleanedProducts.length) {
-    message.warning('请选择或输入产品分类，或关闭产品分类条件');
+  if (editHasProduct.value && !editProductIds.value.length) {
+    message.warning('请选择需求产品，或关闭需求产品条件');
     return;
   }
   routingSaving.value = true;
@@ -208,7 +215,10 @@ async function handleSaveRule() {
       countryOp: editHasCountry.value ? editCountryOp.value : '',
       countries: editHasCountry.value ? editCountries.value.join(',') : '',
       productOp: editHasProduct.value ? editProductOp.value : '',
-      productCategories: editHasProduct.value ? cleanedProducts.join(',') : '',
+      productIds: editHasProduct.value ? editProductIds.value : [],
+      productCategories: editHasProduct.value
+        ? resolveDemandProductNames(editProductIds.value).join(',')
+        : '',
     });
     message.success('询盘分流规则已保存');
     editingRule.value = null;
@@ -469,7 +479,7 @@ onMounted(() => {
           <div class="rounded-xl bg-white p-3">
             <div class="mb-1.5 flex items-center justify-between">
               <span class="text-[12px] font-semibold text-[#1D1D1F]">
-                ③ 按产品分类过滤（可选）
+                ③ 按需求产品过滤（可选）
               </span>
               <Switch v-model:checked="editHasProduct" size="small" />
             </div>
@@ -482,17 +492,15 @@ onMounted(() => {
                   { value: 'not_in', label: '排除产品' },
                 ]"
               />
-              <Select
-                v-model:value="editProductCategories"
-                mode="tags"
-                :token-separators="[',', '，']"
-                placeholder="选择分类或直接输入产品词按回车（如：生发帽、美容仪）"
-                :options="productCategoryOptions"
-                class="flex-1"
-              />
+              <div class="flex-1">
+                <DemandProductSelect
+                  v-model="editProductIds"
+                  placeholder="搜索或选择需求产品（命中任意一个即生效）"
+                />
+              </div>
             </div>
             <div v-else class="text-[11.5px] text-[#86868B]">
-              不限制产品分类，所有询盘产品均适用
+              不限制需求产品，所有询盘产品均适用
             </div>
           </div>
 

@@ -46,7 +46,7 @@ public class ChannelSocialApiController {
         return success(channelSocialApiService.startConnect(getLoginUserId(), platform));
     }
 
-    @GetMapping("/callback")
+    @GetMapping(value = "/callback", produces = "text/html;charset=UTF-8")
     @PermitAll
     @TenantIgnore
     @Operation(summary = "Facebook 授权回调")
@@ -72,11 +72,11 @@ public class ChannelSocialApiController {
             }
         }
         // error / error_description 来自未认证 query 参数，必须转义后再拼 HTML，避免反射型 XSS
-        title = org.springframework.web.util.HtmlUtils.htmlEscape(title);
-        detail = org.springframework.web.util.HtmlUtils.htmlEscape(detail);
-        return "<!doctype html><html lang=\"zh\"><head><meta charset=\"utf-8\"><title>" + title
+        String safeTitle = org.springframework.web.util.HtmlUtils.htmlEscape(title == null ? "" : title);
+        String safeDetail = org.springframework.web.util.HtmlUtils.htmlEscape(detail == null ? "" : detail);
+        return "<!doctype html><html lang=\"zh\"><head><meta charset=\"utf-8\"><title>" + safeTitle
                 + "</title></head><body style=\"font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;padding:48px;text-align:center\">"
-                + "<h2>" + title + "</h2><p style=\"color:#6e6e73\">" + detail + "</p>"
+                + "<h2>" + safeTitle + "</h2><p style=\"color:#6e6e73\">" + safeDetail + "</p>"
                 + "<p><a href=\"/v3/channel\">返回渠道页</a></p>"
                 + "<script>setTimeout(function(){location.href='/v3/channel'},2500)</script>"
                 + "</body></html>";
@@ -108,8 +108,8 @@ public class ChannelSocialApiController {
     }
 
     @PostMapping("/bind")
-    @Operation(summary = "手动绑定一个 SocialAPI 账号（调试用）")
-    @PreAuthorize("@ss.hasPermission('channel:wa-account:create')")
+    @Operation(summary = "手动绑定一个 SocialAPI 账号（仅平台超管调试用）")
+    @PreAuthorize("@ss.hasRole('super_admin')")
     public CommonResult<Long> bind(@RequestParam("accountId") String accountId) {
         return success(channelSocialApiService.bindAccount(accountId, getLoginUserId()));
     }

@@ -79,6 +79,8 @@ async function saveToCrm(item: ContactCardItem, idx: number) {
     const phone = item.phones[0]?.phone || (item.phones[0]?.waId ? `+${item.phones[0].waId}` : undefined);
     await createCustomer({
       name: item.name,
+      companyName: item.org || undefined,
+      whatsapp: phone,
       mobile: phone,
       email: item.email,
       remark: item.org ? `来自 WhatsApp 推荐名片（${item.org}）` : '来自 WhatsApp 推荐名片',

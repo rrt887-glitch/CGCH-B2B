@@ -340,10 +340,14 @@ async function promoteSingleClue(
       targetOwnerId > 0 &&
       targetOwnerId !== myUserId.value
     ) {
-      await transferCustomer({
-        id: customerId,
-        newOwnerUserId: targetOwnerId,
-      } as any).catch(() => undefined);
+      try {
+        await transferCustomer({
+          id: customerId,
+          newOwnerUserId: targetOwnerId,
+        } as any);
+      } catch {
+        message.warning('客户已立项创建，但自动转交负责人失败（当前仍归属您名下），请稍后手动转交');
+      }
     }
   }
   return customerId;
@@ -939,10 +943,10 @@ defineExpose({ reload: loadTriage });
                   </span>
 
                   <span
-                    v-if="parseDealBoard(item.remark).productQty"
+                    v-if="(item as any).demandProduct || parseDealBoard(item.remark).productQty"
                     class="td-ai-tag td-ai-tag--blue"
                   >
-                    📦 识别产品：{{ parseDealBoard(item.remark).productQty }}
+                    📦 识别产品：{{ (item as any).demandProduct || parseDealBoard(item.remark).productQty }}
                   </span>
 
                   <span

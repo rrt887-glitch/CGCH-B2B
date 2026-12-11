@@ -12,13 +12,16 @@ import { IconifyIcon } from '@vben/icons';
 import { Button, Empty, Input, message, Popconfirm, Select, Switch } from 'ant-design-vue';
 
 import { deleteRoutingRule, getRoutingRules, ROUTING_SOURCES, saveRoutingRule, setRoutingRuleEnabled } from '#/api/channel/routing';
-import { getProductCategoryList } from '#/api/crm/product/category';
 import { getSimpleUserList } from '#/api/system/user';
 import { COUNTRY_OPTIONS } from '#/views/cgch/crm/shared/countries';
+import DemandProductSelect, {
+  refreshDemandProducts,
+  resolveDemandProductNames,
+  sharedDemandProducts,
+} from '#/views/cgch/v3/crm/components/DemandProductSelect.vue';
 
 const rules = ref<RoutingApi.Rule[]>([]);
 const users = ref<{ id: number; nickname: string }[]>([]);
-const productCategoryOptions = ref<{ label: string; value: string }[]>([]);
 const current = ref<null | RoutingApi.Rule>(null);
 const saving = ref(false);
 
@@ -36,7 +39,7 @@ const countryOp = ref<'in' | 'not_in'>('in');
 const countries = ref<string[]>([]);
 const hasProduct = ref(false);
 const productOp = ref<'in' | 'not_in'>('in');
-const productCategories = ref<string[]>([]);
+const productIds = ref<number[]>([]);
 
 async function load() {
   rules.value = await getRoutingRules();
@@ -53,6 +56,7 @@ function edit(r?: RoutingApi.Rule) {
         countries: '',
         productOp: '',
         productCategories: '',
+        productIds: [],
         assigneeIds: [],
         sort: rules.value.length,
       };
@@ -63,15 +67,23 @@ function edit(r?: RoutingApi.Rule) {
   countries.value = split(v.countries);
   hasProduct.value = !!v.productOp;
   productOp.value = v.productOp === 'not_in' ? 'not_in' : 'in';
-  productCategories.value = split(v.productCategories);
+  productIds.value =
+    Array.isArray(v.productIds) && v.productIds.length
+      ? [...v.productIds]
+      : split(v.productCategories)
+          .map((name) =>
+            sharedDemandProducts.value.find(
+              (p) => p.name.trim().toLowerCase() === name.trim().toLowerCase(),
+            )?.id,
+          )
+          .filter((id): id is number => Boolean(id));
 }
 
 async function save() {
   const v = current.value!;
   if (!v.assigneeIds.length) return message.warning('请选择负责人');
   if (hasCountry.value && !countries.value.length) return message.warning('请选择客户国家');
-  const cleanedProducts = productCategories.value.map((s) => s.trim()).filter(Boolean);
-  if (hasProduct.value && !cleanedProducts.length) return message.warning('请选择或输入产品分类');
+  if (hasProduct.value && !productIds.value.length) return message.warning('请选择需求产品');
   saving.value = true;
   try {
     const id = await saveRoutingRule({
@@ -80,7 +92,10 @@ async function save() {
       countryOp: hasCountry.value ? countryOp.value : '',
       countries: hasCountry.value ? countries.value.join(',') : '',
       productOp: hasProduct.value ? productOp.value : '',
-      productCategories: hasProduct.value ? cleanedProducts.join(',') : '',
+      productIds: hasProduct.value ? productIds.value : [],
+      productCategories: hasProduct.value
+        ? resolveDemandProductNames(productIds.value).join(',')
+        : '',
     });
     message.success('已保存');
     await load();
@@ -103,20 +118,11 @@ async function remove(r: RoutingApi.Rule) {
 }
 
 onMounted(async () => {
-  const [userList, cats] = await Promise.all([
+  const [userList] = await Promise.all([
     getSimpleUserList().catch(() => []),
-    getProductCategoryList().catch(() => []),
+    refreshDemandProducts(),
   ]);
   users.value = userList as any;
-  const seen = new Set<string>();
-  productCategoryOptions.value = (cats || [])
-    .map((c: any) => String(c?.name || '').trim())
-    .filter((name: string) => {
-      if (!name || seen.has(name)) return false;
-      seen.add(name);
-      return true;
-    })
-    .map((name: string) => ({ label: name, value: name }));
   await load();
   if (rules.value[0]) edit(rules.value[0]);
 });
@@ -126,7 +132,7 @@ onMounted(async () => {
   <div class="rt">
     <h2 class="m-0 text-xl font-bold text-gray-900">消息分流设置</h2>
     <p class="mb-4 mt-1 text-sm text-gray-500">
-      按渠道、客户国家与产品分类，把新询盘自动分配给对应负责人；已被转派的客户，将不再执行任何自动分配规则
+      按渠道、客户国家与需求产品，把新询盘自动分配给对应负责人；已被转派的客户，将不再执行任何自动分配规则
     </p>
 
     <div class="rt__wrap">
@@ -211,32 +217,30 @@ onMounted(async () => {
 
               <div v-if="hasProduct">
                 <div class="flex flex-wrap items-center gap-2">
-                  <span class="rt__field">产品分类</span>
+                  <span class="rt__field">需求产品</span>
                   <Select
                     v-model:value="productOp"
                     class="w-24"
                     :options="[{ value: 'in', label: '包含' }, { value: 'not_in', label: '不包含' }]"
                   />
-                  <Select
-                    v-model:value="productCategories"
-                    mode="tags"
-                    :token-separators="[',', '，']"
-                    class="min-w-[240px] flex-1"
-                    placeholder="选择产品分类或直接输入关键词按回车（如：生发帽、美容仪）"
-                    :options="productCategoryOptions"
-                  />
+                  <div class="min-w-[240px] flex-1">
+                    <DemandProductSelect
+                      v-model="productIds"
+                      placeholder="搜索或选择需求产品（命中任意一个即生效）"
+                    />
+                  </div>
                   <Button
                     type="text"
                     size="small"
                     class="text-gray-400"
-                    aria-label="移除产品分类条件"
-                    title="移除产品分类条件"
+                    aria-label="移除需求产品条件"
+                    title="移除需求产品条件"
                     @click="hasProduct = false"
                   >
                     <IconifyIcon icon="lucide:trash-2" class="size-4" />
                   </Button>
                 </div>
-                <div class="mt-1 text-xs text-gray-400">匹配询盘原文、邮件主题及平台询盘产品名称（不区分大小写，命中任一分类即生效）</div>
+                <div class="mt-1 text-xs text-gray-400">与「设置 → 需求产品选项」共享同一份列表，多选按命中任意一个处理；产品改名后自动同步</div>
               </div>
 
               <div v-if="!hasCountry || !hasProduct" class="flex flex-wrap items-center gap-3">
@@ -256,7 +260,7 @@ onMounted(async () => {
                   class="px-0 text-sm text-[#0071E3]"
                   @click="hasProduct = true"
                 >
-                  <IconifyIcon icon="lucide:plus" class="mr-1 inline size-3.5" />添加产品分类
+                  <IconifyIcon icon="lucide:plus" class="mr-1 inline size-3.5" />添加需求产品
                 </Button>
               </div>
             </div>

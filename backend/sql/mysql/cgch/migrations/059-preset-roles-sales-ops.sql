@@ -125,7 +125,7 @@ WITH RECURSIVE target_menus AS (
        'crm:contact:query', 'crm:contact:create', 'crm:contact:update',
        'crm:product:query', 'crm:product-category:query',
        'channel:wa-message:query',
-       'channel:wa-account:create', 'channel:wa-account:update', 'channel:wa-account:delete',
+       'channel:wa-account:query', 'channel:wa-account:create', 'channel:wa-account:update', 'channel:wa-account:delete',
        'channel:mail-message:query',
        'channel:quick-reply:manage'
      )

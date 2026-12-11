@@ -146,6 +146,14 @@ public class PermissionServiceImpl implements PermissionService {
             allEntries = true) // allEntries 清空所有缓存，主要一次更新涉及到的 menuIds 较多，反倒批量会更快
     })
     public void assignRoleMenu(Long roleId, Set<Long> menuIds) {
+        // 租户管理员/超管内置角色的菜单受平台套餐管控，非平台运营禁止直接篡改
+        RoleDO targetRole = roleService.getRole(roleId);
+        if (targetRole != null
+                && (RoleCodeEnum.isSuperAdmin(targetRole.getCode())
+                || RoleCodeEnum.TENANT_ADMIN.getCode().equals(targetRole.getCode()))
+                && !isPlatformOperator()) {
+            throw exception(USER_ROLE_ADMIN_ONLY_PLATFORM);
+        }
         // 获得角色拥有菜单编号
         Set<Long> dbMenuIds = convertSet(roleMenuMapper.selectListByRoleId(roleId), RoleMenuDO::getMenuId);
         // 计算新增和删除的菜单编号
@@ -211,7 +219,10 @@ public class PermissionServiceImpl implements PermissionService {
 
     @Override
     @DSTransactional // 多数据源，使用 @DSTransactional 保证本地事务，以及数据源的切换
-    @CacheEvict(value = RedisKeyConstants.USER_ROLE_ID_LIST, key = "#userId")
+    @Caching(evict = {
+            @CacheEvict(value = RedisKeyConstants.USER_ROLE_ID_LIST, key = "#userId"),
+            @CacheEvict(value = RedisKeyConstants.AUTH_PERMISSION_SNAPSHOT, allEntries = true)
+    })
     public void assignUserRole(Long userId, Set<Long> roleIds) {
         // 只能给本公司的账号分配本公司的角色（角色、账号都按租户隔离，查不到说明不属于当前公司）
         if (DataPermissionUtils.executeIgnore(() -> userService.getUser(userId)) == null) {
@@ -222,15 +233,18 @@ public class PermissionServiceImpl implements PermissionService {
         if (!wanted.isEmpty() && wantedRoles.size() != wanted.size()) {
             throw exception(USER_ROLE_NOT_IN_TENANT);
         }
-        // 「管理员」只能由平台授予：客户公司自己只能添加成员（运营可经「进入客户后台」代为创建）
-        boolean assignsAdmin = wantedRoles.stream().anyMatch(r -> RoleCodeEnum.isSuperAdmin(r.getCode())
-                || RoleCodeEnum.TENANT_ADMIN.getCode().equals(r.getCode()));
-        if (assignsAdmin && !isPlatformOperator()) {
-            throw exception(USER_ROLE_ADMIN_ONLY_PLATFORM);
-        }
-        // 获得角色拥有角色编号
+        // 获得用户当前拥有的角色编号
         Set<Long> dbRoleIds = convertSet(userRoleMapper.selectListByUserId(userId),
                 UserRoleDO::getRoleId);
+        // 「管理员」角色只能由平台授予或调整：非平台运营既不能授予管理员，也不能移除已有管理员身份
+        boolean assignsAdmin = wantedRoles.stream().anyMatch(r -> RoleCodeEnum.isSuperAdmin(r.getCode())
+                || RoleCodeEnum.TENANT_ADMIN.getCode().equals(r.getCode()));
+        List<RoleDO> currentRoles = dbRoleIds.isEmpty() ? Collections.emptyList() : roleService.getRoleList(dbRoleIds);
+        boolean currentlyAdmin = currentRoles.stream().anyMatch(r -> RoleCodeEnum.isSuperAdmin(r.getCode())
+                || RoleCodeEnum.TENANT_ADMIN.getCode().equals(r.getCode()));
+        if ((assignsAdmin || currentlyAdmin) && !isPlatformOperator()) {
+            throw exception(USER_ROLE_ADMIN_ONLY_PLATFORM);
+        }
         // 计算新增和删除的角色编号
         Set<Long> roleIdList = CollUtil.emptyIfNull(roleIds);
         Collection<Long> createRoleIds = CollUtil.subtract(roleIdList, dbRoleIds);

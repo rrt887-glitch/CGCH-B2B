@@ -76,6 +76,11 @@ import {
   levelLabel,
   sourceLabel,
 } from '#/views/cgch/v3/crm/components/shared';
+import DemandProductSelect, {
+  refreshDemandProducts,
+  resolveDemandProductNames,
+  sharedDemandProducts,
+} from '#/views/cgch/v3/crm/components/DemandProductSelect.vue';
 
 import SettingsView from '../settings.vue';
 import {
@@ -239,11 +244,18 @@ const sourceOptions = computed(() =>
 );
 const demandProductOptions = computed(() => {
   const set = new Set<string>();
-  for (const c of allCustomers.value) {
-    const p = String(c.demandProduct || c._board?.productQty || '').trim();
-    if (p) set.add(p);
+  for (const item of sharedDemandProducts.value) {
+    if (item.status === 0 && item.name?.trim()) set.add(item.name.trim());
   }
-  return [...set].slice(0, 40).map((value) => ({ value }));
+  for (const c of allCustomers.value) {
+    const raw = String(c.demandProduct || c._board?.productQty || '').trim();
+    if (!raw) continue;
+    for (const part of raw.split(/[,，、;；]+/)) {
+      const p = part.trim();
+      if (p) set.add(p);
+    }
+  }
+  return [...set].slice(0, 60).map((value) => ({ value }));
 });
 const formSourceOptions = computed(() => {
   const set = new Set<string>();
@@ -321,7 +333,7 @@ const newCustForm = reactive({
   email: '',
   ownerUserId: undefined as number | undefined,
   amount: undefined as number | undefined,
-  demandProduct: '',
+  demandProductIds: [] as number[],
   source: undefined as number | undefined,
   formSource: '',
   level: undefined as number | undefined,
@@ -511,11 +523,12 @@ const filteredCustomers = computed(() => {
 
   const pq = filterProduct.value.trim().toLowerCase();
   if (pq) {
-    list = list.filter((c) =>
-      [c.demandProduct, c._board?.productQty]
-        .filter(Boolean)
-        .some((v) => String(v).toLowerCase().includes(pq)),
-    );
+    list = list.filter((c) => {
+      const effectiveProduct = String(
+        c.demandProduct || c._board?.productQty || '',
+      ).toLowerCase();
+      return effectiveProduct.includes(pq);
+    });
   }
 
   if (filterDateRange.value?.[0] && filterDateRange.value?.[1]) {
@@ -813,6 +826,7 @@ async function loadTaxonomyAndUsers() {
   const [tList, uList] = await Promise.all([
     getTagList().catch(() => []),
     getSimpleUserList().catch(() => []),
+    refreshDemandProducts(),
   ]);
   tags.value = tList || [];
   simpleUsers.value = (uList as any[]) || [];
@@ -1131,7 +1145,9 @@ async function doCreateCustomer() {
         countryCode: newCustForm.countryCode,
         whatsapp: newCustForm.whatsapp.trim() || undefined,
         email: newCustForm.email.trim() || undefined,
-        demandProduct: newCustForm.demandProduct.trim() || undefined,
+        demandProductIds: [...newCustForm.demandProductIds],
+        demandProduct:
+          resolveDemandProductNames(newCustForm.demandProductIds).join('、') || undefined,
         source: newCustForm.source,
         formSource: newCustForm.formSource.trim() || undefined,
         level: newCustForm.level,
@@ -1141,17 +1157,26 @@ async function doCreateCustomer() {
       },
     );
     const createdId: any = await createCustomer(payload as any);
+    let transferFailed = false;
     if (
       typeof createdId === 'number' &&
       createdId > 0 &&
       targetOwner !== myUserId.value
     ) {
-      await transferCustomer({
-        id: createdId,
-        newOwnerUserId: targetOwner,
-      } as any).catch(() => undefined);
+      try {
+        await transferCustomer({
+          id: createdId,
+          newOwnerUserId: targetOwner,
+        } as any);
+      } catch {
+        transferFailed = true;
+      }
     }
-    message.success('新客户已建档至「1. 新询盘」');
+    if (transferFailed) {
+      message.warning('新客户已建档，但自动指派负责人失败（当前归属您名下），请稍后手动转交');
+    } else {
+      message.success('新客户已建档至「1. 新询盘」');
+    }
     createOpen.value = false;
     Object.assign(newCustForm, {
       name: '',
@@ -1161,7 +1186,7 @@ async function doCreateCustomer() {
       email: '',
       ownerUserId: userStore.userInfo?.id,
       amount: undefined,
-      demandProduct: '',
+      demandProductIds: [],
       source: undefined,
       formSource: '',
       level: undefined,
@@ -1321,10 +1346,10 @@ async function handleDoImport() {
     importOpen.value = false;
     importFile.value = undefined;
     importFileList.value = [];
-    await loadPipeline();
+    await Promise.all([loadPipeline(), refreshDemandProducts(true)]);
     if (failures.length) {
       Modal.warning({
-        title: `导入完成：新增 ${created}、更新 ${updated}、失败 ${failures.length}`,
+        title: `导入完成：新增 ${created}、合并更新 ${updated}、跳过/失败 ${failures.length}`,
         content: h(
           'div',
           {
@@ -1332,7 +1357,7 @@ async function handleDoImport() {
               'max-height: 260px; overflow: auto; font-size: 12.5px; line-height: 1.6;',
           },
           [
-            h('div', `失败 ${failures.length} 条：`),
+            h('div', `跳过/失败 ${failures.length} 条：`),
             h(
               'ul',
               { style: 'margin: 4px 0 0; padding-left: 18px;' },
@@ -1356,6 +1381,9 @@ async function handleDoImport() {
 }
 
 async function handleExportCustomers() {
+  if (activeStage.value === 'archived') {
+    message.info('已暂缓筛选将按常规条件导出（如需仅导出已暂缓客户请先在表格查看）');
+  }
   const sceneType =
     sceneScope.value === 'mine' ? 1 : sceneScope.value === 'sub' ? 3 : undefined;
   const data = await exportCustomer({
@@ -1373,6 +1401,7 @@ async function handleExportCustomers() {
         : undefined,
     name: keyword.value.trim() || undefined,
     starred: quickChip.value === 'starred' ? true : undefined,
+    contactStatus: quickChip.value === 'due' ? 1 : undefined,
     tagId: filterTagId.value,
   });
   downloadFileFromBlobPart({ fileName: '客户列表.xlsx', source: data });
@@ -3109,11 +3138,9 @@ onBeforeUnmount(() => {
         </div>
         <div>
           <label class="wb-modal-lbl">需求产品</label>
-          <Input
-            v-model:value="newCustForm.demandProduct"
-            aria-label="需求产品"
-            :maxlength="255"
-            placeholder="如：激光生发帽 T1 / OEM 定制"
+          <DemandProductSelect
+            v-model="newCustForm.demandProductIds"
+            placeholder="搜索或选择需求产品"
           />
         </div>
         <div>
@@ -3252,9 +3279,9 @@ onBeforeUnmount(() => {
               <span>选择 Excel 文件（.xlsx / .xls）</span>
             </button>
           </Upload>
-          <label class="mt-1 flex cursor-pointer items-center gap-2 text-[12.5px] text-[#3A3A3C]">
-            <input v-model="importUpdate" type="checkbox" />
-            <span>遇到已存在的同名客户时覆盖更新（不勾选则自动跳过防重）</span>
+          <label class="mt-1 flex cursor-pointer items-start gap-2 text-[12.5px] leading-snug text-[#3A3A3C]">
+            <input v-model="importUpdate" type="checkbox" class="mt-0.5 shrink-0" />
+            <span>遇到重复客户时合并补全资料（按电话 / WhatsApp / 邮箱 / 客户名自动判重，空白列不覆盖原资料；不勾选则自动跳过防重）</span>
           </label>
         </div>
       </div>

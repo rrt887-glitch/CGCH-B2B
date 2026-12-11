@@ -83,6 +83,9 @@ import {
   stageLabel,
   stageOptions,
 } from '#/views/cgch/v3/crm/components/shared';
+import DemandProductSelect, {
+  resolveDemandProductNames,
+} from '#/views/cgch/v3/crm/components/DemandProductSelect.vue';
 import { normalizePhoneKeyword } from '#/utils/phone-keyword';
 import { countryName } from '#/views/cgch/crm/shared/countries';
 import {
@@ -478,17 +481,22 @@ async function retryOpenConversation() {
 
 async function refreshCurrent() {
   if (!current.value) return;
+  const targetId = current.value.id;
+  const seq = openSeq;
   const [latest, evs] = await Promise.all([
-    getWaMessages(current.value.id),
-    getWaConversationEvents(current.value.id).catch(() => events.value),
+    getWaMessages(targetId),
+    getWaConversationEvents(targetId).catch(() => events.value),
   ]);
+  if (seq !== openSeq || current.value?.id !== targetId) return;
   const grew =
     latest.length !== messages.value.length ||
     latest.at(-1)?.status !== messages.value.at(-1)?.status ||
     evs.length !== events.value.length;
   messages.value = latest;
   events.value = evs;
-  current.value = await getWaConversation(current.value.id);
+  const freshConv = await getWaConversation(targetId);
+  if (seq !== openSeq || current.value?.id !== targetId) return;
+  current.value = freshConv;
   if (grew) await scrollBottom();
 }
 
@@ -513,16 +521,14 @@ watch(
 );
 
 let timer: ReturnType<typeof setTimeout> | undefined;
+let realtimeTimer: ReturnType<typeof setTimeout> | undefined;
 let stopRealtime: (() => void) | undefined;
-let refreshQueued = false;
 /** 收到推送：合并 300 毫秒内的多条，刷新列表；是当前会话就刷新消息 */
 function onRealtime(e: { channel: string; refId: number }) {
   if (e.channel !== 'whatsapp') return;
-  const isCurrent = current.value?.id === e.refId;
-  if (refreshQueued && !isCurrent) return;
-  refreshQueued = true;
-  setTimeout(() => {
-    refreshQueued = false;
+  if (realtimeTimer) return;
+  realtimeTimer = setTimeout(() => {
+    realtimeTimer = undefined;
     loadConversations(true);
     if (current.value) refreshCurrent();
   }, 300);
@@ -699,6 +705,10 @@ onMounted(async () => {
 });
 onBeforeUnmount(() => {
   if (timer) clearTimeout(timer);
+  if (realtimeTimer) {
+    clearTimeout(realtimeTimer);
+    realtimeTimer = undefined;
+  }
   if (clockTimer) clearInterval(clockTimer);
   if (liveDownTimer) {
     clearTimeout(liveDownTimer);
@@ -834,6 +844,7 @@ const imBoardForm = reactive({
   currency: 'USD' as CurrencyCode,
   amount: undefined as number | undefined,
   productQty: '',
+  demandProductIds: [] as number[],
   quoteTerms: '',
   sampleInfo: '',
 });
@@ -844,6 +855,9 @@ function openImBoardEdit(open: boolean) {
     imBoardForm.currency = b.currency || 'USD';
     imBoardForm.amount = b.amount;
     imBoardForm.productQty = (customer.value as any).demandProduct || b.productQty || '';
+    imBoardForm.demandProductIds = Array.isArray((customer.value as any).demandProductIds)
+      ? [...(customer.value as any).demandProductIds]
+      : [];
     imBoardForm.quoteTerms = b.quoteTerms || '';
     imBoardForm.sampleInfo = b.sampleInfo || '';
   }
@@ -852,10 +866,21 @@ async function saveImBoard() {
   if (!customer.value?.id) return;
   imBoardSaving.value = true;
   try {
+    const prevIds: number[] = Array.isArray((customer.value as any).demandProductIds)
+      ? (customer.value as any).demandProductIds
+      : [];
+    const nextIds = [...imBoardForm.demandProductIds];
+    const resolvedProductText =
+      nextIds.length > 0
+        ? resolveDemandProductNames(nextIds).join('、')
+        : prevIds.length > 0
+          ? ''
+          : imBoardForm.productQty;
+    (customer.value as any).demandProductIds = nextIds;
     await saveCustomerDealBoard(customer.value as any, {
       currency: imBoardForm.currency,
       amount: imBoardForm.amount ?? undefined,
-      productQty: imBoardForm.productQty,
+      productQty: resolvedProductText,
       quoteTerms: imBoardForm.quoteTerms,
       sampleInfo: imBoardForm.sampleInfo,
     });
@@ -2416,7 +2441,7 @@ const MEDIA_LABEL: Record<string, string> = {
   sticker: '表情',
 };
 const initials = (c: ChannelWaApi.Conversation) => {
-  const raw = (c.remarkName || c.customerName || c.profileName || c.waId || '?').trim();
+  const raw = (c.remarkName || cleanText(c.profileName) || c.customerName || c.waId || '?').trim();
   const ch = raw.replace(/^[+\s]+/, '').slice(0, 1);
   return (ch || '?').toUpperCase();
 };
@@ -2770,7 +2795,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
             <div
               v-for="c in conversations"
               :key="c.id"
-              :aria-label="`打开会话 ${c.remarkName || c.customerName || contact(c)}`"
+              :aria-label="`打开会话 ${c.remarkName || cleanText(c.profileName) || c.customerName || contact(c)}`"
               class="im-contact flex cursor-pointer items-start gap-3"
               :class="{ 'im-selected': current?.id === c.id }"
               role="option"
@@ -2808,7 +2833,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                       v-if="c.group"
                       icon="lucide:users"
                       class="mr-1 inline size-3.5 align-[-2px] text-[#6E6E73]"
-                    />{{ cleanText(c.remarkName || c.customerName || contact(c)) }}
+                    />{{ cleanText(c.remarkName || cleanText(c.profileName) || c.customerName || contact(c)) }}
                   </span>
                   <span
                     class="shrink-0 text-[11.5px] tabular-nums"
@@ -4462,10 +4487,10 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                         class="flex-1"
                       />
                     </div>
-                    <Input
-                      v-model:value="imBoardForm.productQty"
+                    <DemandProductSelect
+                      v-model="imBoardForm.demandProductIds"
                       size="small"
-                      placeholder="需求产品，如：激光生发帽 T1 500台"
+                      placeholder="搜索或选择需求产品"
                     />
                     <Input
                       v-model:value="imBoardForm.quoteTerms"
