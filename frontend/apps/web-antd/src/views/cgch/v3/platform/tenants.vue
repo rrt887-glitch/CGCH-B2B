@@ -14,7 +14,7 @@ import type {
 
 import { onMounted, reactive, ref } from 'vue';
 
-import { Button, DatePicker, Form, FormItem, Input, InputNumber, InputPassword, message, Modal, Select, Switch, Table, Tag } from 'ant-design-vue';
+import { Alert, Button, DatePicker, Form, FormItem, Input, InputNumber, InputPassword, message, Modal, Select, Switch, Table, Tag } from 'ant-design-vue';
 import dayjs from 'dayjs';
 
 import {
@@ -45,11 +45,15 @@ const page = reactive({ no: 1, size: 20 });
 const keyword = ref('');
 const loading = ref(false);
 const packages = ref<{ id: number; name: string }[]>([]);
+// 到期提醒：30 天内到期（未到期）的客户数，以及当前是否只看即将到期
+const expiringDays = ref<number | undefined>();
+const expiringSoonTotal = ref(0);
+const EXPIRING_DAYS = 30;
 
 async function load() {
   loading.value = true;
   try {
-    const r = await getTenantConsolePage({ pageNo: page.no, pageSize: page.size, name: keyword.value.trim() || undefined });
+    const r = await getTenantConsolePage({ pageNo: page.no, pageSize: page.size, name: keyword.value.trim() || undefined, expiringDays: expiringDays.value });
     rows.value = r.list ?? [];
     total.value = r.total ?? 0;
   } finally {
@@ -59,6 +63,33 @@ async function load() {
 
 function expired(row: any) {
   return row.expireTime && dayjs(row.expireTime).isBefore(dayjs());
+}
+
+/** 距到期天数（未到期时为正数） */
+function daysToExpire(row: any): number | null {
+  if (!row.expireTime) return null;
+  return dayjs(row.expireTime).endOf('day').diff(dayjs(), 'day');
+}
+
+/** 30 天内到期（提醒用） */
+function expiringSoon(row: any): boolean {
+  const d = daysToExpire(row);
+  return d !== null && d >= 0 && d <= EXPIRING_DAYS;
+}
+
+async function loadExpiringSoonTotal() {
+  try {
+    const r = await getTenantConsolePage({ pageNo: 1, pageSize: 1, expiringDays: EXPIRING_DAYS });
+    expiringSoonTotal.value = r.total ?? 0;
+  } catch {
+    expiringSoonTotal.value = 0;
+  }
+}
+
+function toggleExpiringSoon() {
+  expiringDays.value = expiringDays.value ? undefined : EXPIRING_DAYS;
+  page.no = 1;
+  load();
 }
 
 // ===== 开户 / 修改 =====
@@ -287,7 +318,7 @@ const columns = [
 
 onMounted(async () => {
   packages.value = (await getTenantPackageSimpleList().catch(() => [])) ?? [];
-  await load();
+  await Promise.all([load(), loadExpiringSoonTotal()]);
 });
 </script>
 
@@ -301,9 +332,18 @@ onMounted(async () => {
         </p>
       </div>
       <Input.Search v-model:value="keyword" allow-clear placeholder="搜索客户名称" class="w-full sm:w-56" @search="page.no = 1; load()" />
+      <Button :type="expiringDays ? 'primary' : 'default'" @click="toggleExpiringSoon">{{ EXPIRING_DAYS }} 天内到期<template v-if="expiringSoonTotal">（{{ expiringSoonTotal }}）</template></Button>
       <Button type="primary" @click="openForm()">开户</Button>
     </div>
 
+    <Alert
+      v-if="expiringSoonTotal > 0 && !expiringDays"
+      :message="`有 ${expiringSoonTotal} 家客户将在 ${EXPIRING_DAYS} 天内到期，记得提前联系续费`"
+      type="warning"
+      show-icon
+      class="cursor-pointer"
+      @click="toggleExpiringSoon"
+    />
     <Table
       row-key="id"
       size="middle"
@@ -330,6 +370,9 @@ onMounted(async () => {
         <template v-else-if="column.dataIndex === 'expireTime'">
           <span :class="{ 'text-[#c93400]': expired(record) }">{{ fmtDateTime(record.expireTime, 'YYYY-MM-DD') }}</span>
           <Tag v-if="expired(record)" color="red" class="ml-1">已到期</Tag>
+          <Tag v-else-if="expiringSoon(record)" :color="(daysToExpire(record) ?? 99) <= 7 ? 'red' : 'orange'" class="ml-1">
+            {{ daysToExpire(record) }} 天后到期
+          </Tag>
         </template>
         <template v-else-if="column.dataIndex === 'status'">
           <Switch size="small" :checked="record.status === 0" :disabled="record.platform" @change="(v: any) => toggleStatus(record, !!v)" />

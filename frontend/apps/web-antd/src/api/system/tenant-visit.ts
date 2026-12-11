@@ -30,7 +30,7 @@ export interface TenantConsoleRow {
 const PLATFORM = { headers: { isVisitTenant: false } };
 
 /** 客户管理列表 */
-export const getTenantConsolePage = (params: PageParam & { name?: string; status?: number }) =>
+export const getTenantConsolePage = (params: PageParam & { expiringDays?: number; name?: string; status?: number }) =>
   requestClient.get<PageResult<TenantConsoleRow>>('/system/tenant/console-page', { params, ...PLATFORM });
 
 /** 开户：创建客户和它的管理员账号 */

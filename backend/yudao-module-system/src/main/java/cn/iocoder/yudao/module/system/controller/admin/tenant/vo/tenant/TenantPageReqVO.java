@@ -33,4 +33,7 @@ public class TenantPageReqVO extends PageParam {
     @Schema(description = "创建时间")
     private LocalDateTime[] createTime;
 
+    @Schema(description = "N 天内到期（1~365），用于到期提醒筛选", example = "30")
+    private Integer expiringDays;
+
 }

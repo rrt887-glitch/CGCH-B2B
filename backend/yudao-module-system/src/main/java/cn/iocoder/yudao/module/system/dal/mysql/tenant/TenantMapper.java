@@ -8,19 +8,28 @@ import cn.iocoder.yudao.module.system.controller.admin.tenant.vo.tenant.TenantPa
 import cn.iocoder.yudao.module.system.dal.dataobject.tenant.TenantDO;
 import org.apache.ibatis.annotations.Mapper;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
 @Mapper
 public interface TenantMapper extends BaseMapperX<TenantDO> {
 
     default PageResult<TenantDO> selectPage(TenantPageReqVO reqVO) {
-        return selectPage(reqVO, new LambdaQueryWrapperX<TenantDO>()
+        LambdaQueryWrapperX<TenantDO> wrapper = new LambdaQueryWrapperX<TenantDO>()
                 .likeIfPresent(TenantDO::getName, reqVO.getName())
                 .likeIfPresent(TenantDO::getContactName, reqVO.getContactName())
                 .likeIfPresent(TenantDO::getContactMobile, reqVO.getContactMobile())
                 .eqIfPresent(TenantDO::getStatus, reqVO.getStatus())
                 .betweenIfPresent(TenantDO::getCreateTime, reqVO.getCreateTime())
-                .orderByDesc(TenantDO::getId));
+                .orderByDesc(TenantDO::getId);
+        // 到期提醒筛选：未到期且 N 天内到期
+        if (reqVO.getExpiringDays() != null) {
+            int days = Math.max(1, Math.min(365, reqVO.getExpiringDays()));
+            LocalDateTime now = LocalDateTime.now();
+            wrapper.ge(TenantDO::getExpireTime, now)
+                    .le(TenantDO::getExpireTime, now.plusDays(days));
+        }
+        return selectPage(reqVO, wrapper);
     }
 
     default TenantDO selectByName(String name) {
