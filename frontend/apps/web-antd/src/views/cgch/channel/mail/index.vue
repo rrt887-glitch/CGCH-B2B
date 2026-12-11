@@ -461,7 +461,7 @@ onMounted(() => {
     if (mailRealtimeTimer) return;
     mailRealtimeTimer = setTimeout(() => {
       mailRealtimeTimer = undefined;
-      void loadMessages();
+      void loadList();
     }, 400);
   });
 });

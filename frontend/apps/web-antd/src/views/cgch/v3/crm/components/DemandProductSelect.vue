@@ -58,7 +58,6 @@ import { computed, onMounted } from 'vue';
 
 import { useAccess } from '@vben/access';
 import { IconifyIcon } from '@vben/icons';
-import { useUserStore } from '@vben/stores';
 
 import { message, Select } from 'ant-design-vue';
 
