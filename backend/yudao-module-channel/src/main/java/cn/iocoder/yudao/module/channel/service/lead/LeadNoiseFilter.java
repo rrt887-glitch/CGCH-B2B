@@ -70,8 +70,14 @@ public final class LeadNoiseFilter {
      */
     public static boolean isSystemNotificationText(String text) {
         String t = StrUtil.trimToNull(text);
-        if (t == null || t.length() > 240) {
+        if (t == null) {
             return false;
+        }
+        // 长正文只看前 240 字：草稿里的 question 是 maxLength(原文, 250)，
+        // 原来直接因 250 > 240 返回 false，导致 Shopify 订单通知仍留在「待你处理」。
+        // 通知的"订单号 + 状态变更"一定出现在开头，长正文也只检查开头，避免误杀真实长邮件。
+        if (t.length() > 240) {
+            t = t.substring(0, 240);
         }
         if (VERIFY_PATTERN.matcher(t).find()) {
             return true;

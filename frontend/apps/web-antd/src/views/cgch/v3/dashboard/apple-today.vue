@@ -9,7 +9,7 @@ import { useRouter } from 'vue-router';
 
 import { IconifyIcon } from '@vben/icons';
 import { useUserStore } from '@vben/stores';
-import { message } from 'ant-design-vue';
+import { message, Popconfirm } from 'ant-design-vue';
 import dayjs from 'dayjs';
 
 import { getMailAccountList } from '#/api/channel/mail';
@@ -22,6 +22,10 @@ import AiHealthBanner, {
   useTenantAiStatus,
 } from '#/components/apple/AiHealthBanner.vue';
 import { fmtDateTime } from '#/utils/datetime';
+import {
+  summarizeMailAccounts,
+  summarizeWaAccounts,
+} from './account-health';
 import {
   briefIsToday as briefIsTodayHelper,
   briefPeriodLabel as briefPeriodLabelHelper,
@@ -284,7 +288,9 @@ const hoverPoint = computed(() => {
 
 /** 邮箱同步失败时把「最近一次尝试时间」带上，说明系统会自动重试，不是永久故障 */
 function mailIssueDetail() {
-  const bad = mail.value?.find((a) => a.lastSyncError || a.enabled === false);
+  const bad = mail.value?.find(
+    (a) => a.enabled !== false && Boolean(a.lastSyncError),
+  );
   const when = bad?.lastSyncTime
     ? fmtDateTime(bad.lastSyncTime, 'MM-DD HH:mm', '')
     : '';
@@ -298,9 +304,9 @@ const channels = computed(() => [
     const list = accounts.value?.filter(
       (a) => (a.platform || 'whatsapp') === platform,
     );
-    const issue = list?.some(
-      (a) => a.enabled === false || a.connState === 'close',
-    );
+    // 用户主动暂停（enabled=false）不是故障，不能报「需处理」（FIX-03）
+    const health = summarizeWaAccounts(list);
+    const issue = list ? health.errors > 0 : undefined;
     const connected = Boolean(list?.length && !issue);
     return {
       key: platform,
@@ -320,7 +326,9 @@ const channels = computed(() => [
           ? '尚未接入账号'
           : issue
             ? '有账号需重新连接'
-            : `已连接 ${list.length} 个账号`,
+            : health.paused > 0
+              ? `已连接 ${list.length - health.paused} 个账号（${health.paused} 个已暂停）`
+              : `已连接 ${list.length} 个账号`,
       // 账号列表还没拉回来时是"同步中"，不是"去连接"，避免上线首屏误导
       badge: !list ? '同步中' : !list.length ? '去连接' : issue ? '需处理' : '在线',
       issue,
@@ -335,20 +343,23 @@ const channels = computed(() => [
       ? '状态同步中'
       : !mail.value.length
         ? '尚未绑定邮箱'
-        : mail.value.some((a) => a.lastSyncError || a.enabled === false)
+        : summarizeMailAccounts(mail.value).errors > 0
           ? mailIssueDetail()
-          : `已绑定 ${mail.value.length} 个邮箱`,
+          : summarizeMailAccounts(mail.value).paused > 0
+            ? `已绑定 ${mail.value.length} 个邮箱（${summarizeMailAccounts(mail.value).paused} 个已暂停）`
+            : `已绑定 ${mail.value.length} 个邮箱`,
     badge: !mail.value
       ? '同步中'
       : !mail.value.length
         ? '去绑定'
-        : mail.value.some((a) => a.lastSyncError || a.enabled === false)
+        : summarizeMailAccounts(mail.value).errors > 0
           ? '需处理'
           : '在线',
-    issue: mail.value?.some((a) => a.lastSyncError || a.enabled === false),
+    issue: mail.value
+      ? summarizeMailAccounts(mail.value).errors > 0
+      : undefined,
     connected: Boolean(
-      mail.value?.length &&
-        !mail.value.some((a) => a.lastSyncError || a.enabled === false),
+      mail.value?.length && summarizeMailAccounts(mail.value).errors === 0,
     ),
   },
 ]);
@@ -602,16 +613,23 @@ const channels = computed(() => [
         >
           去会话台 ›
         </button>
-        <button
+        <Popconfirm
           v-if="support.length > 0"
-          type="button"
-          class="text-action ml-1"
-          :disabled="dismissingSupport"
-          title="把这些积压的 AI 待审核草稿标记为已处理（不改动已发出的消息）"
-          @click="dismissAllSupport"
+          :title="`确定忽略全部 ${support.length} 条待办？`"
+          description="忽略后不再出现在「待你处理」，不会删除客户消息记录"
+          ok-text="忽略"
+          cancel-text="取消"
+          @confirm="dismissAllSupport"
         >
-          {{ dismissingSupport ? '处理中…' : '全部忽略' }}
-        </button>
+          <button
+            type="button"
+            class="text-action ml-1"
+            :disabled="dismissingSupport"
+            title="把这些积压的 AI 待审核草稿标记为已处理（不改动已发出的消息）"
+          >
+            {{ dismissingSupport ? '处理中…' : '全部忽略' }}
+          </button>
+        </Popconfirm>
       </header>
 
       <div v-if="visibleSupport.length" class="task-list">
