@@ -65,6 +65,15 @@ docker exec -i restore-mysql mysql -uroot -ptest ruoyi-vue-pro -e "
 
 对比线上数量级一致即恢复成功；记录实测耗时（RTO）。把结果写进本文件末尾的「演练记录」。
 
+### 2.5 OSS 异地备份（2026-12-11 已配置）
+
+- OSS 桶：`cgch-backup`（新加坡 oss-ap-southeast-1，私有，本地冗余）
+- RAM 用户：`cgch-backup`（权限 AliyunOSSFullAccess）
+- ossutil 配置文件：`/root/.ossutilconfig`，**endpoint 用内网 `oss-ap-southeast-1-internal.aliyuncs.com`**（服务器与桶同地域，免费且快）
+- 备份脚本配置：`/opt/cgch/.env.backup` 中 `BACKUP_OSS_BUCKET=oss://cgch-backup/cgch`
+- 实测：394MB / 10 个文件，内网 1.15 秒上传完成
+- 成本：约 1.5 元/月（未配生命周期删除，可后续在 OSS 控制台配 30 天清理）
+
 ### 3. 备份失败的处理
 
 - 系统会通过 `BACKUP_NOTIFY_WEBHOOK` 通知（未配置则只能靠 `journalctl -u cgch-backup` 查）
@@ -98,7 +107,16 @@ docker exec -i restore-mysql mysql -uroot -ptest ruoyi-vue-pro -e "
 
 通知方式：短信 + 邮件 + 钉钉/企业微信。
 
-### 3. 容器健康检查（可选）
+### 3. 已配置的监控（2026-12-11 上线前配置）
+
+| 监控 | 地址 | 间隔 | 平台 |
+|---|---|---|---|
+| CGCH 核心接口 | `https://hig.global/admin-api/public/site/about` | 5 分钟 | UptimeRobot（免费版最短 5 分钟） |
+| CGCH 首页 | `https://hig.global/` | 5 分钟 | UptimeRobot |
+
+告警邮箱：rtt887@gmail.com。UptimeRobot 控制台：https://dashboard.uptimerobot.com
+
+4. 容器健康检查（可选）
 
 ```bash
 # 每天巡检一次（可加到 crontab）
