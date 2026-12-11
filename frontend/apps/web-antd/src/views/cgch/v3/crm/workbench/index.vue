@@ -3266,9 +3266,9 @@ onBeforeUnmount(() => {
               <span>选择 Excel 文件（.xlsx / .xls）</span>
             </button>
           </Upload>
-          <label class="mt-1 flex cursor-pointer items-center gap-2 text-[12.5px] text-[#3A3A3C]">
-            <input v-model="importUpdate" type="checkbox" />
-            <span>遇到已存在的同名客户时覆盖更新（不勾选则自动跳过防重）</span>
+          <label class="mt-1 flex cursor-pointer items-start gap-2 text-[12.5px] leading-snug text-[#3A3A3C]">
+            <input v-model="importUpdate" type="checkbox" class="mt-0.5 shrink-0" />
+            <span>遇到重复客户时合并补全资料（按电话 / WhatsApp / 邮箱 / 客户名自动判重，空白列不覆盖原资料；不勾选则自动跳过防重）</span>
           </label>
         </div>
       </div>
