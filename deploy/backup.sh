@@ -49,6 +49,13 @@ die() {
 
 cd "$DIR" || die "目录不存在：$DIR"
 
+# 手动执行时也加载配置文件（systemd 定时器通过 EnvironmentFile 加载，手动执行默认不会）
+if [ -f /opt/cgch/.env.backup ]; then
+  set -a
+  . /opt/cgch/.env.backup
+  set +a
+fi
+
 # ---------- 0. 前置检查 ----------
 [ -x "$(command -v docker)" ] || die "找不到 docker"
 docker compose ps -q mysql >/dev/null 2>&1 || die "docker compose 不可用（$DIR）"
