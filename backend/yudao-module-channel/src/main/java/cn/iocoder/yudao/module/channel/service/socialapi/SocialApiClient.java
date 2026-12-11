@@ -74,10 +74,18 @@ public class SocialApiClient {
         return r.path("id").asText("");
     }
 
-    /** 更新品牌名称（用于把历史 tenant-xxx 品牌同步为真实租户名） */
+    /** 更新品牌名称（用于把历史 tenant-xxx 品牌同步为真实租户名；兼容 PATCH / PUT） */
     public static void updateBrand(ChannelSocialApiProperties cfg, String brandId, String name) {
         ObjectNode body = JSON.createObjectNode().put("name", StrUtil.maxLength(name, 120));
-        call(cfg, "PATCH", "/v1/brands/" + brandId, body);
+        try {
+            call(cfg, "PATCH", "/v1/brands/" + brandId, body);
+        } catch (SocialApiException e) {
+            if (StrUtil.containsAny(e.getMessage(), "(404)", "(405)")) {
+                call(cfg, "PUT", "/v1/brands/" + brandId, body);
+            } else {
+                throw e;
+            }
+        }
     }
 
     /** 列出全部品牌（SocialAPI 没有单查接口，只能列表后比对） */

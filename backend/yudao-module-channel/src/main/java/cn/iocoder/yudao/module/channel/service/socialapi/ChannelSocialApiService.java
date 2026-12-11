@@ -23,7 +23,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.context.event.EventListener;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -66,6 +68,52 @@ public class ChannelSocialApiService {
 
     public boolean enabled() {
         return props.ready();
+    }
+
+    /** 后端启动后异步把历史 tenant-xxx 品牌自动同步为真实租户名称，无需手动重新绑定渠道 */
+    @EventListener(ApplicationReadyEvent.class)
+    public void syncExistingBrandNamesOnStartup() {
+        if (!props.ready()) {
+            return;
+        }
+        java.util.concurrent.CompletableFuture.runAsync(() -> {
+            try {
+                List<ChannelSocialApiBrandDO> localBrands = TenantUtils.executeIgnore(() -> brandMapper.selectList());
+                if (localBrands == null || localBrands.isEmpty()) {
+                    return;
+                }
+                JsonNode remoteList = SocialApiClient.listBrands(props);
+                Map<String, String> remoteNameById = new java.util.HashMap<>();
+                for (JsonNode b : remoteList.path("data")) {
+                    String id = b.path("id").asText("");
+                    if (StrUtil.isNotBlank(id)) {
+                        remoteNameById.put(id, StrUtil.trim(b.path("name").asText("")));
+                    }
+                }
+                for (ChannelSocialApiBrandDO row : localBrands) {
+                    if (row.getTenantId() == null || StrUtil.isBlank(row.getBrandId())) {
+                        continue;
+                    }
+                    String currentName = remoteNameById.get(row.getBrandId());
+                    if (currentName == null) {
+                        continue;
+                    }
+                    String desiredName = resolveBrandName(row.getTenantId());
+                    if (!desiredName.equals(currentName) && !desiredName.equals("tenant-" + row.getTenantId())) {
+                        try {
+                            SocialApiClient.updateBrand(props, row.getBrandId(), desiredName);
+                            log.info("[syncBrandNames][启动同步：已将 SocialAPI 品牌 {}（{}）重命名为「{}」]",
+                                    row.getBrandId(), currentName, desiredName);
+                        } catch (Exception e) {
+                            log.warn("[syncBrandNames][SocialAPI 品牌 {} 重命名为「{}」失败：{}]",
+                                    row.getBrandId(), desiredName, e.getMessage());
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                log.warn("[syncBrandNames][启动同步 SocialAPI 品牌名称失败：{}]", e.getMessage());
+            }
+        });
     }
 
     // ==================== 连接 ====================
