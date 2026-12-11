@@ -24,7 +24,8 @@ public class ChannelUserDeletedListener {
     @Resource
     private ChannelWaAccountMapper accountMapper;
     @Resource
-    private cn.iocoder.yudao.module.channel.dal.mysql.mail.ChannelMailAccountMapper mailAccountMapper;
+    // 注意：字段名不能叫 mailAccountMapper，否则会和 system 模块的 MailAccountMapper 按名称冲突导致启动失败
+    private cn.iocoder.yudao.module.channel.dal.mysql.mail.ChannelMailAccountMapper channelMailAccountMapper;
 
     @EventListener
     public void onUserDeleted(AdminUserDeletedEvent event) {
@@ -38,7 +39,7 @@ public class ChannelUserDeletedListener {
                 int acc = accountMapper.update(null, new LambdaUpdateWrapper<ChannelWaAccountDO>()
                         .eq(ChannelWaAccountDO::getUserId, userId)
                         .set(ChannelWaAccountDO::getUserId, newOwner));
-                int mailAcc = mailAccountMapper.update(null,
+                int mailAcc = channelMailAccountMapper.update(null,
                         new LambdaUpdateWrapper<cn.iocoder.yudao.module.channel.dal.dataobject.mail.ChannelMailAccountDO>()
                                 .eq(cn.iocoder.yudao.module.channel.dal.dataobject.mail.ChannelMailAccountDO::getUserId, userId)
                                 .set(cn.iocoder.yudao.module.channel.dal.dataobject.mail.ChannelMailAccountDO::getUserId, newOwner));
