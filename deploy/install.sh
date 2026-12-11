@@ -344,14 +344,17 @@ if [ "$mysql_ready" = false ]; then
 fi
 # 数据库升级脚本优先用 GitHub 上的最新版：SQL 修好了不用等镜像重新构建（镜像构建要十几分钟）。
 # 下载失败（服务器访问不了 GitHub）时什么都不做，继续用镜像里内置的脚本，不影响升级。
-say "获取最新数据库升级脚本"
-MIG_DIR=$DIR/migrations
 SRC_REPO=${CGCH_SOURCE_REPO:-rrt887-glitch/CGCH-B2B}
 # 私有仓库需要令牌：把只读 token 放到 /opt/cgch/.github-token（只存服务器本地，不进仓库）
 GH_TOKEN=""
 for tf in "$DIR/.github-token" "/opt/cgch/.github-token"; do
   if [ -s "$tf" ]; then GH_TOKEN=$(tr -d '[:space:]' < "$tf"); break; fi
 done
+if [ "${CGCH_SKIP_SQL_SYNC:-0}" = "1" ]; then
+  say "回滚模式：跳过从 main 同步升级脚本，使用镜像内置迁移"
+else
+say "获取最新数据库升级脚本"
+MIG_DIR=$DIR/migrations
 fetch_src() {
   if [ -n "$GH_TOKEN" ]; then
     curl -fsSL --max-time 90 -H "Authorization: Bearer $GH_TOKEN" \
@@ -378,6 +381,35 @@ if fetch_src 2>/dev/null; then
   fi
 else
   say "暂时访问不了 GitHub（私有仓库需在 /opt/cgch/.github-token 放只读令牌），继续使用镜像内置脚本"
+fi
+fi
+say "更新运维脚本（备份 / 回滚）"
+RAW_BASE="https://raw.githubusercontent.com/$SRC_REPO/main"
+fetch_ops() {
+  if [ -n "$GH_TOKEN" ]; then
+    curl -fsSL --max-time 30 -H "Authorization: Bearer $GH_TOKEN" "$RAW_BASE/$1" -o "$2"
+  else
+    curl -fsSL --max-time 30 "$RAW_BASE/$1" -o "$2"
+  fi
+}
+if fetch_ops deploy/backup.sh /usr/local/bin/cgch-backup.sh 2>/dev/null; then
+  chmod +x /usr/local/bin/cgch-backup.sh
+  say "已更新备份脚本 /usr/local/bin/cgch-backup.sh"
+else
+  say "备份脚本下载失败（不影响本次部署，稍后可手动重试）"
+fi
+if fetch_ops deploy/rollback.sh "$DIR/rollback.sh" 2>/dev/null; then
+  chmod +x "$DIR/rollback.sh"
+  say "已更新回滚脚本 $DIR/rollback.sh"
+fi
+# 首次安装时顺便装好备份定时器（容器环境/非 systemd 自动跳过）
+if [ "$(id -u)" = 0 ] && [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+  if fetch_ops deploy/systemd/cgch-backup.service /etc/systemd/system/cgch-backup.service 2>/dev/null \
+     && fetch_ops deploy/systemd/cgch-backup.timer /etc/systemd/system/cgch-backup.timer 2>/dev/null; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl enable --now cgch-backup.timer >/dev/null 2>&1 || true
+    say "备份定时器已启用（每天 02:30）"
+  fi
 fi
 say "检查数据库升级"
 # 升级前强制备份：有备份脚本就必须成功，失败即终止升级（避免坏迁移把数据一起带走）

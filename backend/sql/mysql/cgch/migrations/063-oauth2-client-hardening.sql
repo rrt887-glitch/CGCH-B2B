@@ -14,7 +14,7 @@ WHERE `client_id` IN ('test', 'yudao-sso-demo-by-password', 'yudao-sso-demo-by-c
 UPDATE `system_oauth2_client`
 SET `secret` = REPLACE(UUID(), '-', ''),
     `authorized_grant_types` = '["authorization_code","refresh_token"]',
-    `auto_approve` = b'0',
+    `auto_approve_scopes` = NULL,
     `updater` = '1',
     `update_time` = NOW()
 WHERE `client_id` = 'default'

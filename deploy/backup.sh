@@ -21,7 +21,11 @@ TS="$(date +%F-%H%M%S)"
 MODE="${1:-daily}"
 PREFIX="cgch-backup"
 [ "$MODE" = "--pre-upgrade" ] && PREFIX="pre-upgrade"
-OUT="$BACKUP_DIR/$TS"
+if [ "$MODE" = "--pre-upgrade" ]; then
+  OUT="$BACKUP_DIR/pre-upgrade-$TS"
+else
+  OUT="$BACKUP_DIR/$TS"
+fi
 FAILED=0
 
 say() { printf '\033[1;32m==> %s\033[0m\n' "$*"; }
@@ -67,7 +71,7 @@ docker compose exec -T mysql sh -c 'exec mysqldump -uroot -p"$MYSQL_ROOT_PASSWOR
 gzip -t "$OUT/mysql.sql.gz" || die "MySQL 备份文件损坏"
 
 # ---------- 2. Evolution（WhatsApp 会话数据库 + 实例凭证）----------
-if docker compose ps -q evolution-db >/dev/null 2>&1; then
+if [ "$MODE" != "--pre-upgrade" ] && docker compose ps -q evolution-db >/dev/null 2>&1; then
   say "备份 Evolution 数据库..."
   docker compose exec -T evolution-db sh -c 'exec pg_dump -U evolution evolution' \
     | gzip -1 > "$OUT/evolution.sql.gz" || warn "Evolution 数据库备份失败（WhatsApp 历史可能不完整）"
@@ -109,6 +113,10 @@ fi
 
 # ---------- 6. 清理旧备份 ----------
 find "$BACKUP_DIR" -maxdepth 1 -type d -name '20*' -mtime +"$RETENTION_DAYS" -exec rm -rf {} + 2>/dev/null || true
+# 升级前备份只保留最近 3 份（每次部署一份，避免占满磁盘）
+if [ "$MODE" = "--pre-upgrade" ]; then
+  ls -1dt "$BACKUP_DIR"/pre-upgrade-* 2>/dev/null | tail -n +4 | while read -r old; do rm -rf "$old"; done
+fi
 
 notify "成功" "目录：$OUT\n大小：$TOTAL\n模式：$MODE"
 say "全部完成"

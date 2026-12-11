@@ -30,8 +30,14 @@ fi
 TARGET=${1:-}
 if [ -z "$TARGET" ]; then
   # 倒数第二条 = 上一次成功部署的版本；如果和最后一条相同，就再往前找
-  LAST=$(awk 'NF>=2{print $2}' "$HIST" | tail -n 1)
-  TARGET=$(awk 'NF>=2{print $2}' "$HIST" | awk -v last="$LAST" '$0!=last' | tail -n 1)
+  # deploy-history.log 格式：YYYY-MM-DD HH:MM:SS <sha>
+  LAST=$(awk 'NF>=3{print $3}' "$HIST" | tail -n 1)
+  TARGET=$(awk 'NF>=3{print $3}' "$HIST" | awk -v last="$LAST" '$0!=last' | tail -n 1)
+  # 兼容旧格式（两列：时间 sha）
+  if [ -z "$TARGET" ]; then
+    LAST=$(awk 'NF==2{print $2}' "$HIST" | tail -n 1)
+    TARGET=$(awk 'NF==2{print $2}' "$HIST" | awk -v last="$LAST" '$0!=last' | tail -n 1)
+  fi
 fi
 [ -n "$TARGET" ] || die "找不到可回滚的版本（历史里只有一个版本）"
 
@@ -56,11 +62,18 @@ DOMAIN=$(grep '^PUBLIC_BASE_URL=' .env 2>/dev/null | head -1 | sed 's#^[^=]*=##;
 DOMAIN=${DOMAIN:-example.com}
 
 say "拉取并切换到版本 ${TARGET:0:8}，域名 $DOMAIN"
-if curl -fsSL --max-time 60 "https://raw.githubusercontent.com/rrt887-glitch/CGCH-B2B/main/deploy/install.sh" -o /tmp/cgch-install-rollback.sh; then
-  CGCH_VERSION="$TARGET" DOMAIN="$DOMAIN" bash /tmp/cgch-install-rollback.sh
-else
-  die "下载安装脚本失败（无法访问 GitHub）"
+INSTALL_SH="$DIR/install.sh"
+if [ ! -s "$INSTALL_SH" ]; then
+  INSTALL_SH=/tmp/cgch-install-rollback.sh
+  GH_TOKEN=$(cat "$DIR/.github-token" 2>/dev/null | tr -d '[:space:]' || true)
+  if [ -n "$GH_TOKEN" ]; then
+    curl -fsSL --max-time 60 -H "Authorization: Bearer $GH_TOKEN" "https://raw.githubusercontent.com/rrt887-glitch/CGCH-B2B/main/deploy/install.sh" -o "$INSTALL_SH" || die "下载安装脚本失败"
+  else
+    curl -fsSL --max-time 60 "https://raw.githubusercontent.com/rrt887-glitch/CGCH-B2B/main/deploy/install.sh" -o "$INSTALL_SH" || die "下载安装脚本失败（无法访问 GitHub）"
+  fi
 fi
+# 回滚时不从 main 同步迁移脚本（否则会把导致失败的迁移再跑一遍）
+CGCH_SKIP_SQL_SYNC=1 CGCH_VERSION="$TARGET" DOMAIN="$DOMAIN" bash "$INSTALL_SH"
 
 say "回滚完成，当前版本：${TARGET:0:8}"
 cat <<EOF
