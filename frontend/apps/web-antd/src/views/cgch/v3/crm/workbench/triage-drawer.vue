@@ -939,10 +939,10 @@ defineExpose({ reload: loadTriage });
                   </span>
 
                   <span
-                    v-if="parseDealBoard(item.remark).productQty"
+                    v-if="(item as any).demandProduct || parseDealBoard(item.remark).productQty"
                     class="td-ai-tag td-ai-tag--blue"
                   >
-                    📦 识别产品：{{ parseDealBoard(item.remark).productQty }}
+                    📦 识别产品：{{ (item as any).demandProduct || parseDealBoard(item.remark).productQty }}
                   </span>
 
                   <span

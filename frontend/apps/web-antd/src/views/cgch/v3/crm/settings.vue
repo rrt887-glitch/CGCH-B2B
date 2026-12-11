@@ -41,6 +41,7 @@ import { COUNTRY_OPTIONS } from '#/views/cgch/crm/shared/countries';
 import DemandProductSelect, {
   refreshDemandProducts,
   resolveDemandProductNames,
+  sharedDemandProducts,
 } from '#/views/cgch/v3/crm/components/DemandProductSelect.vue';
 
 const PoolConfig = defineAsyncComponent(
@@ -142,7 +143,16 @@ function startEditRule(r?: RoutingApi.Rule) {
   editCountries.value = splitCsv(copy.countries);
   editHasProduct.value = Boolean(copy.productOp);
   editProductOp.value = copy.productOp === 'not_in' ? 'not_in' : 'in';
-  editProductIds.value = Array.isArray(copy.productIds) ? [...copy.productIds] : [];
+  editProductIds.value =
+    Array.isArray(copy.productIds) && copy.productIds.length
+      ? [...copy.productIds]
+      : splitCsv(copy.productCategories)
+          .map((name) =>
+            sharedDemandProducts.value.find(
+              (p) => p.name.trim().toLowerCase() === name.trim().toLowerCase(),
+            )?.id,
+          )
+          .filter((id): id is number => Boolean(id));
 }
 
 /** 接单业务员必填：没选就置灰保存按钮，而不是点了才提示（ROUTING-01） */

@@ -248,8 +248,12 @@ const demandProductOptions = computed(() => {
     if (item.status === 0 && item.name?.trim()) set.add(item.name.trim());
   }
   for (const c of allCustomers.value) {
-    const p = String(c.demandProduct || c._board?.productQty || '').trim();
-    if (p) set.add(p);
+    const raw = String(c.demandProduct || c._board?.productQty || '').trim();
+    if (!raw) continue;
+    for (const part of raw.split(/[,，、;；]+/)) {
+      const p = part.trim();
+      if (p) set.add(p);
+    }
   }
   return [...set].slice(0, 60).map((value) => ({ value }));
 });
@@ -519,11 +523,12 @@ const filteredCustomers = computed(() => {
 
   const pq = filterProduct.value.trim().toLowerCase();
   if (pq) {
-    list = list.filter((c) =>
-      [c.demandProduct, c._board?.productQty]
-        .filter(Boolean)
-        .some((v) => String(v).toLowerCase().includes(pq)),
-    );
+    list = list.filter((c) => {
+      const effectiveProduct = String(
+        c.demandProduct || c._board?.productQty || '',
+      ).toLowerCase();
+      return effectiveProduct.includes(pq);
+    });
   }
 
   if (filterDateRange.value?.[0] && filterDateRange.value?.[1]) {

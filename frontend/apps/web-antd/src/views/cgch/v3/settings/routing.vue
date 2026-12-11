@@ -17,6 +17,7 @@ import { COUNTRY_OPTIONS } from '#/views/cgch/crm/shared/countries';
 import DemandProductSelect, {
   refreshDemandProducts,
   resolveDemandProductNames,
+  sharedDemandProducts,
 } from '#/views/cgch/v3/crm/components/DemandProductSelect.vue';
 
 const rules = ref<RoutingApi.Rule[]>([]);
@@ -66,7 +67,16 @@ function edit(r?: RoutingApi.Rule) {
   countries.value = split(v.countries);
   hasProduct.value = !!v.productOp;
   productOp.value = v.productOp === 'not_in' ? 'not_in' : 'in';
-  productIds.value = Array.isArray(v.productIds) ? [...v.productIds] : [];
+  productIds.value =
+    Array.isArray(v.productIds) && v.productIds.length
+      ? [...v.productIds]
+      : split(v.productCategories)
+          .map((name) =>
+            sharedDemandProducts.value.find(
+              (p) => p.name.trim().toLowerCase() === name.trim().toLowerCase(),
+            )?.id,
+          )
+          .filter((id): id is number => Boolean(id));
 }
 
 async function save() {

@@ -91,16 +91,31 @@ const creating = ref(false);
 
 const selectedSet = computed(() => new Set(props.modelValue || []));
 
-const visibleOptions = computed(() => {
-  const q = searchText.value.trim().toLowerCase();
-  return sharedDemandProducts.value
+const selectOptions = computed(() =>
+  sharedDemandProducts.value
     .filter((item) => item.status === 0 || selectedSet.value.has(item.id))
-    .filter((item) => !q || item.name.toLowerCase().includes(q))
     .map((item) => ({
       value: item.id,
       label: item.status === 0 ? item.name : `${item.name}（已停用）`,
+      rawName: item.name,
       disabled: item.status !== 0 && !selectedSet.value.has(item.id),
-    }));
+    })),
+);
+
+function filterOption(input: string, option: any) {
+  const q = input.trim().toLowerCase();
+  if (!q) return true;
+  return String(option?.rawName || option?.label || '')
+    .toLowerCase()
+    .includes(q);
+}
+
+const hasMatchedOption = computed(() => {
+  const q = searchText.value.trim().toLowerCase();
+  if (!q) return selectOptions.value.length > 0;
+  return selectOptions.value.some((opt) =>
+    opt.rawName.toLowerCase().includes(q),
+  );
 });
 
 const exactMatchItem = computed(() => {
@@ -163,9 +178,9 @@ onMounted(() => {
     allow-clear
     :disabled="disabled"
     :size="size"
-    :filter-option="false"
+    :filter-option="filterOption"
     :search-value="searchText"
-    :options="visibleOptions"
+    :options="selectOptions"
     :placeholder="placeholder"
     class="w-full"
     @search="handleSearch"
@@ -175,7 +190,7 @@ onMounted(() => {
     <template #dropdownRender="{ menuNode }">
       <component :is="menuNode" />
       <div
-        v-if="searchText.trim() && canCreate && !exactMatchItem && visibleOptions.length > 0"
+        v-if="searchText.trim() && canCreate && !exactMatchItem && hasMatchedOption"
         class="border-t border-black/[0.06] px-2.5 py-2"
       >
         <button

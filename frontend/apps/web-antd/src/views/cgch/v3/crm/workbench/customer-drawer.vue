@@ -768,8 +768,16 @@ async function handleSaveBoard() {
   if (!detail.value) return;
   boardSaving.value = true;
   try {
+    const prevIds: number[] = Array.isArray(detail.value.demandProductIds)
+      ? detail.value.demandProductIds
+      : [];
     const dpIds = [...boardForm.demandProductIds];
-    const displayNames = resolveDemandProductNames(dpIds).join('、');
+    const displayNames =
+      dpIds.length > 0
+        ? resolveDemandProductNames(dpIds).join('、')
+        : prevIds.length > 0
+          ? ''
+          : detail.value.demandProduct || board.value.productQty || '';
     const nextRemark = serializeDealBoard(
       {
         ...board.value,
@@ -1014,6 +1022,16 @@ async function handleSaveProfile() {
   }
   profileSaving.value = true;
   try {
+    const prevIds: number[] = Array.isArray(detail.value.demandProductIds)
+      ? detail.value.demandProductIds
+      : [];
+    const dpIds = [...profileForm.demandProductIds];
+    const displayNames =
+      dpIds.length > 0
+        ? resolveDemandProductNames(dpIds).join('、')
+        : prevIds.length > 0
+          ? ''
+          : detail.value.demandProduct || board.value.productQty || '';
     const payload = buildSafeCustomerPayload(detail.value, {
       name: profileForm.name.trim(),
       companyName: profileForm.companyName.trim() || undefined,
@@ -1023,8 +1041,8 @@ async function handleSaveProfile() {
       website: profileForm.website.trim() || undefined,
       level: profileForm.level,
       source: profileForm.source,
-      demandProductIds: [...profileForm.demandProductIds],
-      demandProduct: resolveDemandProductNames(profileForm.demandProductIds).join('、') || undefined,
+      demandProductIds: dpIds,
+      demandProduct: displayNames || undefined,
       formSource: profileForm.formSource.trim() || undefined,
       tagIds: profileForm.tagIds,
     });
@@ -1033,7 +1051,7 @@ async function handleSaveProfile() {
       { ...detail.value, ...payload },
       {
         note: profileForm.note,
-        productQty: resolveDemandProductNames(profileForm.demandProductIds).join('、'),
+        productQty: displayNames,
       },
     );
     await updateCustomerTags(

@@ -122,8 +122,9 @@ function initForm() {
     form.customerId = cust.id;
     form.currency = board.currency || 'USD';
     form.amountText = board.amount !== undefined && board.amount !== null ? String(board.amount) : '';
-    const prodHint = board.productQty
-      ? board.productQty.slice(0, 28)
+    const prodSource = (cust as any).demandProduct || board.productQty;
+    const prodHint = prodSource
+      ? String(prodSource).slice(0, 28)
       : cust.companyName || cust.name;
     form.name = `PI-${todayTag} · ${prodHint}`;
     form.note = board.quoteTerms ? `报价条款：${board.quoteTerms}` : '';
