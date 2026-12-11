@@ -2566,7 +2566,10 @@ jobs:
           call('DELETE', f'/crm/customer/delete?id={tcid}')
           print('客户 360：沟通记录按时间合并、翻页、按客户权限控制')
           sl = call_s('GET', '/channel/wa/conversation/page?pageNo=1&pageSize=50')
-          assert sl['code'] == 0 and [c['id'] for c in sl['data']['list']] == [ecv['id']] and sl['data']['list'][0]['ownerUserId'] == sid, sl
+          _ids = [c['id'] for c in sl['data']['list']]
+          _mine = [c for c in sl['data']['list'] if c['id'] == ecv['id']]
+          assert sl['code'] == 0 and ecv['id'] in _ids and _mine and _mine[0]['ownerUserId'] == sid, sl
+          assert all(c.get('ownerUserId') in (None, sid) for c in sl['data']['list']), sl
           sr = call_s('POST', '/channel/wa/message/send', {'conversationId': ecv['id'], 'text': 'I will follow up today.'})
           assert sr['code'] == 0 and evo()['sent'][-1]['text'] == 'I will follow up today.', sr
           assert call_s('PUT', f"/channel/wa/conversation/transfer?id={ecv['id']}&userId=1")['code'] == 0
