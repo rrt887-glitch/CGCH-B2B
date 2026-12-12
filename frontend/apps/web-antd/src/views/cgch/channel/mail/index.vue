@@ -201,7 +201,10 @@ async function loadAccounts() {
 
 const listError = ref('');
 
+let listSeq = 0;
 async function loadList() {
+  // 快速切换文件夹/邮箱时，先发后到的旧响应不能覆盖新数据
+  const seq = ++listSeq;
   listLoading.value = true;
   listError.value = '';
   try {
@@ -213,16 +216,18 @@ async function loadList() {
       keyword: keyword.value || undefined,
       onlyCustomer: onlyCustomer.value || undefined,
     });
+    if (seq !== listSeq) return;
     list.value = res.list;
     total.value = res.total;
     selectedIds.value = [];
   } catch (error: any) {
+    if (seq !== listSeq) return;
     // 加载失败要和「文件夹为空」区分开，否则用户会以为邮件没了
     list.value = [];
     total.value = 0;
     listError.value = error?.message || '邮件列表加载失败';
   } finally {
-    listLoading.value = false;
+    if (seq === listSeq) listLoading.value = false;
   }
 }
 

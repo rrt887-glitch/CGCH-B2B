@@ -25,6 +25,9 @@ public class ChannelRoutingService {
     @Resource
     private CrmDemandProductService demandProductService;
 
+    /** 按租户分段加锁：避免原先全局 synchronized 让所有租户的进线分配串行排队 */
+    private final java.util.concurrent.ConcurrentHashMap<Long, Object> tenantLocks = new java.util.concurrent.ConcurrentHashMap<>();
+
     public List<ChannelRoutingRuleDO> list() {
         List<ChannelRoutingRuleDO> rules = channelRoutingRuleMapper.selectOrdered();
         // 按 productIds 动态同步最新产品名称，确保产品改名后分流规则列表即时显示新名
@@ -97,7 +100,7 @@ public class ChannelRoutingService {
      * @param source      whatsapp / messenger / instagram / mail / platform
      * @param countryCode 客户国家二字码，可能为空
      */
-    public synchronized Long pickOwner(String source, String countryCode) {
+    public Long pickOwner(String source, String countryCode) {
         return pickOwner(source, countryCode, null);
     }
 
@@ -108,7 +111,16 @@ public class ChannelRoutingService {
      * @param countryCode 客户国家二字码，可能为空
      * @param productText 询盘涉及的产品名、邮件主题或留言全文，用于匹配产品分类条件，可能为空
      */
-    public synchronized Long pickOwner(String source, String countryCode, String productText) {
+    public Long pickOwner(String source, String countryCode, String productText) {
+        Long tenantId = cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder.getTenantId();
+        Object lock = tenantLocks.computeIfAbsent(tenantId == null ? 0L : tenantId, k -> new Object());
+        synchronized (lock) {
+            return doPickOwner(source, countryCode, productText);
+        }
+    }
+
+    /** 实际分配逻辑（调用方已按租户加锁） */
+    private Long doPickOwner(String source, String countryCode, String productText) {
         String cc = StrUtil.nullToEmpty(countryCode).toUpperCase(Locale.ROOT);
         String textLower = StrUtil.nullToEmpty(productText).toLowerCase(Locale.ROOT);
         for (ChannelRoutingRuleDO r : channelRoutingRuleMapper.selectOrdered()) {

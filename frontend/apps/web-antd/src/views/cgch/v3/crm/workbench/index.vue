@@ -767,7 +767,10 @@ function stepDrawer(delta: -1 | 1) {
   }
 }
 
+let pipelineSeq = 0;
 async function loadPipeline() {
+  // 快速切换「我的/全公司」等范围时，旧请求后到不能覆盖新数据
+  const seq = ++pipelineSeq;
   loading.value = true;
   try {
     const sceneType =
@@ -777,6 +780,7 @@ async function loadPipeline() {
       pageSize: 200,
       sceneType,
     } as any);
+    if (seq !== pipelineSeq) return;
     const list = first?.list ?? [];
     pipelineTotal.value = Number(first?.total) || list.length;
     if ((first?.total ?? 0) > 200 && list.length === 200) {
@@ -787,6 +791,7 @@ async function loadPipeline() {
       } as any).catch(() => ({ list: [] }));
       list.push(...(second?.list ?? []));
     }
+    if (seq !== pipelineSeq) return;
     allCustomers.value = list;
     //  reload 后丢掉已经被删除/移出当前范围的勾选，避免批量操作作用到看不见的客户
     const validIds = new Set(list.map((c: any) => c.id));

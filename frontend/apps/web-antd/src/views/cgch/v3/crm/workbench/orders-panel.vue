@@ -66,7 +66,9 @@ const columns = [
   { title: '操作', key: 'action', width: 120, align: 'right' as const },
 ];
 
+let ordersSeq = 0;
 async function loadOrders() {
+  const seq = ++ordersSeq;
   loading.value = true;
   try {
     const res: any = await getContractPage({
@@ -75,10 +77,11 @@ async function loadOrders() {
       // BIZ-39：用 keyword 让后端同时匹配「订单号」和「订单标题」，输入完整订单号也能搜到
       keyword: keyword.value.trim() || undefined,
     } as any);
+    if (seq !== ordersSeq) return;
     rows.value = res?.list ?? [];
     total.value = res?.total ?? 0;
   } finally {
-    loading.value = false;
+    if (seq === ordersSeq) loading.value = false;
   }
 }
 

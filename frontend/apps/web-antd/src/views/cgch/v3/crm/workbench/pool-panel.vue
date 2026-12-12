@@ -143,7 +143,9 @@ const dedupColumns = [
   { title: '操作', key: 'action', width: 90, align: 'right' as const },
 ];
 
+let poolSeq = 0;
 async function loadPool() {
+  const seq = ++poolSeq;
   loading.value = true;
   try {
     const res: any = await getCustomerPage({
@@ -153,10 +155,11 @@ async function loadPool() {
       name: keyword.value.trim() || undefined,
       countryCode: countryCode.value || undefined,
     } as any);
+    if (seq !== poolSeq) return;
     rows.value = res?.list ?? [];
     total.value = res?.total ?? 0;
   } finally {
-    loading.value = false;
+    if (seq === poolSeq) loading.value = false;
   }
 }
 

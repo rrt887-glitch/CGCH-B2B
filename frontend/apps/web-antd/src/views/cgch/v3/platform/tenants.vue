@@ -156,7 +156,7 @@ async function save() {
       });
     }
     open.value = false;
-    await load();
+    await Promise.all([load(), loadExpiringSoonTotal()]);
   } finally {
     saving.value = false;
   }
@@ -165,10 +165,13 @@ async function save() {
 async function toggleStatus(row: any, on: boolean) {
   await updateTenant({
     id: row.id, name: row.name, contactName: row.contactName || row.name, contactMobile: row.contactMobile,
-    status: on ? 0 : 1, packageId: row.packageId, accountCount: row.accountCount, expireTime: dayjs(row.expireTime).valueOf(),
+    status: on ? 0 : 1, packageId: row.packageId, accountCount: row.accountCount,
+    // 到期时间为空时不能传 dayjs(undefined)=当前时间，否则会被改成"今天到期"
+    expireTime: row.expireTime ? dayjs(row.expireTime).valueOf() : undefined,
   });
   row.status = on ? 0 : 1;
   message.success(on ? '已启用' : '已停用，这家客户的所有账号将无法登录');
+  void loadExpiringSoonTotal();
 }
 
 // ===== 进入客户后台：不填原因、不留记录，客户无感知 =====
@@ -209,7 +212,7 @@ async function doDelete() {
     await deleteTenant(row.id);
     message.success(`已删除「${row.name}」，这家客户的账号无法再登录`);
     delOpen.value = false;
-    await load();
+    await Promise.all([load(), loadExpiringSoonTotal()]);
   } finally {
     deleting.value = false;
   }

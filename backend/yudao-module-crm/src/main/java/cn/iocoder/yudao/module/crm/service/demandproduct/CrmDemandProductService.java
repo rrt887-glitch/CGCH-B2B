@@ -174,6 +174,8 @@ public class CrmDemandProductService {
         Map<Long, String> nameMap = demandProductMapper.selectByIds(allIds).stream()
                 .filter(r -> StrUtil.isNotBlank(r.getName()))
                 .collect(Collectors.toMap(CrmDemandProductDO::getId, CrmDemandProductDO::getName, (a, b) -> a));
+        // 分批批量更新（每批 500 条一条 SQL），避免逐条 UPDATE 在事务里持锁过长
+        List<Map<String, Object>> items = new ArrayList<>();
         for (CrmCustomerDO c : affected) {
             if (CollUtil.isEmpty(c.getDemandProductIds())) {
                 continue;
@@ -183,11 +185,16 @@ public class CrmDemandProductService {
                     .filter(StrUtil::isNotBlank)
                     .distinct()
                     .collect(Collectors.joining("、"));
-            customerMapper.updateById(new CrmCustomerDO()
-                    .setId(c.getId())
-                    .setDemandProduct(StrUtil.subPre(display, 255)));
+            Map<String, Object> item = new HashMap<>();
+            item.put("id", c.getId());
+            item.put("display", StrUtil.subPre(display, 255));
+            items.add(item);
         }
-        log.info("[syncCustomerDemandProductNames][产品 {} 改名，同步更新 {} 位客户展示名称]", productId, affected.size());
+        final int batchSize = 500;
+        for (int i = 0; i < items.size(); i += batchSize) {
+            customerMapper.updateDemandProductDisplay(items.subList(i, Math.min(i + batchSize, items.size())));
+        }
+        log.info("[syncCustomerDemandProductNames][产品 {} 改名，同步更新 {} 位客户展示名称]", productId, items.size());
     }
 
     private static String normalizeName(String raw) {

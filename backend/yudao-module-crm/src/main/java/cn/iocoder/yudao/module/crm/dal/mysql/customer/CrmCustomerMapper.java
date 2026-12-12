@@ -16,6 +16,8 @@ import cn.iocoder.yudao.module.crm.util.CrmPermissionUtils;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Update;
 import org.springframework.lang.Nullable;
 import org.springframework.util.Assert;
 
@@ -29,6 +31,15 @@ import java.util.List;
  */
 @Mapper
 public interface CrmCustomerMapper extends BaseMapperX<CrmCustomerDO> {
+
+    /**
+     * 批量刷新客户的需求产品展示文本（需求产品改名级联用）。
+     * 用一条 CASE WHEN SQL 更新一批，避免在事务里逐条 update 造成长事务/锁等待。
+     */
+    @Update("<script>UPDATE crm_customer SET demand_product = CASE id " +
+            "<foreach collection='items' item='it'>WHEN #{it.id} THEN #{it.display} </foreach>" +
+            "END WHERE id IN (<foreach collection='items' item='it' separator=','>#{it.id}</foreach>)</script>")
+    int updateDemandProductDisplay(@Param("items") List<java.util.Map<String, Object>> items);
 
     default Long selectCountByLockStatusAndOwnerUserId(Boolean lockStatus, Long ownerUserId) {
         return selectCount(new LambdaUpdateWrapper<CrmCustomerDO>()

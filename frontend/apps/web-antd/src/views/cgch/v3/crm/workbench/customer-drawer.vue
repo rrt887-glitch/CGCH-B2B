@@ -483,15 +483,20 @@ function syncFormsFromDetail(d: Record<string, any>) {
   profileForm.note = b.note || '';
 }
 
+let drawerLoadSeq = 0;
 async function loadCustomerAll(id: number) {
+  // ↑↓ 快速切客户时，旧请求后到不能把 A 客户资料显示在 B 客户上
+  const seq = ++drawerLoadSeq;
   loading.value = true;
   stopResearchPoll();
   try {
     const cust: any = await getCustomer(id);
+    if (seq !== drawerLoadSeq) return;
     detail.value = cust;
     if (cust) {
       syncFormsFromDetail(cust);
     }
+    if (seq !== drawerLoadSeq) return;
     await Promise.all([
       loadTimeline(id),
       loadResearch(id),
