@@ -111,6 +111,7 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
         CrmCustomerDO customer = initCustomer(createReqVO, userId);
         if (createReqVO.getDemandProductIds() != null) {
             List<Long> cleanIds = createReqVO.getDemandProductIds().stream().filter(Objects::nonNull).distinct().toList();
+            validateDemandProductIds(cleanIds);
             customer.setDemandProductIds(cleanIds);
             customer.setDemandProduct(demandProductService.formatDisplayNames(cleanIds));
         }
@@ -132,6 +133,16 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
      * @param ownerUserId 负责人编号
      * @return 客户信息 DO
      */
+    /** 需求产品编号必须真实存在（防止前端传任意 ID 关联到不存在/别的租户的产品） */
+    private void validateDemandProductIds(List<Long> ids) {
+        if (CollUtil.isEmpty(ids)) {
+            return;
+        }
+        if (demandProductService.resolveNames(ids).size() != ids.size()) {
+            throw new ServiceException(400, "需求产品不存在或已删除，请重新选择");
+        }
+    }
+
     private static CrmCustomerDO initCustomer(Object customer, Long ownerUserId) {
         return BeanUtils.toBean(customer, CrmCustomerDO.class).setOwnerUserId(ownerUserId)
                 .setOwnerTime(LocalDateTime.now());
@@ -154,6 +165,7 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
         if (updateReqVO.getDemandProductIds() != null) {
             List<Long> cleanIds = updateReqVO.getDemandProductIds().stream().filter(Objects::nonNull).distinct().toList();
             if (!cleanIds.isEmpty()) {
+                validateDemandProductIds(cleanIds);
                 updateObj.setDemandProductIds(cleanIds);
                 updateObj.setDemandProduct(demandProductService.formatDisplayNames(cleanIds));
             } else if (CollUtil.isNotEmpty(oldCustomer.getDemandProductIds())) {
@@ -629,7 +641,7 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
                     // 1.1 插入客户信息
                     CrmCustomerDO customer = initCustomer(importCustomer, rowOwnerUserId);
                     if (StrUtil.isNotBlank(importCustomer.getDemandProduct())) {
-                        List<Long> prodIds = demandProductService.resolveOrCreateByText(importCustomer.getDemandProduct());
+                        List<Long> prodIds = demandProductService.resolveExistingByText(importCustomer.getDemandProduct());
                         if (CollUtil.isNotEmpty(prodIds)) {
                             customer.setDemandProductIds(prodIds);
                             customer.setDemandProduct(demandProductService.formatDisplayNames(prodIds));
@@ -745,13 +757,13 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
                 }
                 // 需求产品取并集合并（保留老客户已选产品 + 追加本次导入的新产品）
                 if (StrUtil.isNotBlank(importCustomer.getDemandProduct())) {
-                    List<Long> incomingIds = demandProductService.resolveOrCreateByText(importCustomer.getDemandProduct());
+                    List<Long> incomingIds = demandProductService.resolveExistingByText(importCustomer.getDemandProduct());
                     if (CollUtil.isNotEmpty(incomingIds)) {
                         Set<Long> mergedSet = new LinkedHashSet<>();
                         if (CollUtil.isNotEmpty(existCustomer.getDemandProductIds())) {
                             mergedSet.addAll(existCustomer.getDemandProductIds());
                         } else if (StrUtil.isNotBlank(existCustomer.getDemandProduct())) {
-                            mergedSet.addAll(demandProductService.resolveOrCreateByText(existCustomer.getDemandProduct()));
+                            mergedSet.addAll(demandProductService.resolveExistingByText(existCustomer.getDemandProduct()));
                         }
                         mergedSet.addAll(incomingIds);
                         List<Long> mergedIds = new ArrayList<>(mergedSet);

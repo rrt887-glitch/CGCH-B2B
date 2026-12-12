@@ -134,6 +134,34 @@ public class CrmDemandProductService {
     }
 
     /**
+     * 只匹配已存在的需求产品，不自动新建（客户导入用：避免导入表格里的杂文本把产品选项污染）。
+     */
+    public List<Long> resolveExistingByText(String rawText) {
+        if (StrUtil.isBlank(rawText)) {
+            return Collections.emptyList();
+        }
+        List<CrmDemandProductDO> all = demandProductMapper.selectOrderedList(true);
+        Map<String, Long> byName = new HashMap<>();
+        for (CrmDemandProductDO p : all) {
+            if (StrUtil.isNotBlank(p.getName())) {
+                byName.putIfAbsent(p.getName().trim().toLowerCase(Locale.ROOT), p.getId());
+            }
+        }
+        List<Long> ids = new ArrayList<>();
+        for (String part : rawText.split("[,，、;；\n]+")) {
+            String key = StrUtil.trim(part).toLowerCase(Locale.ROOT);
+            if (key.isEmpty()) {
+                continue;
+            }
+            Long id = byName.get(key);
+            if (id != null && !ids.contains(id)) {
+                ids.add(id);
+            }
+        }
+        return ids;
+    }
+
+    /**
      * Excel 导入兼容：把逗号/顿号分隔的产品名称字符串解析为对应的产品 ID 列表（不存在则自动建入选项表）。
      */
     public List<Long> resolveOrCreateByText(String rawText) {
