@@ -11,6 +11,8 @@
 #   BACKUP_OSS_BUCKET=oss://xxx/cgch      配置后自动上传到阿里云 OSS（需要 ossutil 已安装）
 #   BACKUP_NOTIFY_WEBHOOK=https://...     企业微信/飞书 webhook，备份成功/失败都会通知
 #   BACKUP_HEARTBEAT_URL=https://...     UptimeRobot Push 监控地址（备份成功心跳，超时未收到即告警）
+#   BACKUP_ENCRYPT_PASS=强口令            设置后上传 OSS 的备份是加密单文件（数据库/Evolution/.env 全加密）；
+#                                          口令丢失=备份无法恢复，务必存到密码管理器
 #   BACKUP_MIN_FREE_GB=10                 升级前磁盘剩余空间下限（GB）
 set -uo pipefail
 
@@ -111,12 +113,6 @@ if [ -f "$OUT/.env" ] && [ -z "${BACKUP_ENCRYPT_PASS:-}" ] && [ -n "${BACKUP_OSS
   warn "注意：BACKUP_ENCRYPT_PASS 未设置，.env（含数据库密码/字段加密密钥）将以明文上传 OSS"
 fi
 [ -d "$DIR/certs" ] && tar czf "$OUT/certs.tgz" -C "$DIR" certs
-# .env 单独加密（含数据库密码与字段加密密钥），避免备份泄露即全泄露
-if [ -f "$DIR/.env" ] && [ -n "${BACKUP_ENCRYPT_PASS:-}" ]; then
-  openssl enc -aes-256-cbc -salt -pbkdf2 -pass env:BACKUP_ENCRYPT_PASS \
-    -in "$DIR/.env" -out "$OUT/env.enc" && shred -u "$OUT/.env" 2>/dev/null || true
-fi
-
 # ---------- 4. 校验与清单 ----------
 ( cd "$OUT" && sha256sum ./* > SHA256SUMS 2>/dev/null ) || true
 TOTAL=$(du -sh "$OUT" | awk '{print $1}')
@@ -126,8 +122,21 @@ say "备份完成：$OUT（$TOTAL）"
 if [ -n "${BACKUP_OSS_BUCKET:-}" ]; then
   if command -v ossutil >/dev/null 2>&1; then
     say "上传到 OSS：$BACKUP_OSS_BUCKET"
-    ossutil cp -r "$OUT" "${BACKUP_OSS_BUCKET%/}/$TS/" -f >/dev/null 2>&1 \
-      || die "OSS 上传失败（本地备份已保留）"
+    if [ -n "${BACKUP_ENCRYPT_PASS:-}" ]; then
+      # 配置了口令：整个备份目录打成加密单文件上传（数据库 dump / Evolution / .env 全部加密），
+      # 本地仍保留明文（只有 root 能读），便于就地排查与快速恢复。
+      ENC="$BACKUP_DIR/$TS.tar.gz.enc"
+      tar czf - -C "$OUT" . | openssl enc -aes-256-cbc -salt -pbkdf2 \
+        -pass env:BACKUP_ENCRYPT_PASS -out "$ENC" \
+        || die "备份加密失败（本地备份已保留：$OUT）"
+      ossutil cp "$ENC" "${BACKUP_OSS_BUCKET%/}/$TS/backup.tar.gz.enc" -f >/dev/null 2>&1 \
+        || die "OSS 上传失败（本地备份已保留，加密包：$ENC）"
+      rm -f "$ENC"
+      say "已上传加密备份（解压需 BACKUP_ENCRYPT_PASS）"
+    else
+      ossutil cp -r "$OUT" "${BACKUP_OSS_BUCKET%/}/$TS/" -f >/dev/null 2>&1 \
+        || die "OSS 上传失败（本地备份已保留）"
+    fi
   else
     die "已配置 BACKUP_OSS_BUCKET 但未安装 ossutil，异地备份没有完成（请安装 ossutil 或临时移除该配置）"
   fi

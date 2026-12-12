@@ -72,6 +72,21 @@ docker exec -i restore-mysql mysql -uroot -ptest ruoyi-vue-pro -e "
 
 ### 2.5 OSS 异地备份（2026-12-11 已配置）
 
+> **加密说明**：在 `/opt/cgch/.env.backup` 设置 `BACKUP_ENCRYPT_PASS` 后，
+> 上传到 OSS 的是 Aes-256-CBC 加密的单文件 `<时间戳>/backup.tar.gz.enc`（数据库、Evolution、.env 全加密）。
+> 本地 `/var/backups/cgch/` 仍是明文（只有 root 可读），日常恢复用本地备份即可。
+>
+> **从 OSS 恢复加密备份**：
+> ```bash
+> # 1) 下载（把时间戳换成实际目录）
+> ossutil cp oss://cgch-backup/cgch/2026-12-13-023000/backup.tar.gz.enc /tmp/backup.tar.gz.enc
+> # 2) 解密并解压（会提示输入口令，或把口令放进环境变量 BACKUP_ENCRYPT_PASS）
+> mkdir -p /tmp/restore && openssl enc -d -aes-256-cbc -pbkdf2 -pass env:BACKUP_ENCRYPT_PASS \
+>   -in /tmp/backup.tar.gz.enc | tar xz -C /tmp/restore
+> # 3) 之后按下面的本地恢复步骤使用 /tmp/restore 里的 mysql.sql.gz / .env 等文件
+> ```
+> 口令丢失则加密备份无法恢复（这是加密的代价），所以口令必须同时保存在密码管理器和至少一处离线副本。
+
 - OSS 桶：`cgch-backup`（新加坡 oss-ap-southeast-1，私有，本地冗余）
 - RAM 用户：`cgch-backup`（权限 AliyunOSSFullAccess）
 - ossutil 配置文件：`/root/.ossutilconfig`，**endpoint 用内网 `oss-ap-southeast-1-internal.aliyuncs.com`**（服务器与桶同地域，免费且快）
