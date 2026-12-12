@@ -1,7 +1,9 @@
 package cn.iocoder.yudao.module.channel.dal.dataobject.whatsapp;
 
 import cn.iocoder.yudao.framework.tenant.core.db.TenantBaseDO;
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.KeySequence;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.*;
@@ -51,6 +53,7 @@ public class ChannelWaMessageDO extends TenantBaseDO {
     /**
      * Meta 消息编号（wamid）
      */
+    @TableField(insertStrategy = FieldStrategy.NOT_EMPTY, updateStrategy = FieldStrategy.NOT_EMPTY)
     private String waMessageId;
     /**
      * 类型：text、image、document、audio、video、sticker、location、template、interactive 等
