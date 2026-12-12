@@ -33,6 +33,15 @@ public class WebsiteFetcher {
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10))
             .followRedirects(HttpClient.Redirect.NEVER).build();
 
+    /** 取 '#' 之前的内容（注释/锚点）；直接 split("#")[0] 在整行是 "#" 时会得到空数组而越界 */
+    private static String beforeHash(String s) {
+        if (s == null) {
+            return "";
+        }
+        int i = s.indexOf('#');
+        return i < 0 ? s : s.substring(0, i);
+    }
+
     /** 一个页面：地址、标题、正文（已截断） */
     public record Page(String url, String title, String text) {
     }
@@ -102,7 +111,7 @@ public class WebsiteFetcher {
                 continue;
             }
             try {
-                URI u = new URI(href.split("#")[0]);
+                URI u = new URI(beforeHash(href));
                 if (!sameSite(root, u) || !INTERESTING.matcher(u.getPath() + " " + a.text()).find()) {
                     continue;
                 }
@@ -178,7 +187,9 @@ public class WebsiteFetcher {
         int i = contentType.toLowerCase(Locale.ROOT).indexOf("charset=");
         if (i >= 0) {
             try {
-                return java.nio.charset.Charset.forName(contentType.substring(i + 8).replace("\"", "").split(";")[0].trim());
+                String rest = contentType.substring(i + 8).replace("\"", "");
+                int semi = rest.indexOf(';');
+                return java.nio.charset.Charset.forName((semi < 0 ? rest : rest.substring(0, semi)).trim());
             } catch (Exception ignored) {
                 // 落到 UTF-8
             }
@@ -248,7 +259,7 @@ public class WebsiteFetcher {
             Robots r = new Robots();
             boolean mine = false;
             for (String raw : StrUtil.nullToEmpty(txt).split("\\r?\\n")) {
-                String line = raw.split("#")[0].trim();
+                String line = beforeHash(raw).trim();
                 int c = line.indexOf(':');
                 if (c < 0) {
                     continue;

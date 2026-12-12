@@ -55,8 +55,9 @@ public class ChannelResearchController {
     @PreAuthorize("@ss.hasPermission('channel:research')")
     public CommonResult<PageResult<Map<String, Object>>> page(@Valid PageParam req,
                                                              @RequestParam(value = "customerId", required = false) Long customerId,
-                                                             @RequestParam(value = "clueId", required = false) Long clueId) {
-        PageResult<ChannelResearchDO> p = channelResearchService.page(req, customerId, clueId);
+                                                             @RequestParam(value = "clueId", required = false) Long clueId,
+                                                             @RequestParam(value = "onlyCustomer", required = false) Boolean onlyCustomer) {
+        PageResult<ChannelResearchDO> p = channelResearchService.page(req, customerId, clueId, Boolean.TRUE.equals(onlyCustomer));
         return success(new PageResult<>(p.getList().stream().map(r -> vo(r, false)).toList(), p.getTotal()));
     }
 
@@ -99,6 +100,19 @@ public class ChannelResearchController {
         return success(true);
     }
 
+    /** 历史失败记录里可能残留 Java 异常原文：只展示可理解的原因，技术细节留在日志里（ZHISHU-05） */
+    static String friendlyReason(String detail) {
+        if (detail == null || detail.isBlank()) {
+            return detail;
+        }
+        String d = detail;
+        if (d.contains("out of bounds") || d.contains("Index ") || d.contains("NullPointer")
+                || d.contains("java.") || d.contains("Exception") || d.contains("Error")) {
+            return "背调处理出现技术异常（已记录日志），请稍后重试或更换官网/线索";
+        }
+        return d;
+    }
+
     private static Long toLong(Object o) {
         return o == null || String.valueOf(o).isBlank() ? null : Long.valueOf(String.valueOf(o));
     }
@@ -113,7 +127,7 @@ public class ChannelResearchController {
         m.put("customerId", r.getCustomerId());
         m.put("clueId", r.getClueId());
         m.put("status", r.getStatus());
-        m.put("reasonDetail", r.getReasonDetail());
+        m.put("reasonDetail", friendlyReason(r.getReasonDetail()));
         m.put("userId", r.getUserId());
         m.put("createTime", r.getCreateTime() == null ? null : r.getCreateTime().format(TIME));
         if (full) {

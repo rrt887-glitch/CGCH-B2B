@@ -60,7 +60,7 @@ export namespace ChannelResearchApi {
 }
 
 export const createResearch = (data: ChannelResearchApi.CreateReq) => requestClient.post<number>('/channel/research/create', data);
-export const getResearchPage = (params: PageParam & { clueId?: number; customerId?: number }) =>
+export const getResearchPage = (params: PageParam & { clueId?: number; customerId?: number; onlyCustomer?: boolean }) =>
   requestClient.get<PageResult<ChannelResearchApi.Research>>('/channel/research/page', { params });
 export const getResearch = (id: number) => requestClient.get<ChannelResearchApi.Research>(`/channel/research/get?id=${id}`);
 export const applyResearch = (id: number) => requestClient.post<string[]>(`/channel/research/apply?id=${id}`);

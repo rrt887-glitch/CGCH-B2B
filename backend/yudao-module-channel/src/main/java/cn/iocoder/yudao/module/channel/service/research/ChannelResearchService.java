@@ -232,27 +232,53 @@ public class ChannelResearchService {
         ChannelResearchDO dup = (site != null || customerId != null || clueId != null)
                 ? findRecentDuplicate(site, customerId, clueId) : null;
         if (dup != null) {
+            if (ChannelResearchDO.STATUS_FAILED.equals(dup.getStatus())) {
+                // 失败记录不复用结果，而是复用这一条重新执行：避免同一官网失败记录越堆越多（ZHISHU-02）
+                channelResearchMapper.updateById(new ChannelResearchDO().setId(dup.getId())
+                        .setStatus(ChannelResearchDO.STATUS_RUNNING).setReasonDetail("")
+                        .setCompanyName(StrUtil.maxLength(name, 200)).setWebsite(site)
+                        .setFacebookUrl(fb).setLinkedinUrl(li));
+                submitRun(dup.getId(), new ResearchClues(resolvedEmail, resolvedPhone, raw));
+                return dup.getId();
+            }
             return dup.getId();
         }
         ChannelResearchDO r = ChannelResearchDO.builder().companyName(StrUtil.maxLength(name, 200)).website(site).facebookUrl(fb).linkedinUrl(li)
                 .customerId(customerId).clueId(clueId).status(ChannelResearchDO.STATUS_RUNNING).userId(userId).build();
         channelResearchMapper.insert(r);
-        ResearchClues clues = new ResearchClues(resolvedEmail, resolvedPhone, raw);
+        submitRun(r.getId(), new ResearchClues(resolvedEmail, resolvedPhone, raw));
+        return r.getId();
+    }
+
+    /** 异步执行一次背调；异常兜底并把可理解的原因写回记录（技术细节只进日志） */
+    private void submitRun(Long id, ResearchClues clues) {
         Long tenantId = TenantContextHolder.getTenantId();
         executor.submit(() -> TenantUtils.execute(tenantId, () -> {
             try {
-                run(r.getId(), clues);
+                run(id, clues);
                 // run 内部有兜底，但线程异常/任务被丢弃时状态可能仍停在 running
-                ChannelResearchDO now = channelResearchMapper.selectById(r.getId());
+                ChannelResearchDO now = channelResearchMapper.selectById(id);
                 if (now != null && ChannelResearchDO.STATUS_RUNNING.equals(now.getStatus())) {
-                    fail(r.getId(), "背调异常中断，请重新发起");
+                    fail(id, "背调异常中断，请重新发起");
                 }
-            } catch (Exception e) {
-                log.warn("[create][背调({}) 执行失败] {}", r.getId(), e.getMessage());
-                fail(r.getId(), "背调失败：" + StrUtil.subPre(StrUtil.nullToEmpty(e.getMessage()), 200));
+            } catch (Throwable e) {
+                log.warn("[create][背调({}) 执行失败]", id, e);
+                fail(id, "背调失败：" + friendlyError(e));
             }
         }));
-        return r.getId();
+    }
+
+    /** 把技术异常翻译成用户能看懂的原因（ZHISHU-05） */
+    static String friendlyError(Throwable e) {
+        String msg = StrUtil.nullToEmpty(e == null ? null : e.getMessage());
+        boolean technical = msg.contains("out of bounds") || msg.contains("Index ") || msg.contains("NullPointer")
+                || msg.contains("java.") || msg.contains("Exception") || msg.contains("Error")
+                // 没有中文的异常信息多为框架/网络英文原文，也不直接展示
+                || !msg.matches(".*[\\u4e00-\\u9fa5].*");
+        if (technical) {
+            return "技术异常（已记录日志），请稍后重试或更换官网/线索";
+        }
+        return StrUtil.subPre(msg, 180);
     }
 
     private static String firstNonBlank(String... values) {
@@ -283,7 +309,7 @@ public class ChannelResearchService {
                             .eqIfPresent(ChannelResearchDO::getCustomerId, customerId)
                             .eqIfPresent(ChannelResearchDO::getClueId, clueId)
                             .in(ChannelResearchDO::getStatus, java.util.List.of(ChannelResearchDO.STATUS_RUNNING,
-                                    ChannelResearchDO.STATUS_DONE))
+                                    ChannelResearchDO.STATUS_DONE, ChannelResearchDO.STATUS_FAILED))
                             .gt(ChannelResearchDO::getCreateTime, since)
                             .orderByDesc(ChannelResearchDO::getId)
                             .last("LIMIT 20"));
@@ -431,8 +457,9 @@ public class ChannelResearchService {
             channelResearchMapper.updateById(new ChannelResearchDO().setId(id).setStatus(ChannelResearchDO.STATUS_DONE)
                     .setReport(report.toString()).setSources(JsonUtils.toJsonString(sources))
                     .setCompanyName(StrUtil.maxLength(name, 200)).setReasonDetail(StrUtil.nullToEmpty(siteNote)));
-        } catch (Exception e) {
-            fail(id, "AI 整理失败：" + e.getMessage());
+        } catch (Throwable e) {
+            log.warn("[run][背调({}) AI 整理失败]", id, e);
+            fail(id, "AI 整理失败：" + friendlyError(e));
         }
     }
 
@@ -685,8 +712,12 @@ public class ChannelResearchService {
     }
 
     public PageResult<ChannelResearchDO> page(PageParam req, Long customerId, Long clueId) {
+        return page(req, customerId, clueId, false);
+    }
+
+    public PageResult<ChannelResearchDO> page(PageParam req, Long customerId, Long clueId, boolean onlyCustomer) {
         markStuckAsFailed();
-        return channelResearchMapper.selectPage(req, customerId, clueId, null);
+        return channelResearchMapper.selectPage(req, customerId, clueId, null, onlyCustomer);
     }
 
     /** 执行线程丢失/异常时 running 会一直停住；超过 10 分钟的统一标记失败 */

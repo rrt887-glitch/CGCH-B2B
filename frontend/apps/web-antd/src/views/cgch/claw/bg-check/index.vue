@@ -186,17 +186,39 @@ function retryCurrent() {
 // ===== 历史列表与详情 =====
 const list = ref<ChannelResearchApi.Research[]>([]);
 const historyKeyword = ref('');
+/** 只看客户：过滤营销/系统域名，并按官网/公司名去重（ZHISHU-04） */
+const onlyCustomer = ref(true);
 const filteredList = computed(() => {
   const kw = historyKeyword.value.trim().toLowerCase();
-  if (!kw) return list.value;
-  return list.value.filter((r) => {
-    const text = `${r.companyName || ''} ${r.website || ''} ${r.facebookUrl || ''} ${r.linkedinUrl || ''}`.toLowerCase();
-    return text.includes(kw);
-  });
+  const seen = new Set<string>();
+  const out: ChannelResearchApi.Research[] = [];
+  for (const r of list.value) {
+    // 同一官网/公司只保留最新一条（列表按 id 倒序）
+    const key = `${(r.website || '').toLowerCase()}|${(r.companyName || '').toLowerCase()}`;
+    if (key !== '|' && seen.has(key)) continue;
+    seen.add(key);
+    if (kw) {
+      const text = `${r.companyName || ''} ${r.website || ''} ${r.facebookUrl || ''} ${r.linkedinUrl || ''}`.toLowerCase();
+      if (!text.includes(kw)) continue;
+    }
+    out.push(r);
+  }
+  return out;
 });
 
 async function loadList() {
-  list.value = (await getResearchPage({ pageNo: 1, pageSize: 50 })).list;
+  list.value = (
+    await getResearchPage({
+      pageNo: 1,
+      pageSize: 50,
+      onlyCustomer: onlyCustomer.value || undefined,
+    })
+  ).list;
+}
+
+function toggleOnlyCustomer() {
+  onlyCustomer.value = !onlyCustomer.value;
+  void loadList();
 }
 
 const current = ref<ChannelResearchApi.Research>();
@@ -539,7 +561,27 @@ onMounted(async () => {
       <aside class="bgc__left">
         <div class="bgc-list-head">
           <span class="font-semibold text-[#1D1D1F]">历史档案</span>
-          <span class="bgc-count">{{ list.length }}</span>
+          <span class="bgc-count">{{ filteredList.length }}</span>
+        </div>
+
+        <div class="bgc-list-filter">
+          <button
+            type="button"
+            class="bgc-filter-chip"
+            :class="{ on: !onlyCustomer }"
+            @click="onlyCustomer && toggleOnlyCustomer()"
+          >
+            全部记录
+          </button>
+          <button
+            type="button"
+            class="bgc-filter-chip"
+            :class="{ on: onlyCustomer }"
+            title="过滤营销/系统域名的背调记录，按官网/公司名去重"
+            @click="!onlyCustomer && toggleOnlyCustomer()"
+          >
+            只看客户
+          </button>
         </div>
 
         <div class="bgc-history-search">
@@ -555,7 +597,13 @@ onMounted(async () => {
         <div class="bgc-list-scroll">
           <div v-if="filteredList.length === 0" class="bgc-empty-mini">
             <IconifyIcon icon="lucide:inbox" class="size-5 opacity-50" />
-            <span>{{ historyKeyword ? '没有匹配的记录' : '暂无背调记录' }}</span>
+            <span>{{
+              historyKeyword
+                ? '没有匹配的记录'
+                : onlyCustomer
+                  ? '暂无客户类背调记录，可点「全部记录」查看'
+                  : '暂无背调记录'
+            }}</span>
           </div>
 
           <div
@@ -2087,5 +2135,28 @@ onMounted(async () => {
   .bgc-btn:active {
     transform: none;
   }
+}
+
+.bgc-list-filter {
+  display: flex;
+  gap: 5px;
+  padding: 0 10px 7px;
+}
+
+.bgc-filter-chip {
+  height: 23px;
+  padding: 0 9px;
+  font-size: 11.5px;
+  color: #6e6e73;
+  cursor: pointer;
+  background: rgb(118 118 128 / 9%);
+  border: 0;
+  border-radius: 999px;
+}
+
+.bgc-filter-chip.on {
+  color: #7c3aed;
+  background: rgb(124 58 237 / 12%);
+  font-weight: 600;
 }
 </style>

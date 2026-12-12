@@ -101,6 +101,7 @@ public class ChannelAssistantTools {
                 prop("keyword", "string", "关键词，必填"), prop("days", "integer", "只看最近多少天，默认 30"));
         tool(tools, "get_stats", "查看询盘量、回复率、AI 处理量、线索、AI 用量（千 token）等统计",
                 prop("days", "integer", "最近多少天，默认 30"));
+        tool(tools, "customer_stage_stats", "按客户阶段统计客户人数（新询盘/报价/样品/谈判/成交/复购），回答「各阶段分别多少人」时必须用这个工具");
         tool(tools, "pending_drafts", "列出 AI 已起草但还等业务员确认或处理的回复，以及原因");
         return tools;
     }
@@ -141,6 +142,7 @@ public class ChannelAssistantTools {
             case "followups_due" -> followups(ctx, num(args, "days", 7, 0, 90), num(args, "inactive_days", 30, 1, 3650));
             case "search_messages" -> searchMessages(ctx, text(args, "keyword"), num(args, "days", 30, 1, 365));
             case "get_stats" -> stats(ctx, num(args, "days", 30, 1, 366));
+            case "customer_stage_stats" -> customerStageStats(ctx);
             case "pending_drafts" -> pendingDrafts(ctx);
             default -> Map.of("error", "未知工具：" + name);
         };
@@ -174,6 +176,7 @@ public class ChannelAssistantTools {
         m.put("whatsapp", c.getWhatsapp());
         m.put("ownerUserId", c.getOwnerUserId());
         m.put("dealStatus", Boolean.TRUE.equals(c.getDealStatus()) ? "已成交" : "未成交");
+        m.put("stage", stageLabel(c.getStage()));
         m.put("lastContact", c.getContactLastTime() == null ? null : c.getContactLastTime().format(DAY));
         m.put("nextContact", c.getContactNextTime() == null ? null : c.getContactNextTime().format(DAY));
         return m;
@@ -310,6 +313,51 @@ public class ChannelAssistantTools {
             }
         }
         return Map.of("count", out.size(), "messages", out);
+    }
+
+    /** 客户阶段名称（与 crm_customer_stage 字典默认值一致） */
+    static String stageLabel(Integer stage) {
+        if (stage == null) {
+            return "未分阶段";
+        }
+        // 与系统字典 crm_customer_stage 的默认值一致（客户可在字典里改名，这里给的是标准叫法）
+        return switch (stage) {
+            case 1 -> "新询盘";
+            case 2 -> "报价";
+            case 3 -> "样品";
+            case 4 -> "谈判";
+            case 5 -> "成交";
+            case 6 -> "复购";
+            default -> "其他阶段（" + stage + "）";
+        };
+    }
+
+    /** 按客户阶段统计人数（ZHISHU-03：AI 之前误以为只有「已成交/未成交」两种阶段） */
+    private Object customerStageStats(Ctx ctx) {
+        com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<CrmCustomerDO> q =
+                new com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<>();
+        q.select("stage AS s", "COUNT(*) AS n").groupBy("stage");
+        if (!ctx.all()) {
+            q.in("owner_user_id", ctx.visibleUsers().isEmpty() ? List.of(-1L) : ctx.visibleUsers());
+        }
+        List<Map<String, Object>> stages = new ArrayList<>();
+        long total = 0;
+        for (Map<String, Object> row : crmCustomerMapper.selectMaps(q)) {
+            Object sObj = row.get("s") != null ? row.get("s") : row.get("S");
+            Object nObj = row.get("n") != null ? row.get("n") : row.get("N");
+            int stage = sObj == null ? 0 : ((Number) sObj).intValue();
+            long count = nObj == null ? 0 : ((Number) nObj).longValue();
+            total += count;
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("stage", stage);
+            m.put("name", stage == 0 ? "未分阶段" : stageLabel(stage));
+            m.put("count", count);
+            stages.add(m);
+        }
+        stages.sort(java.util.Comparator.comparingLong(m -> ((Number) m.get("stage")).longValue()));
+        return Map.of("total", total, "stages", stages,
+                "notes", "阶段来自客户看板（crm_customer_stage 字典，共 6 个：新询盘/报价/样品/谈判/成交/复购）；"
+                        + "「已成交/未成交」只是成交状态，不是阶段。回答各阶段人数时请直接引用 stages 的 name 与 count。");
     }
 
     private Object stats(Ctx ctx, int days) {
