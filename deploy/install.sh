@@ -41,6 +41,10 @@ die() { printf '\033[1;31m错误：%s\033[0m\n' "$*" >&2; exit 1; }
 
 [ "$(id -u)" = 0 ] || die "请用 root 用户执行（或在命令前加 sudo）"
 
+# 部署互斥锁：自动部署/手动部署/回滚并发执行会互相覆盖 compose 文件、并发跑迁移
+exec 9>/run/cgch-deploy.lock
+flock -n 9 || die "已有另一个部署/回滚正在进行，请等它结束后重试"
+
 # ---------- 1. Docker ----------
 if ! command -v docker >/dev/null 2>&1; then
   say "安装 Docker"

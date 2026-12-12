@@ -17,6 +17,10 @@ say() { printf '\033[1;32m==> %s\033[0m\n' "$*"; }
 die() { printf '\033[1;31m错误：%s\033[0m\n' "$*" >&2; exit 1; }
 
 [ "$(id -u)" = 0 ] || die "请用 root 执行（或在命令前加 sudo）"
+
+# 与 install.sh 共用部署锁：回滚和部署不能同时改 compose / 跑迁移
+exec 9>/run/cgch-deploy.lock
+flock -n 9 || die "已有部署/回滚正在进行，请等它结束后重试"
 cd "$DIR" 2>/dev/null || die "找不到 $DIR，请确认服务器已安装"
 
 [ -f "$HIST" ] || die "还没有部署历史（$HIST）。请先正常部署一次，之后才能回滚"
