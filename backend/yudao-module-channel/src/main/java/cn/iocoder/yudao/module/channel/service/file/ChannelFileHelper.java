@@ -115,7 +115,7 @@ public class ChannelFileHelper {
             return false;
         }
         Matcher m = LOCAL_URL.matcher(path);
-        return m.lookAt();
+        return m.lookingAt();
     }
 
     /**
