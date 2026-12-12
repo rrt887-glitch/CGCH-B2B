@@ -70,6 +70,8 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
     @Resource
     private CrmCustomerMapper customerMapper;
     @Resource
+    private org.springframework.data.redis.core.StringRedisTemplate stringRedisTemplate;
+    @Resource
     private CrmOwnerRecordService ownerRecordService;
 
     @Resource
@@ -411,6 +413,28 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
     @Override
     public CrmCustomerImportRespVO importCustomerList(List<CrmCustomerImportExcelVO> importCustomers,
                                                       CrmCustomerImportReqVO importReqVO) {
+        // 同一租户同一时间只允许一个导入：并发导入会各自基于旧快照判重，产生重复客户
+        Long tenantId = cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder.getRequiredTenantId();
+        String lockKey = "cgch:crm:import:" + tenantId;
+        Boolean locked = stringRedisTemplate.opsForValue()
+                .setIfAbsent(lockKey, "1", java.time.Duration.ofMinutes(10));
+        if (!Boolean.TRUE.equals(locked)) {
+            throw new ServiceException(400, "另一个客户导入正在进行，请等它结束后再试");
+        }
+        try {
+            return doImportCustomerList(importCustomers, importReqVO);
+        } finally {
+            try {
+                stringRedisTemplate.delete(lockKey);
+            } catch (Exception ignore) {
+                // 删除失败最多等 10 分钟自动过期
+            }
+        }
+    }
+
+    /** 导入的实际逻辑（外层已加租户级互斥锁） */
+    private CrmCustomerImportRespVO doImportCustomerList(List<CrmCustomerImportExcelVO> importCustomers,
+                                                         CrmCustomerImportReqVO importReqVO) {
         // 保留原始 Excel 行号后再过滤空行，保证报错/跳过行号与表格真实行号完全一致
         List<Map.Entry<Integer, CrmCustomerImportExcelVO>> indexedRows = new ArrayList<>();
         if (CollUtil.isNotEmpty(importCustomers)) {

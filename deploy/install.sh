@@ -349,6 +349,11 @@ fi
 # 数据库升级脚本优先用 GitHub 上的最新版：SQL 修好了不用等镜像重新构建（镜像构建要十几分钟）。
 # 下载失败（服务器访问不了 GitHub）时什么都不做，继续用镜像里内置的脚本，不影响升级。
 SRC_REPO=${CGCH_SOURCE_REPO:-rrt887-glitch/CGCH-B2B}
+# 迁移来源默认跟随部署版本：固定版本发布/回滚时用该提交的迁移，避免"旧代码 + main 新结构"
+SRC_REF="main"
+if [ -n "${CGCH_VERSION:-}" ] && [ "${CGCH_VERSION}" != "latest" ]; then
+  SRC_REF="${CGCH_VERSION}"
+fi
 # 私有仓库需要令牌：把只读 token 放到 /opt/cgch/.github-token（只存服务器本地，不进仓库）
 GH_TOKEN=""
 for tf in "$DIR/.github-token" "/opt/cgch/.github-token"; do
@@ -363,9 +368,9 @@ fetch_src() {
   if [ -n "$GH_TOKEN" ]; then
     curl -fsSL --max-time 90 -H "Authorization: Bearer $GH_TOKEN" \
       -H "Accept: application/vnd.github+json" \
-      "https://api.github.com/repos/$SRC_REPO/tarball/main" -o /tmp/cgch-src.tgz
+      "https://api.github.com/repos/$SRC_REPO/tarball/$SRC_REF" -o /tmp/cgch-src.tgz
   else
-    curl -fsSL --max-time 60 "https://codeload.github.com/$SRC_REPO/tar.gz/refs/heads/main" -o /tmp/cgch-src.tgz
+    curl -fsSL --max-time 60 "https://codeload.github.com/$SRC_REPO/tar.gz/$SRC_REF" -o /tmp/cgch-src.tgz
   fi
 }
 if fetch_src 2>/dev/null; then

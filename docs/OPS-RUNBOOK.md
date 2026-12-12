@@ -119,9 +119,25 @@ docker exec -i restore-mysql mysql -uroot -ptest ruoyi-vue-pro -e "
 | CGCH 核心接口 | `https://hig.global/admin-api/public/site/about` | 5 分钟 | UptimeRobot（免费版最短 5 分钟） |
 | CGCH 首页 | `https://hig.global/` | 5 分钟 | UptimeRobot |
 
+**备份心跳（强烈建议加）**：备份脚本在 /var/backups/cgch/heartbeat 写入时间戳（备份成功才更新）。
+在 UptimeRobot 加一个监控，URL 用服务器上的文件不行（外部访问不到），推荐做法：
+用阿里云云监控的「自定义事件/日志」或简单在备份脚本里加 curl 推送 UptimeRobot Push API：
+```bash
+# /opt/cgch/.env.backup 里加：
+# BACKUP_HEARTBEAT_URL=https://heartbeat.uptimerobot.com/xxxxx  （Push 监控给的地址）
+# 备份脚本会自动 curl 这个地址；24 小时没收到即告警
+```
+
 告警邮箱：rtt887@gmail.com。UptimeRobot 控制台：https://dashboard.uptimerobot.com
 
-4. 容器健康检查（可选）
+4. Cloudflare 真实 IP：Caddyfile 顶部已配置 `trusted_proxies static <Cloudflare 网段>` + `client_ip_headers CF-Connecting-IP`。
+   接入 Cloudflare 后，登录日志/审计里看到的就是客户真实 IP（不再全是 CF 节点 IP）。
+   如果以后不用 Cloudflare，直接走源站：删掉 Caddyfile 顶部那段即可（不影响其他功能）。
+
+5. 消息去重唯一索引：迁移 064 之后，`channel_wa_message` 的 `idx_account_wamid` 是唯一索引，
+   webhook 重试/并发写入产生的重复消息会被数据库直接拦掉。
+
+6. 容器健康检查（可选）
 
 ```bash
 # 每天巡检一次（可加到 crontab）

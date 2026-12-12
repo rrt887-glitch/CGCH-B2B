@@ -10,6 +10,7 @@
 #   BACKUP_RETENTION_DAYS=7               本地保留天数
 #   BACKUP_OSS_BUCKET=oss://xxx/cgch      配置后自动上传到阿里云 OSS（需要 ossutil 已安装）
 #   BACKUP_NOTIFY_WEBHOOK=https://...     企业微信/飞书 webhook，备份成功/失败都会通知
+#   BACKUP_HEARTBEAT_URL=https://...     UptimeRobot Push 监控地址（备份成功心跳，超时未收到即告警）
 #   BACKUP_MIN_FREE_GB=10                 升级前磁盘剩余空间下限（GB）
 set -uo pipefail
 
@@ -140,4 +141,9 @@ if [ "$MODE" = "--pre-upgrade" ]; then
 fi
 
 notify "成功" "目录：$OUT\n大小：$TOTAL\n模式：$MODE"
+# 备份心跳：配置 BACKUP_HEARTBEAT_URL（UptimeRobot Push 监控地址）后，成功后打点；
+# 超过设定周期没收到心跳会由 UptimeRobot 发告警（能发现"备份根本没跑"这类静默故障）
+if [ -n "${BACKUP_HEARTBEAT_URL:-}" ]; then
+  curl -fsS -m 10 "${BACKUP_HEARTBEAT_URL}" >/dev/null 2>&1 && say "已发送备份心跳" || warn "备份心跳发送失败（备份本身已完成）"
+fi
 say "全部完成"
