@@ -1176,11 +1176,20 @@ async function toggleTeamPublic(on: boolean) {
 }
 
 // ===== 会话整理：收藏、归档、备注名、转交 =====
+let starBusy = false;
 async function toggleStar(c: ChannelWaApi.Conversation) {
-  await starWaConversation(c.id, !c.starred);
-  c.starred = !c.starred;
-  if (current.value?.id === c.id) current.value.starred = c.starred;
-  await loadConversations(true);
+  if (starBusy) return;
+  starBusy = true;
+  try {
+    await starWaConversation(c.id, !c.starred);
+    c.starred = !c.starred;
+    if (current.value?.id === c.id) current.value.starred = c.starred;
+    await loadConversations(true);
+  } catch {
+    // 失败提示由全局拦截器负责，状态保持原值
+  } finally {
+    starBusy = false;
+  }
 }
 async function toggleArchive(c: ChannelWaApi.Conversation) {
   await archiveWaConversation(c.id, !c.archived);
@@ -1196,12 +1205,18 @@ function openRemark() {
   remarkText.value = cleanText(current.value?.remarkName);
   remarkOpen.value = true;
 }
+const remarkSaving = ref(false);
 async function saveRemark() {
-  if (!current.value) return;
-  await remarkWaConversation(current.value.id, remarkText.value.trim());
-  current.value.remarkName = remarkText.value.trim() || undefined;
-  remarkOpen.value = false;
-  await loadConversations(true);
+  if (!current.value || remarkSaving.value) return;
+  remarkSaving.value = true;
+  try {
+    await remarkWaConversation(current.value.id, remarkText.value.trim());
+    current.value.remarkName = remarkText.value.trim() || undefined;
+    remarkOpen.value = false;
+    await loadConversations(true);
+  } finally {
+    remarkSaving.value = false;
+  }
 }
 const groupOpen = ref(false);
 const groupSending = ref(false);
@@ -1415,9 +1430,12 @@ async function doTransfer() {
   }
 }
 // ===== 会话状态、优先级（参考 Chatwoot） =====
+const statusSaving = ref(false);
 async function setStatus(st: ChannelWaApi.ConversationStatus) {
-  if (!current.value) return;
-  await setWaConversationStatus(current.value.id, st);
+  if (!current.value || statusSaving.value) return;
+  statusSaving.value = true;
+  try {
+    await setWaConversationStatus(current.value.id, st);
   message.success(
     st === 'resolved'
       ? '已标记为已解决，客户再来消息时会自动回到进行中'
@@ -1425,15 +1443,24 @@ async function setStatus(st: ChannelWaApi.ConversationStatus) {
         ? '已标记为待处理'
         : '已重新打开',
   );
-  current.value.status = st;
-  await Promise.all([refreshCurrent(), loadConversations(true)]);
-  emit('changed');
+    current.value.status = st;
+    await Promise.all([refreshCurrent(), loadConversations(true)]);
+    emit('changed');
+  } finally {
+    statusSaving.value = false;
+  }
 }
+const prioritySaving = ref(false);
 async function setPriority(p: number) {
-  if (!current.value) return;
-  await setWaConversationPriority(current.value.id, p);
-  current.value.priority = p;
-  await Promise.all([refreshCurrent(), loadConversations(true)]);
+  if (!current.value || prioritySaving.value) return;
+  prioritySaving.value = true;
+  try {
+    await setWaConversationPriority(current.value.id, p);
+    current.value.priority = p;
+    await Promise.all([refreshCurrent(), loadConversations(true)]);
+  } finally {
+    prioritySaving.value = false;
+  }
 }
 
 function onMenu(key: string) {
@@ -2093,7 +2120,7 @@ watch(
 const noteText = ref('');
 const noteSaving = ref(false);
 async function sendNote() {
-  if (!current.value || !noteText.value.trim()) return;
+  if (!current.value || !noteText.value.trim() || noteSaving.value) return;
   noteSaving.value = true;
   try {
     const ev = await addWaConversationNote(
@@ -2413,7 +2440,9 @@ async function copyComposerForTemplate() {
   }
 }
 
+const tplSending = ref(false);
 async function sendTemplate() {
+  if (tplSending.value) return;
   const t = chosen.value;
   if (!t) {
     message.warning('请选择模板');
@@ -2423,21 +2452,26 @@ async function sendTemplate() {
     message.warning('请填写全部模板变量');
     return;
   }
-  const isNew = !current.value || newTo.value !== current.value.waId;
-  const sent = await sendWaMessage({
-    ...(isNew
-      ? { accountId: newAccountId.value, to: newTo.value }
-      : { conversationId: current.value!.id }),
-    templateName: t.name,
-    templateLanguage: t.language,
-    templateParams: tplParams.value,
-    templatePreview: templatePreview(t, tplParams.value),
-  });
-  message.success('模板消息已发送');
-  tplOpen.value = false;
-  await loadConversations(true);
-  const conv = conversations.value.find((c) => c.id === sent.conversationId);
-  if (conv) await openConversation(conv);
+  tplSending.value = true;
+  try {
+    const isNew = !current.value || newTo.value !== current.value.waId;
+    const sent = await sendWaMessage({
+      ...(isNew
+        ? { accountId: newAccountId.value, to: newTo.value }
+        : { conversationId: current.value!.id }),
+      templateName: t.name,
+      templateLanguage: t.language,
+      templateParams: tplParams.value,
+      templatePreview: templatePreview(t, tplParams.value),
+    });
+    message.success('模板消息已发送');
+    tplOpen.value = false;
+    await loadConversations(true);
+    const conv = conversations.value.find((c) => c.id === sent.conversationId);
+    if (conv) await openConversation(conv);
+  } finally {
+    tplSending.value = false;
+  }
 }
 
 // ===== 展示 =====
@@ -2822,6 +2856,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
               <img
                 v-if="c.avatarUrl"
                 :src="c.avatarUrl"
+                loading="lazy"
                 alt=""
                 class="im-avatar im-avatar--md"
               />

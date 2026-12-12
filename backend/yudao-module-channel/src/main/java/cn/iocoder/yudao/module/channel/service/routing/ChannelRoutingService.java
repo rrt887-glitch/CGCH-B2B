@@ -24,6 +24,8 @@ public class ChannelRoutingService {
     private ChannelRoutingRuleMapper channelRoutingRuleMapper;
     @Resource
     private CrmDemandProductService demandProductService;
+    @Resource
+    private cn.iocoder.yudao.module.system.api.user.AdminUserApi adminUserApi;
 
     /** 按租户分段加锁：避免原先全局 synchronized 让所有租户的进线分配串行排队 */
     private final java.util.concurrent.ConcurrentHashMap<Long, Object> tenantLocks = new java.util.concurrent.ConcurrentHashMap<>();
@@ -54,6 +56,20 @@ public class ChannelRoutingService {
         String prodOp = "in".equals(req.getProductOp()) || "not_in".equals(req.getProductOp()) ? req.getProductOp() : null;
         List<Long> productIds = req.getProductIds() == null ? List.of()
                 : req.getProductIds().stream().filter(Objects::nonNull).distinct().toList();
+        // 归属校验：需求产品必须是本租户的选项、且不超过 30 个（避免 ID 越权/超长列）
+        if (productIds.size() > 30) {
+            throw exception(AI_LLM_FAIL, "需求产品最多选择 30 个");
+        }
+        if (!productIds.isEmpty()) {
+            java.util.Set<Long> tenantProductIds = demandProductService.list(true).stream()
+                    .map(cn.iocoder.yudao.module.crm.dal.dataobject.demandproduct.CrmDemandProductDO::getId)
+                    .collect(java.util.stream.Collectors.toSet());
+            for (Long pid : productIds) {
+                if (!tenantProductIds.contains(pid)) {
+                    throw exception(AI_LLM_FAIL, "需求产品不存在或不属于当前公司");
+                }
+            }
+        }
         List<String> productCategories = !productIds.isEmpty()
                 ? demandProductService.resolveNames(productIds)
                 : StrUtil.split(StrUtil.nullToEmpty(req.getProductCategories()), ',', true, true).stream()
@@ -64,6 +80,19 @@ public class ChannelRoutingService {
         List<Long> assignees = req.getAssigneeIds() == null ? List.of() : req.getAssigneeIds().stream().filter(Objects::nonNull).distinct().toList();
         if (assignees.isEmpty()) {
             throw exception(AI_LLM_FAIL, "请选择负责人");
+        }
+        if (assignees.size() > 50) {
+            throw exception(AI_LLM_FAIL, "负责人最多选择 50 位");
+        }
+        // 负责人必须是本租户的启用成员，避免把线索分配给不存在/外部用户
+        java.util.Set<Long> tenantUserIds = adminUserApi.getUserListByStatus(
+                        cn.iocoder.yudao.framework.common.enums.CommonStatusEnum.ENABLE.getStatus())
+                .stream().map(cn.iocoder.yudao.module.system.api.user.dto.AdminUserRespDTO::getId)
+                .collect(java.util.stream.Collectors.toSet());
+        for (Long uid : assignees) {
+            if (!tenantUserIds.contains(uid)) {
+                throw exception(AI_LLM_FAIL, "负责人不存在或不属于当前公司");
+            }
         }
         ChannelRoutingRuleDO r = ChannelRoutingRuleDO.builder()
                 .name(StrUtil.maxLength(StrUtil.blankToDefault(StrUtil.trim(req.getName()), "未命名分配规则"), 100))
