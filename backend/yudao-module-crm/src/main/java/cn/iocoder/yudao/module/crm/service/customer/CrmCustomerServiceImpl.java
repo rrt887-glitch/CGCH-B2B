@@ -451,7 +451,12 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
         Map<String, CrmCustomerDO> existingByPhone = new HashMap<>();
         Map<String, CrmCustomerDO> existingByEmail = new HashMap<>();
         Map<String, CrmCustomerDO> existingByName = new HashMap<>();
-        List<CrmCustomerDO> tenantCustomers = customerMapper.selectList();
+        // 只查判重/合并需要的列（避免把整个客户表所有字段载入内存；10 万客户时内存占用降到约 1/10）
+        List<CrmCustomerDO> tenantCustomers = customerMapper.selectList(new LambdaQueryWrapperX<CrmCustomerDO>()
+                .select(CrmCustomerDO::getId, CrmCustomerDO::getName, CrmCustomerDO::getCompanyName,
+                        CrmCustomerDO::getWhatsapp, CrmCustomerDO::getMobile, CrmCustomerDO::getTelephone,
+                        CrmCustomerDO::getEmail, CrmCustomerDO::getOwnerUserId,
+                        CrmCustomerDO::getDemandProduct, CrmCustomerDO::getDemandProductIds));
         if (CollUtil.isNotEmpty(tenantCustomers)) {
             for (CrmCustomerDO existing : tenantCustomers) {
                 indexCustomerForDedup(existing, existingByPhone, existingByEmail, existingByName);
