@@ -101,11 +101,12 @@ async function countOf(it: RailItem) {
 }
 
 async function loadCounts() {
-  await countOf(allItem);
-  await Promise.all(props.rail.map((it) => countOf(it)));
-  await Promise.all(
-    props.rail.flatMap((it) => (it.children ?? []).map((c) => countOf(c))),
-  );
+  // 所有计数一次并发请求；原来先等「全部」再等分组，切换列表时明显更慢
+  await Promise.all([
+    countOf(allItem),
+    ...props.rail.map((it) => countOf(it)),
+    ...props.rail.flatMap((it) => (it.children ?? []).map((c) => countOf(c))),
+  ]);
 }
 
 function groupCount(it: RailItem) {
