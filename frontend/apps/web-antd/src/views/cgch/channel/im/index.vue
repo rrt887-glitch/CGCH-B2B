@@ -4151,14 +4151,23 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                     : `客户超过 24 小时未回复，等对方再次来信后即可直接回复。`
                 }}</span>
               </div>
-              <button
-                v-if="isWa(current)"
-                type="button"
-                class="im-pill-action im-pill-action--primary shrink-0"
-                @click="openTemplate()"
-              >
-                发送模板
-              </button>
+              <div class="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  class="im-pill-action im-pill-action--soft"
+                  @click="composeMode = 'note'"
+                >
+                  写内部备注
+                </button>
+                <button
+                  v-if="isWa(current)"
+                  type="button"
+                  class="im-pill-action im-pill-action--primary"
+                  @click="openTemplate()"
+                >
+                  发送模板
+                </button>
+              </div>
             </div>
           </div>
         </template>

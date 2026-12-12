@@ -190,10 +190,16 @@ watch(
   },
 );
 
+const accountsError = ref('');
 async function loadAccounts() {
   accountsLoading.value = true;
+  accountsError.value = '';
   try {
     accounts.value = await getMailAccountList();
+  } catch (error: any) {
+    // 邮箱账号加载失败不能表现成"没有绑定邮箱"，否则用户会以为配置丢了
+    accountsError.value = error?.message || '邮箱账号加载失败，请检查网络后重试';
+    message.warning(accountsError.value);
   } finally {
     accountsLoading.value = false;
   }
@@ -696,7 +702,10 @@ async function openCompose() {
   composeFiles.value = [];
   templateId.value = undefined;
   composeOpen.value = true;
-  templates.value = await getMailTemplates({ enabled: true }).catch(() => []);
+  templates.value = await getMailTemplates({ enabled: true }).catch(() => {
+    message.warning('邮件模板加载失败，可直接手写正文发送');
+    return [];
+  });
   const def = templates.value.find(
     (t) => t.defaulted && t.category === 'promo',
   );
