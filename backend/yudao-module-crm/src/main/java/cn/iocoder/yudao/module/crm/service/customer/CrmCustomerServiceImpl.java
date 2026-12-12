@@ -428,6 +428,10 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
         if (CollUtil.isEmpty(indexedRows)) {
             throw exception(CUSTOMER_IMPORT_LIST_IS_EMPTY);
         }
+        // 行数上限：25MB 的 Excel 可能十几万行，一次性建索引/逐行写库会拖垮实例
+        if (indexedRows.size() > 2000) {
+            throw new ServiceException(400, "单次最多导入 2000 行，请拆分文件后分次导入（本次 " + indexedRows.size() + " 行）");
+        }
         boolean isImportAdmin = cn.iocoder.yudao.module.crm.util.CrmPermissionUtils.isCrmAdmin();
         Long operatorUserId = cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils.getLoginUserId();
 
@@ -492,6 +496,27 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
             if (importCustomer.getWebsite() != null) {
                 importCustomer.setWebsite(StrUtil.trim(importCustomer.getWebsite()));
             }
+            // 统一按数据库列宽截断（Excel 单元格可达 32767 字符；避免写库报 Data truncation，
+            // 更不能出现「权限已转移、客户却没写成」的半更新）
+            importCustomer.setName(StrUtil.subPre(StrUtil.nullToEmpty(importCustomer.getName()), 255));
+            if (importCustomer.getCompanyName() != null) {
+                importCustomer.setCompanyName(StrUtil.subPre(importCustomer.getCompanyName(), 255));
+            }
+            if (importCustomer.getWebsite() != null) {
+                importCustomer.setWebsite(StrUtil.subPre(importCustomer.getWebsite(), 255));
+            }
+            if (importCustomer.getDetailAddress() != null) {
+                importCustomer.setDetailAddress(StrUtil.subPre(StrUtil.trim(importCustomer.getDetailAddress()), 1024));
+            }
+            if (importCustomer.getContactLastContent() != null) {
+                importCustomer.setContactLastContent(StrUtil.subPre(StrUtil.trim(importCustomer.getContactLastContent()), 1024));
+            }
+            if (importCustomer.getRemark() != null) {
+                importCustomer.setRemark(StrUtil.subPre(StrUtil.trim(importCustomer.getRemark()), 1024));
+            }
+            if (importCustomer.getFormSource() != null) {
+                importCustomer.setFormSource(StrUtil.subPre(StrUtil.trim(importCustomer.getFormSource()), 128));
+            }
             if (importCustomer.getWhatsapp() != null) {
                 importCustomer.setWhatsapp(cleanPhoneText(importCustomer.getWhatsapp()));
             }
@@ -522,6 +547,12 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
                     continue;
                 }
                 rowOwnerUserId = matchedId;
+            }
+            // 没有分配权限的普通成员：只能把客户挂在自己名下，避免通过导入把客户塞给/抢到同事名下
+            if (!isImportAdmin && rowOwnerUserId != null && !Objects.equals(rowOwnerUserId, operatorUserId)) {
+                putImportFailure(respVO.getFailureCustomerNames(), importCustomer.getName(), rowNo,
+                        "没有分配客户的权限，只能把负责人填为自己或留空");
+                continue;
             }
 
             try {
@@ -702,7 +733,7 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
                     }
                 }
                 if (StrUtil.isNotBlank(importCustomer.getContactLastContent())) {
-                    updateCustomer.setContactLastContent(importCustomer.getContactLastContent().trim())
+                    updateCustomer.setContactLastContent(StrUtil.subPre(importCustomer.getContactLastContent().trim(), 1024))
                             .setFollowUpStatus(true)
                             .setContactLastTime(LocalDateTime.now());
                 }

@@ -52,8 +52,13 @@ scp -r root@生产:/var/backups/cgch/<时间戳> ./
 docker run -d --name restore-mysql -e MYSQL_ROOT_PASSWORD=test -p 3307:3306 mysql:8.0
 sleep 30
 
-# c) 导入
-gunzip -c mysql.sql.gz | docker exec -i restore-mysql mysql -uroot -ptest
+# c) 建库并导入（备份是单库 dump，不含 CREATE DATABASE/USE，必须先建同名库）
+docker exec -i restore-mysql mysql -uroot -ptest -e "CREATE DATABASE IF NOT EXISTS \`ruoyi-vue-pro\` DEFAULT CHARACTER SET utf8mb4"
+gunzip -c mysql.sql.gz | docker exec -i restore-mysql mysql -uroot -ptest ruoyi-vue-pro
+
+# 也可以直接用仓库里的自动演练脚本（建临时库、导入、核对数据量、自动清理）：
+#   sudo curl -fsSL -o /tmp/restore-drill.sh https://raw.githubusercontent.com/rrt887-glitch/CGCH-B2B/main/deploy/restore-drill.sh
+#   sudo bash /tmp/restore-drill.sh
 
 # d) 校验关键数据量（示例）
 docker exec -i restore-mysql mysql -uroot -ptest ruoyi-vue-pro -e "

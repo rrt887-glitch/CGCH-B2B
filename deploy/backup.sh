@@ -86,7 +86,7 @@ docker compose exec -T mysql sh -c 'exec mysqldump -uroot -p"$MYSQL_ROOT_PASSWOR
 gzip -t "$OUT/mysql.sql.gz" || die "MySQL 备份文件损坏"
 
 # ---------- 2. Evolution（WhatsApp 会话数据库 + 实例凭证）----------
-if [ "$MODE" != "--pre-upgrade" ] && docker compose ps -q evolution-db >/dev/null 2>&1; then
+if docker compose ps -q evolution-db >/dev/null 2>&1; then
   say "备份 Evolution 数据库..."
   docker compose exec -T evolution-db sh -c 'exec pg_dump -U evolution evolution' \
     | gzip -1 > "$OUT/evolution.sql.gz" || warn "Evolution 数据库备份失败（WhatsApp 历史可能不完整）"
@@ -101,8 +101,14 @@ fi
 # ---------- 3. 部署状态文件（.env 含字段加密密钥，必须备份）----------
 say "备份部署配置与证书..."
 for f in .env docker-compose.yml docker-compose.override.yml site-extra.caddy image-registry; do
-  [ -f "$DIR/$f" ] && cp -a "$DIR/$f" "$OUT/" 2>/dev/null
+  if [ -f "$DIR/$f" ]; then
+    cp -a "$DIR/$f" "$OUT/" 2>/dev/null || die "备份关键文件 $f 失败"
+  fi
 done
+# .env 含数据库密码与字段加密密钥，未配置加密时给出明确警告（OSS 上为明文）
+if [ -f "$OUT/.env" ] && [ -z "${BACKUP_ENCRYPT_PASS:-}" ] && [ -n "${BACKUP_OSS_BUCKET:-}" ]; then
+  warn "注意：BACKUP_ENCRYPT_PASS 未设置，.env（含数据库密码/字段加密密钥）将以明文上传 OSS"
+fi
 [ -d "$DIR/certs" ] && tar czf "$OUT/certs.tgz" -C "$DIR" certs
 # .env 单独加密（含数据库密码与字段加密密钥），避免备份泄露即全泄露
 if [ -f "$DIR/.env" ] && [ -n "${BACKUP_ENCRYPT_PASS:-}" ]; then
@@ -122,7 +128,7 @@ if [ -n "${BACKUP_OSS_BUCKET:-}" ]; then
     ossutil cp -r "$OUT" "${BACKUP_OSS_BUCKET%/}/$TS/" -f >/dev/null 2>&1 \
       || die "OSS 上传失败（本地备份已保留）"
   else
-    warn "未安装 ossutil，跳过 OSS 上传（异地备份未完成！）"
+    die "已配置 BACKUP_OSS_BUCKET 但未安装 ossutil，异地备份没有完成（请安装 ossutil 或临时移除该配置）"
   fi
 fi
 

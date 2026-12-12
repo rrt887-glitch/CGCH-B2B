@@ -2991,6 +2991,10 @@ jobs:
         run: |
           bash -n deploy/install.sh
           bash -n deploy/cleanup.sh
+          bash -n deploy/rollback.sh
+          bash -n deploy/auto-deploy.sh
+          bash -n deploy/backup.sh
+          bash -n deploy/restore-drill.sh
           echo "部署脚本语法正常"
 
       - uses: actions/cache/restore@v4
@@ -3036,7 +3040,15 @@ jobs:
           # 新装数据库已是最新结构：把现有升级脚本标记为已执行
           {
             echo "CREATE TABLE IF NOT EXISTS cgch_migration (name varchar(100) NOT NULL PRIMARY KEY, applied_at datetime NOT NULL DEFAULT CURRENT_TIMESTAMP);"
-            for f in ctx/mysql/migrations/*.sql; do [ -f "$f" ] && echo "INSERT IGNORE INTO cgch_migration (name) VALUES ('$(basename "$f")');"; done
+            # 只预标记「纯 DDL」迁移；数据修复类迁移（幂等）必须在新装时真正执行，
+            # 否则全新安装/灾备重建会缺表（socialapi brand）、OAuth2 弱配置、缺少预置角色
+            for f in ctx/mysql/migrations/*.sql; do
+              [ -f "$f" ] || continue
+              case "$(basename "$f")" in
+                050-*|058-*|059-*|060-*|061-*|062-*|063-*) continue ;;
+              esac
+              echo "INSERT IGNORE INTO cgch_migration (name) VALUES ('$(basename "$f")');"
+            done
           } > ctx/mysql/sql/99-migrations-baseline.sql
           ls -R ctx/mysql ctx/backend
 
@@ -3047,7 +3059,7 @@ jobs:
         run: |
           set -e
           for n in backend web mysql; do
-            if ! docker build -t $REGISTRY/cgch-$n:latest -t $REGISTRY/cgch-$n:${{ github.sha }} \
+            if ! docker build -t $REGISTRY/cgch-$n:${{ github.sha }} \
                 --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
                 --label org.opencontainers.image.revision=${{ github.sha }} ctx/$n \
                 > /tmp/build-$n.log 2>&1; then
@@ -3056,7 +3068,7 @@ jobs:
               exit 1
             fi
             docker push $REGISTRY/cgch-$n:${{ github.sha }} || { echo "::error title=推送 $n 失败::$(df -h / | awk '{printf "%s%%0A", $0}')"; exit 1; }
-            docker push $REGISTRY/cgch-$n:latest || { echo "::error title=推送 $n:latest 失败"; exit 1; }
+            echo "已推送 $n:${{ github.sha }}（latest 等安装验证通过后再发布）"
           done
 
       # 可选：同时推一份到阿里云 ACR（服务器从国内拉取很快）。
@@ -3080,24 +3092,12 @@ jobs:
           echo "$ACR_PASSWORD" | docker login "$ACR_REGISTRY" -u "$ACR_USERNAME" --password-stdin
           for n in backend web mysql; do
             dst="$ACR_REGISTRY/$ACR_NAMESPACE/cgch-$n"
-            docker tag "$REGISTRY/cgch-$n:latest" "$dst:latest"
             docker tag "$REGISTRY/cgch-$n:${{ github.sha }}" "$dst:${{ github.sha }}"
-            docker push "$dst:latest"
             docker push "$dst:${{ github.sha }}"
           done
           echo "已推送到 $ACR_REGISTRY/$ACR_NAMESPACE"
 
 
-      - name: 导出后端镜像到 GitHub Release（镜像拉取慢的服务器用这个）
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -e
-          docker save $REGISTRY/cgch-backend:latest | gzip -1 > /tmp/cgch-backend.tgz
-          ls -lh /tmp/cgch-backend.tgz
-          gh release view image-latest >/dev/null 2>&1 || \
-            gh release create image-latest --title "最新镜像（给拉取慢的服务器）" --notes "每次 main 构建都会覆盖这个文件"
-          gh release upload image-latest /tmp/cgch-backend.tgz --clobber
       - name: 在全新环境执行一键安装脚本
         run: |
           set -e
@@ -3166,6 +3166,41 @@ jobs:
           echo "EXPLAIN SELECT id FROM channel_wa_message WHERE account_id = 1 AND wa_message_id = 'x';" | dbq | tee /tmp/explain.txt
           grep -q 'idx_account_wamid' /tmp/explain.txt || { echo "::error::消息查重没有使用索引"; exit 1; }
           sudo bash -c 'cd /opt/cgch && docker compose exec -T mysql sh -c "mysql -uroot -p\$MYSQL_ROOT_PASSWORD --default-character-set=utf8mb4 -N ruoyi-vue-pro -e \"SELECT name FROM system_tenant WHERE id = 1\""' | grep -q '草根出海'
+
+      # 安装验证通过后才发布 latest：避免"CI 冒烟过、一键安装失败"的坏镜像被服务器自动部署
+      - name: 验证通过，发布 latest 标签
+        env:
+          ACR_REGISTRY: ${{ secrets.ACR_REGISTRY }}
+          ACR_NAMESPACE: ${{ secrets.ACR_NAMESPACE }}
+          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+        run: |
+          set -e
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          for n in backend web mysql; do
+            docker tag $REGISTRY/cgch-$n:${{ github.sha }} $REGISTRY/cgch-$n:latest
+            docker push $REGISTRY/cgch-$n:latest
+          done
+          if [ -n "${ACR_REGISTRY:-}" ] && [ -n "${ACR_NAMESPACE:-}" ]; then
+            echo "$ACR_PASSWORD" | docker login "$ACR_REGISTRY" -u "$ACR_USERNAME" --password-stdin
+            for n in backend web mysql; do
+              dst="$ACR_REGISTRY/$ACR_NAMESPACE/cgch-$n"
+              docker tag "$REGISTRY/cgch-$n:${{ github.sha }}" "$dst:latest"
+              docker push "$dst:latest"
+            done
+          fi
+          echo "latest 已发布（这是经过一键安装验证的版本）"
+
+      - name: 导出后端镜像到 GitHub Release（镜像拉取慢的服务器用这个）
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          docker save $REGISTRY/cgch-backend:${{ github.sha }} | gzip -1 > /tmp/cgch-backend.tgz
+          ls -lh /tmp/cgch-backend.tgz
+          gh release view image-latest >/dev/null 2>&1 || \
+            gh release create image-latest --title "最新镜像（给拉取慢的服务器）" --notes "每次 main 构建验证通过后覆盖这个文件"
+          gh release upload image-latest /tmp/cgch-backend.tgz --clobber
 
       - name: 安装失败时的日志
         if: failure()
