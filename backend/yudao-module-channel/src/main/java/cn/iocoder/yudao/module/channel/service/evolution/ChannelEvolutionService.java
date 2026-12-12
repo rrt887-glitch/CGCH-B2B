@@ -994,7 +994,7 @@ public class ChannelEvolutionService {
                         log.warn("[handleWebhook][账号 {} 的 {} 事件 {} 条，本次只同步前 {} 条，其余由定时对账补齐]",
                                 a.getId(), event, size, limit);
                     }
-                    Map<String, ChannelWaConversationDO> convCache = new java.util.HashMap<>();
+                    java.util.Map<String, ChannelWaConversationDO> convCache = new java.util.HashMap<>();
                     java.util.Set<String> waKeys = new java.util.LinkedHashSet<>();
                     for (int i = 0; i < limit; i++) {
                         collectRemarkWaKeys(data.get(i), waKeys);
