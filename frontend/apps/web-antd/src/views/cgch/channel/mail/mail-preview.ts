@@ -11,8 +11,9 @@ export function stripHtmlTags(input?: null | string): string {
 }
 
 export function cleanMailPreview(input?: null | string): string {
-  // 先解码实体再剥标签：&lt;div&gt; 这类转义标签也能被清掉，且空白只在最后压缩一次
-  return stripHtmlTags(decodeHtmlEntities(input));
+  // 先解码实体再剥标签：&lt;div&gt; 这类转义标签也能被清掉，且空白只在最后压缩一次；
+  // 最后去掉零宽字符（AUD-08：SHEIN/TikTok 邮件里的 &zwj; 会显示成一串看不见的乱码）
+  return stripHtmlTags(decodeHtmlEntities(input)).replace(/[\u200B-\u200D\uFEFF]/g, '');
 }
 
 export function mailListErrorText(raw: string | undefined, fallback = '邮件列表加载失败'): string {

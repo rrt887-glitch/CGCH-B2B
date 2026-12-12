@@ -51,7 +51,11 @@ public final class HtmlText {
                 .replace("&quot;", "\"")
                 .replace("&#39;", "'")
                 .replace("&apos;", "'")
-                .replace("&amp;", "&");
+                .replace("&amp;", "&")
+                // 零宽连接符/断字符、细空格：SHEIN/TikTok 等营销邮件里常见，展示出来就是一串乱码（AUD-08）
+                .replace("&zwj;", "").replace("&zwnj;", "")
+                .replace("&thinsp;", " ").replace("&ensp;", " ").replace("&emsp;", " ")
+                .replace("&#8203;", "").replace("&#8204;", "").replace("&#8205;", "");
     }
 
     /** 清理纯文本中夹杂的 style/CSS 片段、残留标签与 HTML 实体 */
@@ -69,6 +73,8 @@ public final class HtmlText {
                 // 带大量内联样式的标签可能很长（>200 字符），原来会整段留在摘要里
                 .replaceAll("<[^>]{1,4000}>", " ");
         s = decodeEntities(s);
+        // 去掉零宽字符（U+200B~U+200D、U+FEFF），避免列表摘要里出现看不见但占位的乱码
+        s = s.replaceAll("[\u200B-\u200D\uFEFF]", "");
         return s.replaceAll("[ \\t\\x0B\\f\\r]+", " ").replaceAll("\\n\\s*\\n+", "\n\n").trim();
     }
 

@@ -19,3 +19,15 @@ describe('HTML 实体解码（邮件摘要）', () => {
     expect(decodeHtmlEntities(undefined)).toBe('');
   });
 });
+
+describe('零宽字符实体（AUD-08）', () => {
+  it('&zwj; / &zwnj; 解码为空/', () => {
+    // 解码为真正的零宽字符；列表预览层（cleanMailPreview）会再把它去掉
+    expect(decodeHtmlEntities('SHEIN&zwj;TikTok')).toBe('SHEIN\u200DTikTok');
+    expect(decodeHtmlEntities('A&zwnj;B')).toBe('A\u200CB');
+  });
+
+  it('细空格实体解码为空格', () => {
+    expect(decodeHtmlEntities('a&thinsp;b')).toBe('a b');
+  });
+});

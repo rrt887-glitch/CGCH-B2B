@@ -23,7 +23,7 @@ import java.util.*;
 @Slf4j
 public final class MailClient {
 
-    private static final int TIMEOUT_MS = 20_000;
+    private static final int TIMEOUT_MS = 30_000;
     /** 首次同步只拉最近这么多封，避免一次导入整个邮箱 */
     public static final int FIRST_SYNC_LIMIT = 100;
     /** 每轮同步最多处理的邮件数 */

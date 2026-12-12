@@ -196,12 +196,13 @@ public class ChannelMailService {
     private int doSyncAccount(ChannelMailAccountDO account) {
         MailClient.FetchResult fetched;
         try {
-            fetched = MailClient.fetchInbox(credential(account));
+            fetched = fetchInboxWithRetry(account);
         } catch (Exception e) {
-            String reason = rootMessage(e);
+            String raw = rootMessage(e);
+            String reason = friendlySyncError(raw);
             accountMapper.updateById(new ChannelMailAccountDO().setId(account.getId())
                     .setLastSyncTime(LocalDateTime.now()).setLastSyncError(StrUtil.maxLength(reason, 1000)));
-            log.warn("[syncAccount][{}] 收信失败: {}", account.getEmail(), reason);
+            log.warn("[syncAccount][{}] 收信失败: {}", account.getEmail(), raw);
             throw exception(MAIL_ACCOUNT_SYNC_FAIL, reason);
         }
         Map<String, Long> customerByEmail = new HashMap<>();
@@ -575,6 +576,58 @@ public class ChannelMailService {
                 r.setCustomerName(c.getName());
             }
         });
+    }
+
+    /**
+     * 收信重试：Outlook / 企业邮箱偶发连接超时、限流、connection reset（OPS-05），
+     * 连续失败才标记错误；鉴权类错误重试无意义，直接失败。
+     */
+    private MailClient.FetchResult fetchInboxWithRetry(ChannelMailAccountDO account) {
+        Exception last = null;
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            try {
+                return MailClient.fetchInbox(credential(account));
+            } catch (Exception e) {
+                last = e;
+                String reason = rootMessage(e).toLowerCase(java.util.Locale.ROOT);
+                boolean authFailure = reason.contains("authenticate") || reason.contains("authentication")
+                        || reason.contains("invalid credentials") || reason.contains("login failed")
+                        || reason.contains("授权") || reason.contains("密码");
+                if (authFailure || attempt >= 3) {
+                    break;
+                }
+                try {
+                    Thread.sleep(1500L * attempt);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+                log.info("[syncAccount][{}] 第 {} 次收信失败，准备重试: {}", account.getEmail(), attempt, reason);
+            }
+        }
+        if (last instanceof RuntimeException re) {
+            throw re;
+        }
+        throw new IllegalStateException(rootMessage(last));
+    }
+
+    /** 把 IMAP 技术错误翻译成用户能理解、能处理的原因（OPS-05） */
+    static String friendlySyncError(String raw) {
+        String msg = StrUtil.nullToEmpty(raw);
+        String lower = msg.toLowerCase(java.util.Locale.ROOT);
+        if (lower.contains("authenticate") || lower.contains("authentication")
+                || lower.contains("invalid credentials") || lower.contains("login failed")) {
+            return "邮箱授权失效或授权码错误：请重新填写授权码 / 重新授权（Outlook/Gmail 请重新登录授权）";
+        }
+        // 先判限流：Outlook 的限流报错里常带 connection 字样，不能被当成普通连接失败
+        if (lower.contains("too many") || lower.contains("throttl") || lower.contains("rate limit")) {
+            return "邮箱服务器限流（同步过于频繁），稍后会自动重试";
+        }
+        if (lower.contains("timeout") || lower.contains("timed out") || lower.contains("connection reset")
+                || lower.contains("broken pipe") || lower.contains("connect")) {
+            return "连接邮箱服务器超时或中断（网络/服务器繁忙），系统会自动重试";
+        }
+        return msg.length() > 300 ? msg.substring(0, 300) : msg;
     }
 
     private static String rootMessage(Throwable e) {

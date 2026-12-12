@@ -707,6 +707,18 @@ const compose = reactive({
   html: '',
 });
 const composeFiles = ref<ChannelMailApi.Attachment[]>([]);
+/** 写邮件是否有未发送内容（AUD-07：关闭前要确认 + 暂存，不能静默丢） */
+function composeHasContent(): boolean {
+  return Boolean(
+    compose.to.trim() ||
+      compose.cc.trim() ||
+      compose.subject.trim() ||
+      compose.text.trim() ||
+      compose.html.trim() ||
+      composeFiles.value.length,
+  );
+}
+
 /** 邮件模板（设置 → 邮件模板）；套用后正文改为富文本 */
 const templates = ref<MailTemplateApi.Template[]>([]);
 const templateId = ref<number>();
@@ -816,6 +828,29 @@ async function sendCompose() {
   } finally {
     composeSending.value = false;
   }
+}
+
+/** 关闭写邮件：有内容先确认并暂存，避免静默丢草稿（AUD-07） */
+function requestCloseCompose() {
+  if (composeSending.value || uploading.value) {
+    message.warning('正在发送 / 上传附件，请稍候');
+    return;
+  }
+  if (!composeHasContent()) {
+    composeOpen.value = false;
+    return;
+  }
+  Modal.confirm({
+    title: '关闭写邮件？',
+    content: '当前内容会先暂存，下次打开「写邮件」可以继续编辑；不会自动发送。',
+    okText: '关闭并暂存',
+    cancelText: '继续编辑',
+    onOk: () => {
+      // mail-drafts 的 watch(composeOpen) 会在关闭时自动 saveComposeDraft
+      composeOpen.value = false;
+      message.success('草稿已暂存，下次写邮件可继续编辑');
+    },
+  });
 }
 
 const iframeDoc = (html: string) =>
@@ -1003,7 +1038,7 @@ onMounted(async () => {
         v-if="!embedded"
         class="mail-folders flex w-52 shrink-0 flex-col gap-3 rounded bg-white p-3"
       >
-        <Button type="primary" block @click="openCompose">写邮件</Button>
+        <Button type="primary" block @click="openCompose()">写邮件</Button>
         <Select
           v-if="!embedded"
           v-model:value="accountId"
@@ -1061,7 +1096,7 @@ onMounted(async () => {
                   type="button"
                   class="mail-head-btn mail-head-btn--primary"
                   aria-label="写邮件"
-                  @click="openCompose"
+                  @click="openCompose()"
                 >
                   <IconifyIcon icon="lucide:square-pen" class="size-3.5" />
                   <span>写邮件</span>
@@ -1692,7 +1727,7 @@ onMounted(async () => {
     </div>
 
     <Modal
-      v-model:open="composeOpen"
+      :open="composeOpen"
       title="撰写新邮件"
       :width="680"
       ok-text="发送邮件"
@@ -1701,6 +1736,7 @@ onMounted(async () => {
       :keyboard="false"
       :ok-button-props="{ disabled: uploading || composeSending, loading: uploading || composeSending }"
       @ok="sendCompose"
+      @cancel="requestCloseCompose"
     >
       <div class="ap-sheet-lead">
         <span class="ap-sheet-icon ap-sheet-icon--purple">

@@ -19,6 +19,14 @@ class HtmlTextTest {
     }
 
     @Test
+    void 零宽字符与特殊空格清理() {
+        String text = HtmlText.toText("SHEIN&zwj;TikTok a&thinsp;b");
+        assertTrue(text.contains("SHEINTikTok"), text);
+        assertTrue(text.contains("a b"), text);
+        assertFalse(text.contains("\u200D"), text);
+    }
+
+    @Test
     void 注释与实体清理() {
         String text = HtmlText.toText("<!-- 隐藏 --><p>Hello&nbsp;NDA &gt; ok</p>");
         assertFalse(text.contains("<!--"), text);
