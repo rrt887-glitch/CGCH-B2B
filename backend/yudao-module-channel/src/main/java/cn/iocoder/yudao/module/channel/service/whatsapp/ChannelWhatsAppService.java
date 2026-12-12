@@ -1647,11 +1647,10 @@ public class ChannelWhatsAppService {
         channelRealtimeService.conversationChanged(id, null, "private-ai");
     }
 
-    /** 查询当前可见/可管理范围内所有未归档对话的 AI 托管汇总状态 */
+    /** 查询当前可见/可管理范围内所有未归档对话的 AI 托管汇总状态（COUNT 聚合，不再全量拉会话表） */
     public Map<String, Object> getBatchAiStatus(Long userId, Long accountId) {
-        List<ChannelWaConversationDO> list = listManageableConversations(userId, accountId);
-        long total = list.size();
-        long enabledCount = list.stream().filter(ChannelWaConversationDO::allowsAiReply).count();
+        long total = conversationMapper.selectCount(manageableConversationsQuery(userId, accountId));
+        long enabledCount = conversationMapper.selectCount(manageableAiEnabledQuery(userId, accountId));
         Map<String, Object> res = new LinkedHashMap<>();
         res.put("totalCount", total);
         res.put("enabledCount", enabledCount);
@@ -1660,30 +1659,66 @@ public class ChannelWhatsAppService {
         return res;
     }
 
-    /** 一键开启/关闭当前可见/可管理范围内所有未归档对话（含私聊与群聊）的 AI 托管 */
+    /** 一键开启/关闭当前可见/可管理范围内所有未归档对话（含私聊与群聊）的 AI 托管（一条 UPDATE，不再逐条） */
     public Map<String, Object> setBatchAiEnabled(Long userId, Long accountId, boolean enabled) {
-        List<ChannelWaConversationDO> list = listManageableConversations(userId, accountId);
-        int updated = 0;
-        for (ChannelWaConversationDO c : list) {
-            boolean needUpdate = c.allowsAiReply() != enabled
-                    || !Objects.equals(c.getPrivateAiEnabled(), enabled)
-                    || !Objects.equals(c.getAiEnabled(), enabled);
-            if (!needUpdate) {
-                continue;
-            }
-            conversationMapper.updateById(new ChannelWaConversationDO()
-                    .setId(c.getId())
-                    .setPrivateAiEnabled(enabled)
-                    .setAiEnabled(enabled));
-            updated++;
+        long total = conversationMapper.selectCount(manageableConversationsQuery(userId, accountId));
+        long enabledBefore = conversationMapper.selectCount(manageableAiEnabledQuery(userId, accountId));
+        if (total > 0) {
+            conversationMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<ChannelWaConversationDO>()
+                    .in(ChannelWaConversationDO::getAccountId, manageableAccountIds(userId, accountId))
+                    .apply("(archived IS NULL OR archived = 0)")
+                    .set(ChannelWaConversationDO::getPrivateAiEnabled, enabled)
+                    .set(ChannelWaConversationDO::getAiEnabled, enabled));
         }
+        int updated = enabled ? (int) (total - enabledBefore) : (int) enabledBefore;
         Map<String, Object> res = new LinkedHashMap<>();
-        res.put("totalCount", list.size());
+        res.put("totalCount", total);
         res.put("updatedCount", updated);
-        res.put("enabledCount", enabled ? list.size() : 0);
-        res.put("allEnabled", enabled && !list.isEmpty());
+        res.put("enabledCount", enabled ? total : 0);
+        res.put("allEnabled", enabled && total > 0);
         res.put("enabled", enabled);
         return res;
+    }
+
+    /** 可管理/可见范围内的未归档会话（只构造条件，不做全量查询） */
+    private LambdaQueryWrapperX<ChannelWaConversationDO> manageableConversationsQuery(Long userId, Long accountId) {
+        boolean one = accountId != null;
+        if (one) {
+            validateAccount(userId, accountId);
+        }
+        cn.iocoder.yudao.module.channel.controller.admin.dashboard.vo.ChannelDashboardRespVO.Scope scope =
+                channelDashboardService.resolveScope(userId, null);
+        boolean allScope = scope.isAll();
+        Collection<Long> accountIds = manageableAccountIds(userId, accountId);
+        LambdaQueryWrapperX<ChannelWaConversationDO> q = allScope
+                ? new LambdaQueryWrapperX<ChannelWaConversationDO>().in(ChannelWaConversationDO::getAccountId, accountIds)
+                : conversationMapper.mineQuery(accountIds, userId, one);
+        q.and(w -> w.isNull(ChannelWaConversationDO::getArchived).or().eq(ChannelWaConversationDO::getArchived, false));
+        return q;
+    }
+
+    /** AI 托管已开启的会话条件：与 DO.allowsAiReply() 保持一致（WhatsApp 私聊默认开、群聊默认关；其它平台看 aiEnabled） */
+    private LambdaQueryWrapperX<ChannelWaConversationDO> manageableAiEnabledQuery(Long userId, Long accountId) {
+        LambdaQueryWrapperX<ChannelWaConversationDO> q = manageableConversationsQuery(userId, accountId);
+        q.apply("((COALESCE(platform, 'whatsapp') = 'whatsapp' AND (wa_id IS NULL OR wa_id NOT LIKE '%@g.us') "
+                + "AND COALESCE(private_ai_enabled, 1) = 1) OR COALESCE(ai_enabled, 0) = 1)");
+        return q;
+    }
+
+    private Collection<Long> manageableAccountIds(Long userId, Long accountId) {
+        boolean one = accountId != null;
+        if (one) {
+            return List.of(accountId);
+        }
+        cn.iocoder.yudao.module.channel.controller.admin.dashboard.vo.ChannelDashboardRespVO.Scope scope =
+                channelDashboardService.resolveScope(userId, null);
+        boolean allScope = scope.isAll();
+        Collection<Long> accountIds = allScope
+                ? accountMapper.selectList().stream().filter(x -> !isLegacyAccount(x))
+                        .map(ChannelWaAccountDO::getId).toList()
+                : accountMapper.selectListByUserId(userId).stream().filter(x -> !isLegacyAccount(x))
+                        .map(ChannelWaAccountDO::getId).toList();
+        return accountIds.isEmpty() ? List.of(-1L) : accountIds;
     }
 
     private List<ChannelWaConversationDO> listManageableConversations(Long userId, Long accountId) {
@@ -2220,7 +2255,18 @@ public class ChannelWhatsAppService {
         Set<Long> accIds = list.stream().map(ChannelWaConversationDO::getAccountId).filter(Objects::nonNull).collect(Collectors.toSet());
         Map<Long, ChannelWaAccountDO> accounts = accIds.isEmpty() ? Map.of()
                 : accountMapper.selectByIds(accIds).stream().collect(Collectors.toMap(ChannelWaAccountDO::getId, Function.identity()));
-        Map<Long, String> names = new HashMap<>();
+        // 处理人昵称一次批量查（原来每个不同处理人都调一次 getUser，列表大时是 N+1）
+        Set<Long> handlerIds = new HashSet<>();
+        for (ChannelWaConversationDO c : list) {
+            Long h = c.handlerUserId(accounts.get(c.getAccountId()));
+            if (h != null) {
+                handlerIds.add(h);
+            }
+        }
+        Map<Long, String> handlerNames = handlerIds.isEmpty() ? Map.of()
+                : adminUserApi.getUserMap(handlerIds).entrySet().stream()
+                        .filter(e -> e.getValue() != null)
+                        .collect(Collectors.toMap(Map.Entry::getKey, e -> e.getValue().getNickname()));
         return list.stream().map(c -> {
             ChannelWaConversationRespVO vo = BeanUtils.toBean(c, ChannelWaConversationRespVO.class);
             vo.setRemarkName(cleanPlainText(vo.getRemarkName()));
@@ -2229,9 +2275,9 @@ public class ChannelWhatsAppService {
             CrmClueDO cl = c.getClueId() == null ? null : clues.get(c.getClueId());
             Long resolvedCustomerId = c.getCustomerId();
             if (resolvedCustomerId == null && cl != null && cl.getCustomerId() != null) {
+                // 只用于本次返回展示：列表接口不做写库（原实现每行 update，列表越大约慢）
                 resolvedCustomerId = cl.getCustomerId();
                 vo.setCustomerId(resolvedCustomerId);
-                conversationMapper.updateById(new ChannelWaConversationDO().setId(c.getId()).setCustomerId(resolvedCustomerId));
             }
             CrmCustomerDO cu = resolvedCustomerId == null ? null : customers.get(resolvedCustomerId);
             // 客户/线索已被删除时，不要把一个失效的 id 返回给前端，否则会话页会点开一个不存在的客户
@@ -2258,10 +2304,7 @@ public class ChannelWhatsAppService {
             Long handler = c.handlerUserId(accounts.get(c.getAccountId()));
             vo.setHandlerUserId(handler);
             if (handler != null) {
-                vo.setHandlerName(names.computeIfAbsent(handler, uid -> {
-                    cn.iocoder.yudao.module.system.api.user.dto.AdminUserRespDTO u = adminUserApi.getUser(uid);
-                    return u == null ? null : u.getNickname();
-                }));
+                vo.setHandlerName(handlerNames.get(handler));
             }
             vo.setGroup(ChannelWaConversationDO.isGroup(c.getWaId()));
             vo.setAiEnabled(c.isWhatsApp() ? c.allowsAiReply() : Boolean.TRUE.equals(c.getAiEnabled()));

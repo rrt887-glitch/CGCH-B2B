@@ -52,6 +52,9 @@ public interface ChannelMailMessageMapper extends BaseMapperX<ChannelMailMessage
             }
         }
         q.orderByDesc(ChannelMailMessageDO::getSentTime).orderByDesc(ChannelMailMessageDO::getId);
+        // 列表不返回正文：SQL 层就不查 text_body / html_body（mediumtext，单封可达几 MB），避免白读一堆正文
+        q.select(ChannelMailMessageDO.class, info -> !"text_body".equals(info.getColumn())
+                && !"html_body".equals(info.getColumn()));
         return selectPage(req, q);
     }
 

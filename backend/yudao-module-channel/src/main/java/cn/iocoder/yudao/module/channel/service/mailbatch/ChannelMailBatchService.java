@@ -376,15 +376,34 @@ public class ChannelMailBatchService {
         return itemMapper.countByStatus(id);
     }
 
-    /** 已发送的收件人里，发出后回过信的（按发件地址匹配） */
+    /** 已发送的收件人里，发出后回过信的（按发件地址匹配）；一次查出所有回信，避免每个收件人一次 COUNT */
     public Set<Long> repliedItemIds(List<ChannelMailBatchItemDO> items) {
+        List<ChannelMailBatchItemDO> sent = items.stream()
+                .filter(i -> ChannelMailBatchItemDO.STATUS_SENT.equals(i.getStatus()) && i.getSentRefId() != null
+                        && StrUtil.isNotBlank(i.getEmail()))
+                .toList();
+        if (sent.isEmpty()) {
+            return Set.of();
+        }
+        long minRef = sent.stream().mapToLong(ChannelMailBatchItemDO::getSentRefId).min().orElse(0L);
+        Set<String> emails = sent.stream().map(ChannelMailBatchItemDO::getEmail).collect(java.util.stream.Collectors.toSet());
+        List<ChannelMailMessageDO> replies = mailMessageMapper.selectList(new LambdaQueryWrapperX<ChannelMailMessageDO>()
+                .select(ChannelMailMessageDO::getId, ChannelMailMessageDO::getFromAddress)
+                .eq(ChannelMailMessageDO::getDirection, ChannelMailMessageDO.DIRECTION_IN)
+                .in(ChannelMailMessageDO::getFromAddress, emails)
+                .gt(ChannelMailMessageDO::getId, minRef));
+        Map<String, List<Long>> replyIdsByAddress = new HashMap<>();
+        for (ChannelMailMessageDO r : replies) {
+            if (StrUtil.isBlank(r.getFromAddress()) || r.getId() == null) {
+                continue;
+            }
+            replyIdsByAddress.computeIfAbsent(r.getFromAddress().toLowerCase(java.util.Locale.ROOT), k -> new ArrayList<>())
+                    .add(r.getId());
+        }
         Set<Long> out = new HashSet<>();
-        for (ChannelMailBatchItemDO i : items) {
-            if (ChannelMailBatchItemDO.STATUS_SENT.equals(i.getStatus()) && i.getSentRefId() != null
-                    && mailMessageMapper.selectCount(new LambdaQueryWrapperX<ChannelMailMessageDO>()
-                    .eq(ChannelMailMessageDO::getDirection, ChannelMailMessageDO.DIRECTION_IN)
-                    .eq(ChannelMailMessageDO::getFromAddress, i.getEmail())
-                    .gt(ChannelMailMessageDO::getId, i.getSentRefId())) > 0) {
+        for (ChannelMailBatchItemDO i : sent) {
+            List<Long> ids = replyIdsByAddress.get(i.getEmail().toLowerCase(java.util.Locale.ROOT));
+            if (ids != null && ids.stream().anyMatch(id -> id > i.getSentRefId())) {
                 out.add(i.getId());
             }
         }

@@ -66,15 +66,24 @@ public interface ChannelCustomerOverviewMapper {
     @Select("SELECT id, name FROM crm_business_status_type WHERE deleted = 0 ORDER BY id")
     List<Map<String, Object>> statusTypes();
 
-    /** 期间内往来消息最多的客户（邮件 + WhatsApp） */
+    /**
+     * 期间内往来消息最多的客户（邮件 + WhatsApp）。
+     * 先按客户聚合一次再 join 客户表（原来的相关子查询会为每个客户各跑 2 次 COUNT，客户量大时是 O(N) 次子查询）。
+     */
     @Select("<script>SELECT c.id AS id, c.name AS name, c.company_name AS company, c.country_code AS country, "
             + "c.owner_user_id AS ownerUserId, c.deal_status AS dealt, c.contact_last_time AS lastContact, "
-            + "(SELECT COUNT(*) FROM channel_mail_message m WHERE m.deleted = 0 AND m.customer_id = c.id AND m.sent_time &gt;= #{since}) AS mails, "
-            + "(SELECT COUNT(*) FROM channel_wa_message w JOIN channel_wa_conversation v ON v.id = w.conversation_id AND v.deleted = 0 "
-            + " WHERE w.deleted = 0 AND v.customer_id = c.id AND w.message_time &gt;= #{since}) AS was "
-            + "FROM crm_customer c WHERE c.deleted = 0"
+            + "SUM(a.mails) AS mails, SUM(a.was) AS was "
+            + "FROM ("
+            + "  SELECT customer_id AS cid, COUNT(*) AS mails, 0 AS was FROM channel_mail_message "
+            + "   WHERE deleted = 0 AND customer_id IS NOT NULL AND sent_time &gt;= #{since} GROUP BY customer_id "
+            + "  UNION ALL "
+            + "  SELECT v.customer_id AS cid, 0 AS mails, COUNT(*) AS was FROM channel_wa_message w "
+            + "   JOIN channel_wa_conversation v ON v.id = w.conversation_id AND v.deleted = 0 "
+            + "   WHERE w.deleted = 0 AND v.customer_id IS NOT NULL AND w.message_time &gt;= #{since} GROUP BY v.customer_id"
+            + ") a JOIN crm_customer c ON c.id = a.cid AND c.deleted = 0"
             + "<if test='userIds != null'> AND c.owner_user_id IN <foreach collection='userIds' item='x' open='(' separator=',' close=')'>#{x}</foreach></if>"
-            + " ORDER BY mails + was DESC, c.id DESC LIMIT 10</script>")
+            + " GROUP BY c.id, c.name, c.company_name, c.country_code, c.owner_user_id, c.deal_status, c.contact_last_time"
+            + " ORDER BY SUM(a.mails) + SUM(a.was) DESC, c.id DESC LIMIT 10</script>")
     List<Map<String, Object>> topActive(@Param("since") LocalDateTime since, @Param("userIds") Collection<Long> userIds);
 
 }

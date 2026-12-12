@@ -30,10 +30,19 @@ public interface ChannelMailBatchItemMapper extends BaseMapperX<ChannelMailBatch
         return selectOne(ChannelMailBatchItemDO::getToken, token);
     }
 
-    /** 各状态数量 */
+    /** 各状态数量（一次 GROUP BY，避免把整批收件人拉到内存） */
     default Map<String, Integer> countByStatus(Long batchId) {
         Map<String, Integer> m = new HashMap<>();
-        selectListByBatch(batchId, null).forEach(i -> m.merge(i.getStatus(), 1, Integer::sum));
+        com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<ChannelMailBatchItemDO> q =
+                new com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<>();
+        q.select("status AS s", "COUNT(*) AS n").eq("batch_id", batchId).groupBy("status");
+        for (Map<String, Object> row : selectMaps(q)) {
+            Object s = row.get("s") != null ? row.get("s") : row.get("S");
+            Object n = row.get("n") != null ? row.get("n") : row.get("N");
+            if (s != null && n instanceof Number number) {
+                m.put(String.valueOf(s), number.intValue());
+            }
+        }
         return m;
     }
 

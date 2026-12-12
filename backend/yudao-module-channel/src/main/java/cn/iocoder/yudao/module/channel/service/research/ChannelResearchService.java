@@ -742,11 +742,17 @@ public class ChannelResearchService {
             return List.of();
         }
         markStuckAsFailed();
-        List<ChannelResearchDO> all = channelResearchMapper.selectList(new LambdaQueryWrapperX<ChannelResearchDO>()
-                .in(ChannelResearchDO::getCustomerId, customerIds).orderByDesc(ChannelResearchDO::getId));
-        Map<Long, ChannelResearchDO> latest = new LinkedHashMap<>();
-        all.forEach(r -> latest.putIfAbsent(r.getCustomerId(), r));
-        return new ArrayList<>(latest.values());
+        List<Long> ids = customerIds.stream().filter(java.util.Objects::nonNull).distinct().limit(200).toList();
+        if (ids.isEmpty()) {
+            return List.of();
+        }
+        String in = ids.stream().map(String::valueOf).collect(java.util.stream.Collectors.joining(","));
+        // 每个客户只取最新一条背调（原来把客户的全部历史报告都拉到内存再过滤；报告字段是 mediumtext）
+        List<ChannelResearchDO> latest = channelResearchMapper.selectList(new LambdaQueryWrapperX<ChannelResearchDO>()
+                .inSql(ChannelResearchDO::getId,
+                        "SELECT MAX(id) FROM channel_research WHERE deleted = 0 AND customer_id IN (" + in + ") GROUP BY customer_id")
+                .orderByDesc(ChannelResearchDO::getId));
+        return new ArrayList<>(latest);
     }
 
     public void delete(Long id) {

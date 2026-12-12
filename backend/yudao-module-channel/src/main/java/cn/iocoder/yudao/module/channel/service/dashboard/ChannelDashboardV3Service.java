@@ -83,7 +83,14 @@ public class ChannelDashboardV3Service {
         r.put("endDate", endDate.toString());
         r.put("updateTime", LocalDateTime.now().withNano(0).toString());
         r.put("traffic", traffic(convs));
-        r.put("trend", trend(endDate, users, mailAccounts, waAccounts));
+        // 近 7 天趋势：范围够大就直接复用已查明细；否则只补查一次 7 天窗口（原来逐天各查 2 次，共 14 条 SQL）
+        LocalDate trendStart = endDate.minusDays(6);
+        boolean covers = !startDate.isAfter(trendStart);
+        List<Map<String, Object>> trendWa = covers ? waRows
+                : channelDashboardV3Mapper.waMessages(trendStart.atStartOfDay(), end, waAccounts);
+        List<Map<String, Object>> trendMail = covers ? mailRows
+                : channelDashboardV3Mapper.mailMessages(trendStart.atStartOfDay(), end, mailAccounts);
+        r.put("trend", trend(endDate, trendWa, trendMail));
 
         long total = convs.size();
         long aiReplied = convs.stream().filter(Conv::aiReplied).count();
@@ -209,13 +216,15 @@ public class ChannelDashboardV3Service {
         return t;
     }
 
-    /** 近 7 天有效流量占比 */
-    private List<Map<String, Object>> trend(LocalDate endDate, Set<Long> users, List<Long> mailAccounts, List<Long> waAccounts) {
+    /** 近 7 天有效流量占比：从已查出的明细里按天分组，不再逐天查库 */
+    private List<Map<String, Object>> trend(LocalDate endDate, List<Map<String, Object>> waRows, List<Map<String, Object>> mailRows) {
         List<Map<String, Object>> out = new ArrayList<>();
         for (int i = 6; i >= 0; i--) {
             LocalDate d = endDate.minusDays(i);
-            List<Conv> convs = new ArrayList<>(conversations(channelDashboardV3Mapper.waMessages(d.atStartOfDay(), d.plusDays(1).atStartOfDay(), waAccounts)));
-            convs.addAll(conversations(channelDashboardV3Mapper.mailMessages(d.atStartOfDay(), d.plusDays(1).atStartOfDay(), mailAccounts)));
+            List<Map<String, Object>> dayWa = rowsOfDay(waRows, d);
+            List<Map<String, Object>> dayMail = rowsOfDay(mailRows, d);
+            List<Conv> convs = new ArrayList<>(conversations(dayWa));
+            convs.addAll(conversations(dayMail));
             long eff = convs.stream().filter(c -> c.intent() != null && !"invalid".equals(c.intent()) && INTENTS.contains(c.intent())).count();
             Map<String, Object> day = new LinkedHashMap<>();
             day.put("date", d.toString());
@@ -223,6 +232,24 @@ public class ChannelDashboardV3Service {
             day.put("effective", eff);
             day.put("rate", rate(eff, convs.size())); // 当天没有咨询时为 null
             out.add(day);
+        }
+        return out;
+    }
+
+    /** 明细行里的 t 是消息时间（LocalDateTime / Timestamp），按天过滤 */
+    private static List<Map<String, Object>> rowsOfDay(List<Map<String, Object>> rows, LocalDate day) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Map<String, Object> row : rows) {
+            Object t = row.get("t");
+            if (t == null) {
+                continue;
+            }
+            LocalDate date = t instanceof java.sql.Timestamp ts ? ts.toLocalDateTime().toLocalDate()
+                    : t instanceof LocalDateTime ldt ? ldt.toLocalDate()
+                    : null;
+            if (day.equals(date)) {
+                out.add(row);
+            }
         }
         return out;
     }

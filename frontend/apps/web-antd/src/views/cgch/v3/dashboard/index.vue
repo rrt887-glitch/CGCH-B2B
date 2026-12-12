@@ -140,7 +140,19 @@ function openItem(i: ChannelDashboardV3Api.SupportItem) {
   });
 }
 
-onMounted(() => void load());
+onMounted(() => {
+  void load();
+  // 经营报表含 echarts（~340KB br）：首屏完成后空闲时预取，切换 tab 不再等下载
+  const preload = () => {
+    void import('#/views/cgch/board/overview/index.vue');
+  };
+  const w = window as any;
+  if (typeof w.requestIdleCallback === 'function') {
+    w.requestIdleCallback(preload, { timeout: 4000 });
+  } else {
+    setTimeout(preload, 3000);
+  }
+});
 onActivated(() => {
   // 之前加载失败 / 距上次刷新超过 15 秒：静默拉取最新数据（无 Loading 闪烁）
   if (loadError.value) {

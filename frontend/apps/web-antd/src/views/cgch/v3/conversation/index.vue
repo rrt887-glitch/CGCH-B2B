@@ -8,6 +8,7 @@ import type { ChannelWaApi } from '#/api/channel/whatsapp';
 
 import {
   computed,
+  defineAsyncComponent,
   onActivated,
   onBeforeUnmount,
   onDeactivated,
@@ -28,7 +29,11 @@ import {
   getWaInboxCounts,
 } from '#/api/channel/whatsapp';
 import { getSimpleUserList } from '#/api/system/user';
-import MailWorkbench from '#/views/cgch/channel/mail/index.vue';
+// 邮件工作台按需加载：只在点开邮件板块时下载（含邮件模板编辑器），减少会话页首屏体积
+const MailWorkbench = defineAsyncComponent({
+  loader: () => import('#/views/cgch/channel/mail/index.vue'),
+  delay: 120,
+});
 import ImWorkbench from '#/views/cgch/channel/im/index.vue';
 
 defineOptions({ name: 'CgchV3Conversation' });
@@ -348,6 +353,8 @@ onDeactivated(() => {
         <ImWorkbench
           v-if="selected.kind === 'im'"
           embedded
+          :initial-accounts="waAccounts"
+          :initial-users="simpleUsers"
           :account-id="selected.id"
           :levels="filters.levels"
           :group="filters.group"

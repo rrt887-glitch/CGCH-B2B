@@ -167,6 +167,10 @@ defineOptions({ name: 'CgchChannelIm' });
 const props = defineProps<{
   accountId?: number;
   embedded?: boolean;
+  /** 父级（会话页）已经加载好的账号列表：传入后本组件不再重复请求 */
+  initialAccounts?: ChannelWaApi.Account[];
+  /** 父级已经加载好的成员列表（用于处理人筛选） */
+  initialUsers?: { id?: number; nickname?: string }[];
   level?: number;
   levels?: number[];
   group?: boolean;
@@ -526,6 +530,9 @@ async function refreshCurrent() {
   if (!current.value) return;
   const targetId = current.value.id;
   const seq = openSeq;
+  const el = chatBox.value;
+  // 只在用户本来就贴着底部时自动滚到底，避免正在往上翻历史时被拽回底部
+  const nearBottom = !el || el.scrollHeight - el.scrollTop - el.clientHeight < 150;
   try {
     // 轮询/推送触发的刷新要静默：网络抖动时不能每 10 秒弹一次全局错误
     const [latest, evs] = await Promise.all([
@@ -537,12 +544,20 @@ async function refreshCurrent() {
       latest.length !== messages.value.length ||
       latest.at(-1)?.status !== messages.value.at(-1)?.status ||
       evs.length !== events.value.length;
-    messages.value = latest;
+    // 后端只返回最近一屏消息：保留用户「加载更早」拉出来的历史，不要每 10 秒被窗口替换掉
+    const oldestExisting = messages.value[0]?.id;
+    const oldestLatest = latest[0]?.id;
+    if (oldestExisting != null && oldestLatest != null && oldestExisting < oldestLatest) {
+      const older = messages.value.filter((m) => m.id < oldestLatest);
+      messages.value = [...older, ...latest];
+    } else {
+      messages.value = latest;
+    }
     events.value = evs;
     const freshConv = await getWaConversation(targetId, { showErrorMessage: false });
     if (seq !== openSeq || current.value?.id !== targetId) return;
     current.value = freshConv;
-    if (grew) await scrollBottom();
+    if (grew && nearBottom) await scrollBottom();
   } catch {
     // 静默失败：下一轮轮询/推送会重试
   }
@@ -721,10 +736,16 @@ onMounted(async () => {
 
   void loadCrmCountryHints();
   try {
-    [accounts.value, users.value] = await Promise.all([
-      getWaAccountList(),
-      getSimpleUserList().catch(() => [] as { id?: number; nickname: string }[]),
-    ]);
+    if (props.initialAccounts) {
+      // 会话页已加载过：直接用父级数据，少 2 个重复请求、列表提前渲染
+      accounts.value = props.initialAccounts;
+      users.value = (props.initialUsers ?? []) as { id?: number; nickname: string }[];
+    } else {
+      [accounts.value, users.value] = await Promise.all([
+        getWaAccountList(),
+        getSimpleUserList().catch(() => [] as { id?: number; nickname: string }[]),
+      ]);
+    }
   } finally {
     accountsLoading.value = false;
   }
@@ -3637,6 +3658,8 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                         <img
                           :src="it.m.fileUrl"
                           class="mb-1 max-h-60 max-w-full rounded"
+                          loading="lazy"
+                          decoding="async"
                           alt=""
                         />
                       </a>

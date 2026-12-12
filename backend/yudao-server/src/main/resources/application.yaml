@@ -29,6 +29,14 @@ spring:
     redis:
       time-to-live: 1h # 设置过期时间为 1 小时
 
+  # 定时任务线程池：默认只有 1 个线程，AI 延后回复（会调大模型，单次最长 90s）
+  # 会把同一线程上的邮件群发 / 收信 / 评论拉取全部堵住，表现为"系统悄悄变慢"。
+  task:
+    scheduling:
+      pool:
+        size: 8
+      thread-name-prefix: cgch-sched-
+
 server:
   servlet:
     encoding:

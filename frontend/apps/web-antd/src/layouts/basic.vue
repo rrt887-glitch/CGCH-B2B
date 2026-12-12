@@ -316,8 +316,11 @@ function onUserMenu({ key }: { key: number | string }) {
         </button>
       </div>
       <RouterView v-slot="{ Component, route: r }">
-        <div v-if="Component" :key="r.path" class="cgch-view">
-          <component :is="Component" />
+        <div v-if="Component" class="cgch-view">
+          <!-- 核心板块（看板/会话/CRM/邮件/设置）缓存：切换 tab 不再整页重建、不重复拉数据、不丢草稿 -->
+          <KeepAlive :max="12">
+            <component :is="Component" :key="r.path" />
+          </KeepAlive>
         </div>
       </RouterView>
     </main>

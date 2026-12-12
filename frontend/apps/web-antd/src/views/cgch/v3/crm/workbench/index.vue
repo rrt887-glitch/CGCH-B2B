@@ -89,7 +89,11 @@ import {
   saveCustomerDealBoard,
   toggleCustomerStarred,
 } from './crm-actions';
-import CustomerDrawer from './customer-drawer.vue';
+// 抽屉默认不渲染：按需加载，CRM 首屏少下载两个抽屉的体积
+const CustomerDrawer = defineAsyncComponent({
+  loader: () => import('./customer-drawer.vue'),
+  delay: 120,
+});
 import {
   COMPACT_BREAKPOINT,
   customerTableColumns,
@@ -114,7 +118,10 @@ import {
 import OrdersPanel from './orders-panel.vue';
 import PoolPanel from './pool-panel.vue';
 import QuickOrderModal from './quick-order-modal.vue';
-import TriageDrawer from './triage-drawer.vue';
+const TriageDrawer = defineAsyncComponent({
+  loader: () => import('./triage-drawer.vue'),
+  delay: 120,
+});
 import { cleanTriagePreview } from './triage-note';
 
 defineOptions({ name: 'CgchCrmWorkbench' });
@@ -225,6 +232,18 @@ const sceneScope = ref<'all' | 'mine' | 'sub'>(
 const activeStage = ref<'archived' | null | number>(null);
 const quickChip = ref<QuickChip>('all');
 const keyword = ref('');
+/** 本地筛选用的关键词：输入后 250ms 再生效，避免每按一键对几百张客户卡全量重算 */
+const keywordApplied = ref('');
+let keywordTimer: ReturnType<typeof setTimeout> | undefined;
+watch(keyword, (v) => {
+  if (keywordTimer) clearTimeout(keywordTimer);
+  keywordTimer = setTimeout(() => {
+    keywordApplied.value = v;
+  }, 250);
+});
+onBeforeUnmount(() => {
+  if (keywordTimer) clearTimeout(keywordTimer);
+});
 const filterCountries = ref<string[]>([]);
 const filterProduct = ref('');
 const filterDateRange = ref<[string, string] | undefined>();
@@ -562,30 +581,9 @@ const filteredCustomers = computed(() => {
     );
   }
 
-  const q = keyword.value.trim().toLowerCase();
+  const q = keywordApplied.value.trim().toLowerCase();
   if (q) {
-    list = list.filter((c) =>
-      [
-        c.name,
-        c.companyName,
-        c.email,
-        c.whatsapp,
-        c.mobile,
-        c.telephone,
-        c.ownerUserName,
-        c.countryCode,
-        countryName(c.countryCode),
-        c.level ? levelLabel(c.level) : '',
-        c.source ? sourceLabel(c.source) : '',
-        c.demandProduct,
-        c.formSource,
-        c._board.productQty,
-        c._board.quoteTerms,
-        c._board.note,
-      ]
-        .filter(Boolean)
-        .some((v) => String(v).toLowerCase().includes(q)),
-    );
+    list = list.filter((c) => String(c._searchText || '').includes(q));
   }
 
   return [...list].sort((a, b) => {
@@ -595,10 +593,7 @@ const filteredCustomers = computed(() => {
       (x.starred ? 20 : 0);
     const diff = score(b) - score(a);
     if (diff !== 0) return diff;
-    return (
-      dayjs(b.updateTime || b.createTime).valueOf() -
-      dayjs(a.updateTime || a.createTime).valueOf()
-    );
+    return (b._sortTs || 0) - (a._sortTs || 0);
   });
 });
 
@@ -607,7 +602,7 @@ const hasActiveFilter = computed(
     activeStage.value !== null ||
     quickChip.value !== 'all' ||
     extraFilterCount.value > 0 ||
-    Boolean(keyword.value.trim()),
+    Boolean(keywordApplied.value.trim()),
 );
 
 const activeFilterChips = computed(() => {
@@ -792,22 +787,57 @@ async function loadPipeline() {
       list.push(...(second?.list ?? []));
     }
     if (seq !== pipelineSeq) return;
+    // 预计算检索串与排序时间：搜索/排序不再每次按键现算 dayjs + 15 个字段 lowercase
+    for (const c of list as any[]) {
+      c._sortTs = dayjs(c.updateTime || c.createTime).valueOf();
+      c._searchText = [
+        c.name,
+        c.companyName,
+        c.email,
+        c.whatsapp,
+        c.mobile,
+        c.telephone,
+        c.ownerUserName,
+        c.countryCode,
+        countryName(c.countryCode),
+        c.level ? levelLabel(c.level) : '',
+        c.source ? sourceLabel(c.source) : '',
+        c.demandProduct,
+        c.formSource,
+        c._board?.productQty,
+        c._board?.quoteTerms,
+        c._board?.note,
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+    }
     allCustomers.value = list;
     //  reload 后丢掉已经被删除/移出当前范围的勾选，避免批量操作作用到看不见的客户
     const validIds = new Set(list.map((c: any) => c.id));
     selectedIds.value = selectedIds.value.filter((id) => validIds.has(id));
 
+    // 背调结果不阻塞首屏：先让客户列表渲染出来，再异步补「背调结果」列
     const ids = list.slice(0, 150).map((c: any) => c.id).filter(Boolean);
     if (ids.length) {
-      const rList = await getLatestResearch(ids).catch(() => [] as LatestResearch[]);
-      const map: Record<number, LatestResearch> = {};
-      for (const r of rList || []) {
-        if (r?.customerId) map[r.customerId] = r;
-      }
-      researchMap.value = map;
+      void fillResearchMap(ids, seq);
     }
   } finally {
     loading.value = false;
+  }
+}
+
+async function fillResearchMap(ids: number[], seq: number) {
+  try {
+    const rList = await getLatestResearch(ids);
+    if (seq !== pipelineSeq) return;
+    const map: Record<number, LatestResearch> = {};
+    for (const r of rList || []) {
+      if (r?.customerId) map[r.customerId] = r;
+    }
+    researchMap.value = map;
+  } catch {
+    // 背调列是增强信息，失败不影响客户列表
   }
 }
 

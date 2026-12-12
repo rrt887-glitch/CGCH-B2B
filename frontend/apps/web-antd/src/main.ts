@@ -1,6 +1,7 @@
 import { initPreferences, preferences, updatePreferences } from '@vben/preferences';
 import { unmountGlobalLoading } from '@vben/utils';
 
+import { bootstrap } from './bootstrap';
 import { overridesPreferences, preferencesExtension } from './preferences';
 
 /**
@@ -25,8 +26,7 @@ async function initApplication() {
   }
 
   // 启动应用并挂载
-  // vue应用主要逻辑及视图
-  const { bootstrap } = await import('./bootstrap');
+  // vue应用主要逻辑及视图（静态 import：避免 entry 下载执行后才动态发现 bootstrap，多一个跨境 RTT）
   await bootstrap(namespace);
 
   // 移除并销毁loading
