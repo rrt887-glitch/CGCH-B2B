@@ -718,10 +718,16 @@ const split = (s: string) =>
     .map((x) => x.trim())
     .filter(Boolean);
 const composeSending = ref(false);
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 async function sendCompose() {
   if (composeSending.value) return;
   if (!compose.accountId || !compose.to.trim()) {
     message.warning('请选择发件邮箱并填写收件人');
+    return;
+  }
+  const bad = split(compose.to).concat(split(compose.cc)).find((addr) => !EMAIL_RE.test(addr));
+  if (bad) {
+    message.warning('邮箱格式不正确：' + bad);
     return;
   }
   if (uploading.value) {
@@ -1133,7 +1139,11 @@ onMounted(async () => {
               :key="item.id"
               class="mail-row flex cursor-pointer items-start gap-2.5"
               :class="{ 'is-selected': current?.id === item.id }"
+              role="button"
+              tabindex="0"
               @click="open(item)"
+              @keydown.enter.prevent="open(item)"
+              @keydown.space.prevent="open(item)"
             >
               <input
                 type="checkbox"

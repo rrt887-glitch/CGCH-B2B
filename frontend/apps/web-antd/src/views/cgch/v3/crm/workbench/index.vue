@@ -1072,10 +1072,23 @@ watch(
 );
 
 function openCreateCustomerModal() {
+  // 取消后重开不能残留上一位客户的信息（否则容易把两个客户填串）
+  Object.assign(newCustForm, {
+    name: '',
+    companyName: '',
+    countryCode: undefined,
+    whatsapp: '',
+    email: '',
+    ownerUserId: userStore.userInfo?.id,
+    amount: undefined,
+    demandProductIds: [],
+    source: undefined,
+    formSource: '',
+    level: undefined,
+    createDate: dayjs().format('YYYY-MM-DD'),
+    remark: '',
+  });
   newCustForm.ownerUserId = userStore.userInfo?.id;
-  if (!newCustForm.createDate) {
-    newCustForm.createDate = dayjs().format('YYYY-MM-DD');
-  }
   createErrors.contact = '';
   createErrors.email = '';
   createErrors.phone = '';

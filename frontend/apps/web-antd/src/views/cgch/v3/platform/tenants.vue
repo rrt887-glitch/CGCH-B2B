@@ -232,9 +232,17 @@ const proxyTestResult = ref<EvolutionProxyTestResult | null>(null);
 const proxyRow = ref<TenantConsoleRow>();
 const proxyInfo = ref<EvolutionProxy>({ enabled: false });
 const proxyForm = reactive({ enabled: false, host: '', port: 1080 as number | undefined, protocol: 'socks5', username: '', password: '', hasPassword: false });
+const proxyLoading = ref(false);
 async function openProxy(row: any) {
+  if (proxyLoading.value) return;
   proxyRow.value = row;
-  const info = await getEvolutionProxy(row.id).catch(() => ({ enabled: false }) as EvolutionProxy);
+  proxyLoading.value = true;
+  let info: EvolutionProxy;
+  try {
+    info = await getEvolutionProxy(row.id).catch(() => ({ enabled: false }) as EvolutionProxy);
+  } finally {
+    proxyLoading.value = false;
+  }
   proxyInfo.value = info;
   Object.assign(proxyForm, {
     enabled: !!info.enabled,
