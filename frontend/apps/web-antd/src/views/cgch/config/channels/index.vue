@@ -119,6 +119,7 @@ const MAIL: Record<string, MailProvider> = {
 type Kind =
   | 'mail'
   | 'meta'
+  | 'official-wa'
   | 'social'
   | 'socialapi'
   | 'soon'
@@ -144,6 +145,13 @@ const CHANNELS: Channel[] = [
     abbr: 'WA',
     color: '#25d366',
     kind: 'wa',
+  },
+  {
+    key: 'whatsapp-official',
+    name: 'WhatsApp 官方 API',
+    abbr: 'WA',
+    color: '#128c7e',
+    kind: 'official-wa',
   },
 
   {
@@ -233,6 +241,9 @@ const CHANNELS: Channel[] = [
 ];
 
 const loading = ref(true);
+/** 账号列表加载失败（与"没有账号"区分，避免用户重复接入）(CH-01) */
+const mailLoadError = ref('');
+const waLoadError = ref('');
 const mailAccounts = ref<ChannelMailApi.Account[]>([]);
 const waRef = ref<InstanceType<typeof WaAccounts>>();
 const waAccounts = ref<ChannelWaApi.Account[]>([]);
@@ -248,11 +259,36 @@ const socialEnabled = ref<SocialPlatform[]>([]);
 const mailboxes = computed(() => mailAccounts.value.map((a) => a.email));
 
 async function loadMail() {
-  mailAccounts.value = await getMailAccountList();
+  try {
+    mailAccounts.value = await getMailAccountList();
+    mailLoadError.value = '';
+  } catch (error: any) {
+    mailLoadError.value = error?.message || '邮箱账号列表加载失败';
+    mailAccounts.value = [];
+  }
 }
 
 function onWaChanged() {
   waAccounts.value = waRef.value?.accounts ?? [];
+  waLoadError.value = waRef.value?.loadError
+    ? String(waRef.value.loadError)
+    : '';
+}
+
+/** 账号列表加载失败：显示错误 + 重试，而不是当成"没有账号"诱导重复接入（CH-01） */
+const hasLoadError = computed(
+  () => Boolean(mailLoadError.value) || Boolean(waLoadError.value),
+);
+const loadErrorText = computed(
+  () => mailLoadError.value || waLoadError.value || '账号列表加载失败',
+);
+async function retryLoadChannels() {
+  loading.value = true;
+  try {
+    await Promise.allSettled([loadMail(), waRef.value?.load()]);
+  } finally {
+    loading.value = false;
+  }
 }
 
 /** 一行已连接账号 */
@@ -344,6 +380,16 @@ function accountsOf(c: Channel): AccountRow[] {
       return waAccounts.value
         .filter((a) => wa(a) && a.authType === 'evolution')
         .map(waRow);
+    case 'official-wa':
+      return waAccounts.value
+        .filter(
+          (a) =>
+            wa(a) &&
+            a.authType !== 'evolution' &&
+            a.authType !== 'socialapi' &&
+            a.authType !== 'oauth',
+        )
+        .map(waRow);
     case 'social':
       return waAccounts.value
         .filter((a) => a.platform === c.platform)
@@ -375,6 +421,9 @@ async function connect(c: Channel) {
     case 'wa':
       evoAccountId.value = undefined;
       evoOpen.value = true;
+      break;
+    case 'official-wa':
+      waRef.value?.connectOfficial();
       break;
     case 'meta':
       waRef.value?.connect(c.platform as 'instagram' | 'messenger');
@@ -731,36 +780,40 @@ const KIND_LABEL: Record<Kind, string> = {
   mail: '邮箱',
   social: '视频评论',
   socialapi: '官方 API',
+  'official-wa': 'WhatsApp 官方 API',
   soon: '',
 };
 const inboxes = computed<InboxRow[]>(() =>
   CHANNELS.flatMap((c) => accountsOf(c).map((r) => ({ ...r, channel: c }))),
 );
-const stats = computed(() => [
-  { label: '收件箱', value: inboxes.value.length, color: '#1D1D1F' },
+const stats = computed(() => {
+  const val = (n: number) => (hasLoadError.value ? '—' : n);
+  return [
+  { label: '收件箱', value: val(inboxes.value.length), color: '#1D1D1F' },
   {
     label: '正常',
-    value: inboxes.value.filter((r) => r.status.color === 'green').length,
+    value: val(inboxes.value.filter((r) => r.status.color === 'green').length),
     color: '#248A3D',
   },
   {
     // 等待首次收信 / 等待消息 / 等待拉取评论：还没跑起来，既不正常也不算异常，
     // 必须单列一项，否则各分项加起来会少于「收件箱」总数，看起来像漏了一个账号。
     label: '待激活',
-    value: inboxes.value.filter((r) => r.status.color === 'orange').length,
+    value: val(inboxes.value.filter((r) => r.status.color === 'orange').length),
     color: '#C93400',
   },
   {
     label: '需要处理',
-    value: inboxes.value.filter((r) => r.status.color === 'red').length,
+    value: val(inboxes.value.filter((r) => r.status.color === 'red').length),
     color: '#C93400',
   },
   {
     label: '已停用',
-    value: inboxes.value.filter((r) => r.status.color === 'gray').length,
+    value: val(inboxes.value.filter((r) => r.status.color === 'gray').length),
     color: '#86868B',
   },
-]);
+  ];
+});
 const STATUS_PILL: Record<string, string> = {
   green: 'bg-[#E3F6E8] text-[#248A3D]',
   red: 'bg-[#FFE5E5] text-[#D70015]',
@@ -903,9 +956,15 @@ const CHANNEL_DESC: Record<string, string> = {
   'tiktok-comment': '授权 TikTok 账号，视频评论进会话统一回复（零安装）',
 };
 const channelOf = (k: string) => CHANNELS.find((c) => c.key === k)!;
+const CHANNEL_FIXED_DESC: Record<string, string> = {
+  'whatsapp-official':
+    'Meta 官方云 API：需要 WABA 与号码审核，稳定但开通较慢；模板消息不受 24 小时窗口限制',
+};
 
 /** 渠道卡片说明文案：新接入方式（socialapi）不能回退成"填写邮箱和授权码" */
 function channelDesc(k: string): string {
+  const official = CHANNEL_FIXED_DESC[k];
+  if (official) return official;
   const fixed = CHANNEL_DESC[k];
   if (fixed) return fixed;
   const c = channelOf(k);
@@ -979,7 +1038,20 @@ onBeforeUnmount(() => window.removeEventListener('message', onOAuthMessage));
         </div>
         <div class="channel-account-grid">
           <div
-            v-if="!loading && inboxes.length === 0"
+            v-if="!loading && hasLoadError"
+            class="flex flex-col items-center gap-3 py-16 text-[#86868B]"
+            role="alert"
+          >
+            <span class="font-semibold text-[#C93400]">
+              账号列表加载失败：{{ loadErrorText }}
+            </span>
+            <span class="max-w-sm text-center text-[12px]">
+              已接入的账号不会丢失，这通常是网络或后端临时异常；请不要重复添加账号。
+            </span>
+            <Button type="primary" @click="retryLoadChannels">重新加载</Button>
+          </div>
+          <div
+            v-else-if="!loading && inboxes.length === 0"
             class="flex flex-col items-center gap-3 py-16 text-[#86868B]"
           >
             <span>还没有接入任何账号</span>
@@ -1006,11 +1078,20 @@ onBeforeUnmount(() => window.removeEventListener('message', onOAuthMessage));
                 :class="{ 'is-long': r.channel.abbr.length > 2 }"
                 >{{ r.channel.abbr }}</span
               >
-              <div class="flex min-w-0 flex-col">
-                <span class="truncate font-semibold text-[#1D1D1F]">{{
-                  r.sub || r.label
-                }}</span>
-                <span class="truncate text-xs text-[#86868B]">
+              <div class="ch-account-text flex min-w-0 flex-col">
+                <span
+                  class="ch-account-name truncate font-semibold text-[#1D1D1F]"
+                  :title="r.sub || r.label"
+                  >{{ r.sub || r.label }}</span
+                >
+                <span
+                  class="ch-account-meta truncate text-xs text-[#86868B]"
+                  :title="`${r.sub ? r.label : r.channel.name}${
+                    r.wa?.authType === 'evolution' && historyText(r.wa)
+                      ? ` · ${historyText(r.wa)}`
+                      : ''
+                  }`"
+                >
                   {{ r.sub ? r.label : r.channel.name
                   }}<template
                     v-if="r.wa?.authType === 'evolution' && historyText(r.wa)"
@@ -1586,6 +1667,16 @@ onBeforeUnmount(() => window.removeEventListener('message', onOAuthMessage));
   .ch-ops {
     flex-wrap: wrap;
     gap: 8px;
+  }
+}
+
+@media (width <= 640px) {
+  .channel-account-card .ch-account-name,
+  .channel-account-card .ch-account-meta {
+    display: block;
+    overflow: visible;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 }
 </style>

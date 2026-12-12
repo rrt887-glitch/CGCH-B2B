@@ -218,7 +218,8 @@ async function copyCode() {
 
       <div class="evo__foot">
         扫码接入与登录电脑版 WhatsApp 相同，不是 Meta 官方接口，频繁群发或自动回复过多可能被 WhatsApp 限制，建议使用常用号码并控制发送频率。
-        需要官方接口请使用「WhatsApp Business Official API」。本功能基于开源项目 Evolution API（Apache-2.0）。
+        需要官方接口请在「添加收件箱」里选择「WhatsApp 官方 API」（Meta 官方云 API，需 WABA 与号码审核）。
+        本功能基于开源项目 Evolution API（Apache-2.0）。
       </div>
     </div>
   </Modal>

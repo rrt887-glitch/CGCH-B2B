@@ -56,6 +56,8 @@ const platformOf = (a: ChannelWaApi.Account): Platform => (a.platform as Platfor
 const userStore = useUserStore();
 const loading = ref(false);
 const accounts = ref<ChannelWaApi.Account[]>([]);
+/** 账号列表加载失败：上层页面据此显示"加载失败"而不是"没有账号"（CH-01） */
+const loadError = ref('');
 const origin = window.location.origin;
 const webhookUrl = (a: ChannelWaApi.Account) => `${origin}${a.webhookPath}`;
 
@@ -74,6 +76,7 @@ const columns = [
 
 async function load() {
   loading.value = true;
+  loadError.value = '';
   try {
     const [raw, simpleUsers] = await Promise.all([
       getWaAccountList({ mineOnly: true }),
@@ -98,9 +101,12 @@ async function load() {
       }
       return true;
     });
-    emit('changed');
+  } catch (error: any) {
+    loadError.value = error?.message || '账号列表加载失败';
+    accounts.value = [];
   } finally {
     loading.value = false;
+    emit('changed'); // 失败也要通知上层刷新错误状态（CH-01）
   }
 }
 
@@ -214,7 +220,7 @@ function connectOfficial() {
   }
 }
 
-defineExpose({ openForm, connect, connectOfficial, accounts, load, toggle, remove, showGuide: (a: ChannelWaApi.Account) => (guide.value = a) });
+defineExpose({ openForm, connect, connectOfficial, accounts, load, loadError, toggle, remove, showGuide: (a: ChannelWaApi.Account) => (guide.value = a) });
 </script>
 
 <template>
