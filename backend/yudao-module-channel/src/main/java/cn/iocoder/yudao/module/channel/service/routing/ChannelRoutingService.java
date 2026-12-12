@@ -11,7 +11,7 @@ import org.springframework.stereotype.Service;
 import java.util.*;
 
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
-import static cn.iocoder.yudao.module.channel.enums.ErrorCodeConstants.AI_LLM_FAIL;
+import static cn.iocoder.yudao.module.channel.enums.ErrorCodeConstants.ROUTING_RULE_INVALID;
 
 /**
  * 消息分流：新询盘建档时，按顺序找到第一条命中的启用规则，把线索分配给规则里的业务员（多人轮流）。
@@ -51,14 +51,14 @@ public class ChannelRoutingService {
         List<String> countries = StrUtil.split(StrUtil.nullToEmpty(req.getCountries()), ',', true, true).stream()
                 .map(c -> c.toUpperCase(Locale.ROOT)).filter(c -> c.matches("[A-Z]{2}")).distinct().toList();
         if (op != null && countries.isEmpty()) {
-            throw exception(AI_LLM_FAIL, "请选择客户国家");
+            throw exception(ROUTING_RULE_INVALID, "请选择客户国家");
         }
         String prodOp = "in".equals(req.getProductOp()) || "not_in".equals(req.getProductOp()) ? req.getProductOp() : null;
         List<Long> productIds = req.getProductIds() == null ? List.of()
                 : req.getProductIds().stream().filter(Objects::nonNull).distinct().toList();
         // 归属校验：需求产品必须是本租户的选项、且不超过 30 个（避免 ID 越权/超长列）
         if (productIds.size() > 30) {
-            throw exception(AI_LLM_FAIL, "需求产品最多选择 30 个");
+            throw exception(ROUTING_RULE_INVALID, "需求产品最多选择 30 个");
         }
         if (!productIds.isEmpty()) {
             java.util.Set<Long> tenantProductIds = demandProductService.list(true).stream()
@@ -66,7 +66,7 @@ public class ChannelRoutingService {
                     .collect(java.util.stream.Collectors.toSet());
             for (Long pid : productIds) {
                 if (!tenantProductIds.contains(pid)) {
-                    throw exception(AI_LLM_FAIL, "需求产品不存在或不属于当前公司");
+                    throw exception(ROUTING_RULE_INVALID, "需求产品不存在或不属于当前公司");
                 }
             }
         }
@@ -75,14 +75,14 @@ public class ChannelRoutingService {
                 : StrUtil.split(StrUtil.nullToEmpty(req.getProductCategories()), ',', true, true).stream()
                         .map(StrUtil::trim).filter(StrUtil::isNotBlank).distinct().toList();
         if (prodOp != null && productIds.isEmpty() && productCategories.isEmpty()) {
-            throw exception(AI_LLM_FAIL, "请选择需求产品");
+            throw exception(ROUTING_RULE_INVALID, "请选择需求产品");
         }
         List<Long> assignees = req.getAssigneeIds() == null ? List.of() : req.getAssigneeIds().stream().filter(Objects::nonNull).distinct().toList();
         if (assignees.isEmpty()) {
-            throw exception(AI_LLM_FAIL, "请选择负责人");
+            throw exception(ROUTING_RULE_INVALID, "请选择负责人");
         }
         if (assignees.size() > 50) {
-            throw exception(AI_LLM_FAIL, "负责人最多选择 50 位");
+            throw exception(ROUTING_RULE_INVALID, "负责人最多选择 50 位");
         }
         // 负责人必须是本租户的启用成员，避免把线索分配给不存在/外部用户
         java.util.Set<Long> tenantUserIds = adminUserApi.getUserListByStatus(
@@ -91,7 +91,7 @@ public class ChannelRoutingService {
                 .collect(java.util.stream.Collectors.toSet());
         for (Long uid : assignees) {
             if (!tenantUserIds.contains(uid)) {
-                throw exception(AI_LLM_FAIL, "负责人不存在或不属于当前公司");
+                throw exception(ROUTING_RULE_INVALID, "负责人不存在或不属于当前公司");
             }
         }
         ChannelRoutingRuleDO r = ChannelRoutingRuleDO.builder()

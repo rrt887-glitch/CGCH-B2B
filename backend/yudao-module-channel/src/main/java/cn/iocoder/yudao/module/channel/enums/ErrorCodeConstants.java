@@ -22,6 +22,9 @@ public interface ErrorCodeConstants {
     ErrorCode MAIL_ATTACHMENT_NOT_EXISTS = new ErrorCode(1_030_001_005, "附件不存在或已被使用");
 
 
+    // ========== 分流规则 1-030-010-000 ==========
+    ErrorCode ROUTING_RULE_INVALID = new ErrorCode(1_030_010_000, "{}");
+
     // ========== WhatsApp 1-030-002-000 ==========
     ErrorCode WA_ACCOUNT_NOT_EXISTS = new ErrorCode(1_030_002_000, "WhatsApp 号码不存在");
     ErrorCode WA_ACCOUNT_EXISTS = new ErrorCode(1_030_002_001, "该 Phone number ID 已被绑定");
