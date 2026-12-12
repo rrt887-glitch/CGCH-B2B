@@ -483,21 +483,26 @@ async function refreshCurrent() {
   if (!current.value) return;
   const targetId = current.value.id;
   const seq = openSeq;
-  const [latest, evs] = await Promise.all([
-    getWaMessages(targetId),
-    getWaConversationEvents(targetId).catch(() => events.value),
-  ]);
-  if (seq !== openSeq || current.value?.id !== targetId) return;
-  const grew =
-    latest.length !== messages.value.length ||
-    latest.at(-1)?.status !== messages.value.at(-1)?.status ||
-    evs.length !== events.value.length;
-  messages.value = latest;
-  events.value = evs;
-  const freshConv = await getWaConversation(targetId);
-  if (seq !== openSeq || current.value?.id !== targetId) return;
-  current.value = freshConv;
-  if (grew) await scrollBottom();
+  try {
+    // 轮询/推送触发的刷新要静默：网络抖动时不能每 10 秒弹一次全局错误
+    const [latest, evs] = await Promise.all([
+      getWaMessages(targetId, undefined, { showErrorMessage: false }),
+      getWaConversationEvents(targetId).catch(() => events.value),
+    ]);
+    if (seq !== openSeq || current.value?.id !== targetId) return;
+    const grew =
+      latest.length !== messages.value.length ||
+      latest.at(-1)?.status !== messages.value.at(-1)?.status ||
+      evs.length !== events.value.length;
+    messages.value = latest;
+    events.value = evs;
+    const freshConv = await getWaConversation(targetId, { showErrorMessage: false });
+    if (seq !== openSeq || current.value?.id !== targetId) return;
+    current.value = freshConv;
+    if (grew) await scrollBottom();
+  } catch {
+    // 静默失败：下一轮轮询/推送会重试
+  }
 }
 
 watch(
@@ -519,6 +524,12 @@ watch(
     accountId.value = v;
   },
 );
+// 切换邮箱账号 / 「我的↔团队」后，右侧不能继续显示上一个范围的会话（否则容易在错误数据上操作）
+watch([() => props.accountId, () => props.view], () => {
+  current.value = undefined;
+  messages.value = [];
+  events.value = [];
+});
 
 let timer: ReturnType<typeof setTimeout> | undefined;
 let realtimeTimer: ReturnType<typeof setTimeout> | undefined;

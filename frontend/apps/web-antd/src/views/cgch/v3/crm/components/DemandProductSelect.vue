@@ -9,6 +9,9 @@ import { getDemandProductList } from '#/api/crm/demandProduct';
 
 /** 模块级共享选项缓存（按租户+用户隔离，切换租户或重新登录自动失效） */
 export const sharedDemandProducts = ref<CrmDemandProductApi.Item[]>([]);
+/** 加载中 / 加载失败（区分"没配置产品"和"接口失败"，失败时可重试） */
+export const demandProductsLoading = ref(false);
+export const demandProductsError = ref(false);
 let loadedScopeKey = '';
 let inflight: null | Promise<CrmDemandProductApi.Item[]> = null;
 
@@ -33,15 +36,21 @@ export async function refreshDemandProducts(force = false) {
     return sharedDemandProducts.value;
   }
   if (!force && inflight) return inflight;
+  demandProductsLoading.value = true;
+  demandProductsError.value = false;
   inflight = getDemandProductList(true)
     .then((rows) => {
       sharedDemandProducts.value = Array.isArray(rows) ? rows : [];
       loadedScopeKey = scopeKey;
       return sharedDemandProducts.value;
     })
-    .catch(() => sharedDemandProducts.value)
+    .catch(() => {
+      demandProductsError.value = true;
+      return sharedDemandProducts.value;
+    })
     .finally(() => {
       inflight = null;
+      demandProductsLoading.value = false;
     });
   return inflight;
 }
@@ -62,6 +71,11 @@ import { IconifyIcon } from '@vben/icons';
 import { message, Select } from 'ant-design-vue';
 
 import { createDemandProduct } from '#/api/crm/demandProduct';
+
+// 模板只能访问 setup 作用域的绑定，这里把模块级状态显式暴露
+const loadingDemand = demandProductsLoading;
+const errorDemand = demandProductsError;
+const retryDemand = () => refreshDemandProducts(true);
 
 const props = withDefaults(
   defineProps<{
@@ -199,6 +213,7 @@ onMounted(() => {
     :search-value="searchText"
     :options="selectOptions"
     :placeholder="placeholder"
+    :loading="loadingDemand"
     class="w-full"
     @search="handleSearch"
     @change="handleChange"
@@ -225,8 +240,17 @@ onMounted(() => {
     <template #notFoundContent>
       <div class="flex flex-col items-center gap-2 px-3 py-4 text-center">
         <span class="text-[12.5px] text-[#6E6E73]">
-          {{ searchText.trim() ? '未找到匹配产品' : '暂无可选产品' }}
+          {{ errorDemand ? '产品列表加载失败' : searchText.trim() ? '未找到匹配产品' : '暂无可选产品' }}
         </span>
+        <button
+          v-if="errorDemand"
+          type="button"
+          class="cursor-pointer rounded-lg border-none bg-[#EBF5FF] px-3 py-1 text-[12px] font-semibold text-[#0071E3]"
+          @mousedown.prevent
+          @click="retryDemand()"
+        >
+          点击重试
+        </button>
         <template v-if="searchText.trim() && canCreate">
           <button
             type="button"

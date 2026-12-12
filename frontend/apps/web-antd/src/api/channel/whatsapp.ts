@@ -239,9 +239,13 @@ export const getWaConversationPage = (
     '/channel/wa/conversation/page',
     { params },
   );
-export const getWaConversation = (id: number) =>
+export const getWaConversation = (
+  id: number,
+  options?: Pick<RequestClientConfig, 'showErrorMessage'>,
+) =>
   requestClient.get<ChannelWaApi.Conversation>(
     `/channel/wa/conversation/get?id=${id}`,
+    options,
   );
 export const captureWaConversationCustomer = (id: number) =>
   requestClient.post<null | number>(
@@ -352,9 +356,14 @@ export const PRIORITY_OPTIONS = [
   { label: '高', value: 3, color: '#C93400' },
   { label: '紧急', value: 4, color: '#D70015' },
 ];
-export const getWaMessages = (conversationId: number, beforeId?: number) =>
+export const getWaMessages = (
+  conversationId: number,
+  beforeId?: number,
+  options?: Pick<RequestClientConfig, 'showErrorMessage'>,
+) =>
   requestClient.get<ChannelWaApi.Message[]>('/channel/wa/message/list', {
     params: { conversationId, beforeId },
+    ...options,
   });
 export const sendWaMessage = (data: ChannelWaApi.SendReq) =>
   requestClient.post<ChannelWaApi.Message>('/channel/wa/message/send', data);

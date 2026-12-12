@@ -120,9 +120,25 @@ function setOnlyCustomer(v: boolean) {
   selectedIds.value = [];
   void loadList();
 }
+const batchBusy = ref(false);
 async function batchAction(kind: 'archive' | 'read' | 'trash' | 'unread') {
   const ids = [...selectedIds.value];
-  if (ids.length === 0) return;
+  if (ids.length === 0 || batchBusy.value) return;
+  if (kind === 'trash') {
+    const ok = await new Promise<boolean>((resolve) => {
+      Modal.confirm({
+        title: `删除选中的 ${ids.length} 封邮件？`,
+        content: '删除后会移到「已删除」，可以在左侧「已删除」里找回',
+        okText: '删除',
+        okButtonProps: { danger: true },
+        cancelText: '取消',
+        onOk: () => resolve(true),
+        onCancel: () => resolve(false),
+      });
+    });
+    if (!ok) return;
+  }
+  batchBusy.value = true;
   try {
     if (kind === 'trash') await batchTrashMail(ids);
     else if (kind === 'archive') await batchArchiveMail(ids, false);
@@ -141,6 +157,8 @@ async function batchAction(kind: 'archive' | 'read' | 'trash' | 'unread') {
     await loadList();
   } catch (error: any) {
     message.error(error?.message || '批量操作失败，请重试');
+  } finally {
+    batchBusy.value = false;
   }
 }
 const pageNo = ref(1);
@@ -694,7 +712,9 @@ const split = (s: string) =>
     .split(/[,;\s]+/)
     .map((x) => x.trim())
     .filter(Boolean);
+const composeSending = ref(false);
 async function sendCompose() {
+  if (composeSending.value) return;
   if (!compose.accountId || !compose.to.trim()) {
     message.warning('请选择发件邮箱并填写收件人');
     return;
@@ -703,7 +723,9 @@ async function sendCompose() {
     message.warning('附件还在上传，请等上传完成再发送');
     return;
   }
-  await sendMail({
+  composeSending.value = true;
+  try {
+    await sendMail({
     accountId: compose.accountId,
     to: split(compose.to),
     cc: split(compose.cc),
@@ -712,9 +734,12 @@ async function sendCompose() {
     html: compose.html || undefined,
     attachmentIds: composeFiles.value.map((a) => a.id),
   });
-  message.success('已发送');
-  composeOpen.value = false;
-  if (view.value === 'sent') await loadList();
+    message.success('已发送');
+    composeOpen.value = false;
+    if (view.value === 'sent') await loadList();
+  } finally {
+    composeSending.value = false;
+  }
 }
 
 const iframeDoc = (html: string) =>
@@ -1062,10 +1087,10 @@ onMounted(async () => {
         <div class="flex-1 overflow-auto py-1.5">
           <div v-if="selectedIds.length" class="mail-batch-bar" role="status">
             <span class="mail-batch-bar__count">已选 {{ selectedIds.length }} 封</span>
-            <button type="button" class="mail-batch-btn" @click="batchAction('read')">标记已读</button>
-            <button type="button" class="mail-batch-btn" @click="batchAction('unread')">标记未读</button>
-            <button type="button" class="mail-batch-btn" @click="batchAction('archive')">归档</button>
-            <button type="button" class="mail-batch-btn is-danger" @click="batchAction('trash')">删除</button>
+            <button type="button" class="mail-batch-btn" :disabled="batchBusy" @click="batchAction('read')">标记已读</button>
+            <button type="button" class="mail-batch-btn" :disabled="batchBusy" @click="batchAction('unread')">标记未读</button>
+            <button type="button" class="mail-batch-btn" :disabled="batchBusy" @click="batchAction('archive')">归档</button>
+            <button type="button" class="mail-batch-btn is-danger" :disabled="batchBusy" @click="batchAction('trash')">删除</button>
             <button type="button" class="mail-batch-btn ml-auto" @click="selectedIds = []">取消选择</button>
           </div>
           <Spin :spinning="listLoading">
@@ -1567,7 +1592,9 @@ onMounted(async () => {
       :width="680"
       ok-text="发送邮件"
       wrap-class-name="ap-modal-sheet"
-      :ok-button-props="{ disabled: uploading, loading: uploading }"
+      :mask-closable="false"
+      :keyboard="false"
+      :ok-button-props="{ disabled: uploading || composeSending, loading: uploading || composeSending }"
       @ok="sendCompose"
     >
       <div class="ap-sheet-lead">
