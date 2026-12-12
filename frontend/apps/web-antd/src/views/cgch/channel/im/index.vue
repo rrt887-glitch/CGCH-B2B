@@ -392,15 +392,19 @@ const accountOptions = computed(() => [
 
 let listRequest = 0;
 const listLoadError = ref('');
-async function loadConversations(silent = false) {
+const convPageNo = ref(1);
+const convHasMore = ref(false);
+const loadingMoreConvs = ref(false);
+async function loadConversations(silent = false, append = false) {
   const request = ++listRequest;
+  const pageNo = append ? convPageNo.value + 1 : 1;
   if (!silent) {
     listLoading.value = true;
     listLoadError.value = '';
   }
   try {
     const res = await getWaConversationPage({
-      pageNo: 1,
+      pageNo,
       pageSize: 100,
       accountId: accountId.value,
       // 列表里显示 +36706524840，用户照抄搜索时后端按号码片段匹配不到带 + 的写法
@@ -420,7 +424,9 @@ async function loadConversations(silent = false) {
       status: keyword.value.trim() ? undefined : statusFilter.value || undefined,
     });
     if (request === listRequest) {
-      conversations.value = res.list;
+      conversations.value = append ? [...conversations.value, ...res.list] : res.list;
+      convPageNo.value = pageNo;
+      convHasMore.value = res.list.length >= 100 && (res.total ?? 0) > conversations.value.length;
       searchedKeyword.value = (keyword.value || '').trim();
       listLoadError.value = '';
     }
@@ -430,6 +436,16 @@ async function loadConversations(silent = false) {
     }
   } finally {
     if (request === listRequest) listLoading.value = false;
+  }
+}
+
+async function loadMoreConversations() {
+  if (loadingMoreConvs.value || !convHasMore.value) return;
+  loadingMoreConvs.value = true;
+  try {
+    await loadConversations(true, true);
+  } finally {
+    loadingMoreConvs.value = false;
   }
 }
 
@@ -477,6 +493,32 @@ async function openConversation(c: ChannelWaApi.Conversation) {
 async function retryOpenConversation() {
   if (!current.value) return;
   await openConversation(current.value);
+}
+
+const loadingEarlier = ref(false);
+/** 加载更早的历史消息（后端支持 beforeId 向前翻页） */
+async function loadEarlier() {
+  if (!current.value || loadingEarlier.value) return;
+  const first = messages.value[0];
+  if (!first) return;
+  loadingEarlier.value = true;
+  const el = chatBox.value;
+  const prevHeight = el?.scrollHeight ?? 0;
+  const prevTop = el?.scrollTop ?? 0;
+  try {
+    const older = await getWaMessages(current.value.id, first.id, { showErrorMessage: false });
+    if (older.length > 0) {
+      messages.value = [...older, ...messages.value];
+      await nextTick();
+      if (el) el.scrollTop = el.scrollHeight - prevHeight + prevTop;
+    } else {
+      message.info('没有更早的消息了');
+    }
+  } catch {
+    message.warning('加载更早消息失败，请稍后重试');
+  } finally {
+    loadingEarlier.value = false;
+  }
 }
 
 async function refreshCurrent() {
@@ -2979,6 +3021,16 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                 </div>
               </div>
             </div>
+            <div v-if="convHasMore" class="mt-2 flex justify-center pb-2">
+              <button
+                type="button"
+                class="im-pill-action im-pill-action--soft"
+                :disabled="loadingMoreConvs"
+                @click="loadMoreConversations()"
+              >
+                {{ loadingMoreConvs ? '加载中…' : '加载更多会话' }}
+              </button>
+            </div>
           </Spin>
         </div>
       </div>
@@ -3311,6 +3363,16 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
             重试
           </button>
         </div>
+            <div v-if="messages.length" class="mb-3 flex justify-center">
+              <button
+                type="button"
+                class="im-pill-action im-pill-action--soft"
+                :disabled="loadingEarlier"
+                @click="loadEarlier()"
+              >
+                {{ loadingEarlier ? '加载中…' : '加载更早消息' }}
+              </button>
+            </div>
             <Spin :spinning="chatLoading">
               <template v-for="it in timeline" :key="it.key">
                 <div
