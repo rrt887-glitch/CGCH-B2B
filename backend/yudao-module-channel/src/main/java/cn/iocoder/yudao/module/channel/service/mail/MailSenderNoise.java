@@ -26,7 +26,11 @@ public final class MailSenderNoise {
             "hubspot.com", "mailchimp.com", "sendgrid.net", "mailgun.org", "constantcontact.com",
             "rsgsv.net", "mcsv.net", "notifyvisitors.com", "customer.io", "intercom-mail.com",
             "stripe.com", "paypal.com", "wise.com", "namecheap.com", "godaddy.com",
-            "semrush.com", "ahrefs.com", "grammarly.com", "notion.so", "slack.com");
+            "semrush.com", "ahrefs.com", "grammarly.com", "notion.so", "slack.com",
+            // 平台自建的营销/通知子域（AUD-01：email@news.temuemail.com、security@account.meta.com 等）
+            "temuemail.com", "meta.com", "instagrammail.com", "tiktokmail.com",
+            "sheinemail.com", "walmartmail.com", "aliexpressmail.com", "paypalemail.com",
+            "linkedinmail.com", "googlemailer.com");
 
     /** 明确的系统发件人前缀（本地部分） */
     private static final Pattern NOISE_LOCAL = Pattern.compile(

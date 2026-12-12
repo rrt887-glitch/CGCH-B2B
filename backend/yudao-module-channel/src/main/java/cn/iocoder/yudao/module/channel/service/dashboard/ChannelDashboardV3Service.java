@@ -263,8 +263,11 @@ public class ChannelDashboardV3Service {
             item.put("refId", d.getRefId());
             item.put("type", SUPPORT_TYPE.getOrDefault(d.getReason(), "other"));
             item.put("reason", d.getReason());
-            item.put("detail", d.getReasonDetail());
-            item.put("question", StrUtil.maxLength(d.getQuestion(), 200));
+            // 摘要可能带 &nbsp; 等 HTML 实体（AUD-05），展示前解码
+            item.put("detail", cn.iocoder.yudao.module.channel.service.mail.HtmlText
+                    .decodeEntities(d.getReasonDetail()));
+            item.put("question", cn.iocoder.yudao.module.channel.service.mail.HtmlText
+                    .decodeEntities(StrUtil.maxLength(d.getQuestion(), 200)));
             item.put("time", d.getCreateTime());
             if ("mail".equals(d.getChannel())) {
                 ChannelMailMessageDO m = mailById.get(d.getRefId());

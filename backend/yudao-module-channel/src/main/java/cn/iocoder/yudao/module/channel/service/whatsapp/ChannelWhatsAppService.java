@@ -2508,8 +2508,22 @@ public class ChannelWhatsAppService {
             }
             return "[名片]";
         }
-        String t = StrUtil.isNotBlank(m.getTextBody()) ? m.getTextBody() : "[" + m.getType() + "]";
+        String t = StrUtil.isNotBlank(m.getTextBody()) ? m.getTextBody() : typeLabel(m.getType());
         return StrUtil.maxLength(t.replaceAll("\\s+", " "), 120);
+    }
+
+    /** 消息类型的中文占位（AUD-04：会话列表不要出现 [sticker] 这种原始类型名） */
+    private static String typeLabel(String type) {
+        return switch (StrUtil.nullToEmpty(type)) {
+            case "image" -> "[图片]";
+            case "video" -> "[视频]";
+            case "audio" -> "[语音]";
+            case "sticker" -> "[表情]";
+            case "document" -> "[文件]";
+            case "location" -> "[位置]";
+            case "contacts" -> "[名片]";
+            default -> "[" + StrUtil.nullToEmpty(type) + "]";
+        };
     }
 
 }

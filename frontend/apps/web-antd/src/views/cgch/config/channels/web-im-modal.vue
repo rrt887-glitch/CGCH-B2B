@@ -73,7 +73,7 @@ defineExpose({ add, edit });
           <code>{{ webImEmbedCode(s.phoneNumberId) }}</code>
           <Button size="small" @click="copy(s)"><IconifyIcon icon="lucide:copy" class="mr-1 inline size-3.5" />复制</Button>
         </div>
-        <div class="text-xs text-gray-400">把这段代码放到网站每个页面的 &lt;/body&gt; 之前，右下角会出现聊天按钮；访客消息出现在「会话」里，AI 按「智能体」的设置自动接待。</div>
+        <div class="text-xs text-gray-400">把这段代码放到网站每个页面的 &lt;/body&gt; 之前，右下角会出现聊天按钮；访客消息出现在「会话」里，AI 按「AI 助手」的设置自动接待。</div>
       </div>
 
       <a class="wi__add" @click="add">新增</a>

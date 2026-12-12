@@ -1366,7 +1366,7 @@ watch(loading, (isLoading) => {
     if (aiHealth.value.configured) {
       openPitchPopover(true);
     } else {
-      message.info('当前尚未配置租户大模型，可在「AI 助手 → 模型设置」配置后一键生成跟进话术');
+      message.info('当前尚未配置租户大模型，可在「AI 助手 → 选岗位定人设 → 引擎配置」配置后一键生成跟进话术');
     }
   }
 });
@@ -1381,7 +1381,7 @@ defineExpose({
       if (aiHealth.value.configured) {
         openPitchPopover(true);
       } else {
-        message.info('当前尚未配置租户大模型，可在「AI 助手 → 模型设置」配置后一键生成跟进话术');
+        message.info('当前尚未配置租户大模型，可在「AI 助手 → 选岗位定人设 → 引擎配置」配置后一键生成跟进话术');
       }
       return;
     }

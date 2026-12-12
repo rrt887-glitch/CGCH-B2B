@@ -19,6 +19,14 @@ class MailSenderNoiseTest {
     }
 
     @Test
+    void 平台营销子域也能识别() {
+        assertTrue(MailSenderNoise.isNoise("email@news.temuemail.com"));
+        assertTrue(MailSenderNoise.isNoise("security@account.meta.com"));
+        assertTrue(MailSenderNoise.isNoise("notice@mail.instagrammail.com"));
+        assertFalse(MailSenderNoise.isNoise("sales@temu-supplier.com"));
+    }
+
+    @Test
     void 营销主题也能识别为营销邮件() {
         assertTrue(MailSenderNoise.isMarketingMail("hello@somecompany.com", "Weekly Newsletter: 20% off everything"));
         assertTrue(MailSenderNoise.isMarketingMail("team@unknown.com", "限时特惠：全场 5 折"));

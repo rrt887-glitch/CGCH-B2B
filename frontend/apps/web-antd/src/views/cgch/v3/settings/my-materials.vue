@@ -1,7 +1,7 @@
 <script lang="ts" setup>
 /**
  * 我的物料：业务员自己的产品资料、报价口径、常见问答。AI 回复「我负责的会话」时会和公司物料一起参考，
- * 别人的会话不会用到。公司物料由管理员在「智能体 → 知识库」维护。
+ * 别人的会话不会用到。公司物料由管理员在「AI 助手 → 喂企业资料」维护。
  */
 import type { ChannelAiApi } from '#/api/channel/ai';
 
@@ -85,7 +85,7 @@ onMounted(load);
   <div class="rounded-xl bg-white p-5">
     <div class="mb-1 text-lg font-semibold">我的物料</div>
     <div class="mb-4 text-sm text-gray-500">
-      自己的产品资料、报价口径、常见问答。AI 回复你负责的会话时，会和公司物料一起参考；别人的会话不会用到。公司物料由管理员在「智能体 → 知识库」维护。
+      自己的产品资料、报价口径、常见问答。AI 回复你负责的会话时，会和公司物料一起参考；别人的会话不会用到。公司物料由管理员在「AI 助手 → 喂企业资料」维护。
     </div>
     <div class="mb-3 flex items-center gap-3">
       <Button type="primary" @click="edit()">新增物料</Button>

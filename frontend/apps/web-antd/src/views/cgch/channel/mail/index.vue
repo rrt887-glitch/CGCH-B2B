@@ -126,7 +126,9 @@ function setOnlyCustomer(v: boolean) {
   void loadList();
 }
 const batchBusy = ref(false);
-async function batchAction(kind: 'archive' | 'read' | 'trash' | 'unread') {
+async function batchAction(
+  kind: 'archive' | 'read' | 'restore' | 'trash' | 'unread',
+) {
   const ids = [...selectedIds.value];
   if (ids.length === 0 || batchBusy.value) return;
   if (kind === 'trash') {
@@ -147,15 +149,18 @@ async function batchAction(kind: 'archive' | 'read' | 'trash' | 'unread') {
   try {
     if (kind === 'trash') await batchTrashMail(ids);
     else if (kind === 'archive') await batchArchiveMail(ids, false);
+    else if (kind === 'restore') await batchArchiveMail(ids, true);
     else await batchReadMail(ids, kind === 'read');
     message.success(
       kind === 'trash'
-        ? `已删除 ${ids.length} 封`
+        ? `已删除 ${ids.length} 封（可在「已删除」里找回）`
         : kind === 'archive'
           ? `已归档 ${ids.length} 封`
-          : kind === 'read'
-            ? `已标记 ${ids.length} 封为已读`
-            : `已标记 ${ids.length} 封为未读`,
+          : kind === 'restore'
+            ? `已恢复 ${ids.length} 封到收件箱`
+            : kind === 'read'
+              ? `已标记 ${ids.length} 封为已读`
+              : `已标记 ${ids.length} 封为未读`,
     );
     selectedIds.value = [];
     if (current.value && ids.includes(current.value.id)) leaveMail();
@@ -317,6 +322,16 @@ async function trash() {
   if (!current.value) return;
   await trashMail(current.value.id);
   message.success('已移到已删除');
+  current.value = undefined;
+  await loadList();
+}
+
+/** 从「已删除」恢复到收件箱（AUD-02） */
+async function restoreCurrent() {
+  const m = current.value;
+  if (!m) return;
+  await batchArchiveMail([m.id], true);
+  message.success('已恢复到收件箱');
   current.value = undefined;
   await loadList();
 }
@@ -1146,12 +1161,27 @@ onMounted(async () => {
         </div>
 
         <div class="flex-1 overflow-auto py-1.5">
+          <div
+            v-if="view === 'unreplied' && !onlyCustomer && total > 0"
+            class="mail-filter-hint"
+            role="status"
+          >
+            未回复里混有大量营销 / 通知邮件，可切到「只看客户邮件」快速筛出真实客户
+            <button type="button" class="mail-filter-hint__btn" @click="setOnlyCustomer(true)">
+              只看客户邮件
+            </button>
+          </div>
           <div v-if="selectedIds.length" class="mail-batch-bar" role="status">
             <span class="mail-batch-bar__count">已选 {{ selectedIds.length }} 封</span>
-            <button type="button" class="mail-batch-btn" :disabled="batchBusy" @click="batchAction('read')">标记已读</button>
-            <button type="button" class="mail-batch-btn" :disabled="batchBusy" @click="batchAction('unread')">标记未读</button>
-            <button type="button" class="mail-batch-btn" :disabled="batchBusy" @click="batchAction('archive')">归档</button>
-            <button type="button" class="mail-batch-btn is-danger" :disabled="batchBusy" @click="batchAction('trash')">删除</button>
+            <template v-if="view === 'trash'">
+              <button type="button" class="mail-batch-btn" :disabled="batchBusy" @click="batchAction('restore')">恢复到收件箱</button>
+            </template>
+            <template v-else>
+              <button type="button" class="mail-batch-btn" :disabled="batchBusy" @click="batchAction('read')">标记已读</button>
+              <button type="button" class="mail-batch-btn" :disabled="batchBusy" @click="batchAction('unread')">标记未读</button>
+              <button type="button" class="mail-batch-btn" :disabled="batchBusy" @click="batchAction('archive')">归档</button>
+              <button type="button" class="mail-batch-btn is-danger" :disabled="batchBusy" @click="batchAction('trash')">删除</button>
+            </template>
             <button type="button" class="mail-batch-btn ml-auto" @click="selectedIds = []">取消选择</button>
           </div>
           <Spin :spinning="listLoading">
@@ -1368,7 +1398,17 @@ onMounted(async () => {
                     <span>转发</span>
                   </button>
                   <button
-                    v-if="current.folder !== 'ARCHIVE'"
+                    v-if="current.folder === 'TRASH'"
+                    type="button"
+                    class="mail-trash-btn"
+                    title="恢复到收件箱"
+                    @click="restoreCurrent"
+                  >
+                    <IconifyIcon icon="lucide:rotate-ccw" class="size-3.5" />
+                    <span>恢复</span>
+                  </button>
+                  <button
+                    v-else-if="current.folder !== 'ARCHIVE'"
                     type="button"
                     class="mail-trash-btn"
                     title="归档（收件箱里不再出现）"
@@ -2119,5 +2159,29 @@ onMounted(async () => {
   .mail-html-body iframe {
     min-width: 560px;
   }
+}
+
+.mail-filter-hint {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  padding: 7px 10px;
+  margin: 0 8px 6px;
+  font-size: 12px;
+  color: #8a5200;
+  background: #fff7e8;
+  border-radius: 10px;
+}
+
+.mail-filter-hint__btn {
+  padding: 2px 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #8a5200;
+  cursor: pointer;
+  background: #fff;
+  border: 0.5px solid rgb(255 149 0 / 45%);
+  border-radius: 999px;
 }
 </style>

@@ -243,7 +243,7 @@ onMounted(load);
     </div>
 
     <div v-if="scope === 'enterprise'" class="mb-3 text-xs text-gray-500">
-      企业云盘对所有同事可见。打开「AI 可发送」并写清描述（例如「2026 年吹风机报价单」），在「智能体 → 配技能」开启「AI 发送文件」后，AI 会在客户需要时把文件作为附件发出。
+      企业云盘对所有同事可见。打开「AI 可发送」并写清描述（例如「2026 年吹风机报价单」），在「AI 助手 → 高级设置 → 技能」开启「AI 发送文件」后，AI 会在客户需要时把文件作为附件发出。
     </div>
 
     <div v-if="parentId" class="mb-2 flex flex-wrap items-center gap-1 text-sm">

@@ -73,6 +73,7 @@ import {
   onChannelRealtime,
   reconnectChannelRealtimeNow,
 } from '#/utils/channel-realtime';
+import { friendlyMessagePreview } from './preview';
 import { followUpSummaryText } from './follow-up';
 import { conversationEmptyDescription } from './list-empty';
 import { aiToggleBlockedMessage } from './suppression';
@@ -2946,7 +2947,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                       v-if="teamView && c.handlerName"
                       class="mr-1 font-medium text-[#007AFF]"
                       >[{{ c.handlerName }}]</span
-                    >{{ c.lastMessagePreview || '暂无消息内容' }}
+                    >{{ friendlyMessagePreview(c.lastMessagePreview) }}
                   </span>
                   <span
                     v-if="c.unreadCount"
@@ -3256,7 +3257,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                 v-if="currentSuppressed && isWa(current)"
                 color="red"
                 class="m-0 !rounded-full"
-                title="该客户在发送策略黑名单：AI 不会自动回复，外发消息会被拦截；到「设置 → 发送策略」可移出"
+                title="该客户在发送策略黑名单：AI 不会自动回复，外发消息会被拦截；到「AI 助手 → 设底线并上岗 → 黑名单」可移出"
               >
                 已拉黑
               </Tag>
@@ -4787,7 +4788,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                 {{ smartTime(o.lastMessageTime) }}</span
               >
               <span class="truncate text-[12.5px] text-[#1D1D1F]">{{
-                o.lastMessagePreview
+                friendlyMessagePreview(o.lastMessagePreview)
               }}</span>
             </span>
             <span
