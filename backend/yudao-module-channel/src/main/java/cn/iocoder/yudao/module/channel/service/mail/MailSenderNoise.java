@@ -34,6 +34,19 @@ public final class MailSenderNoise {
                     + "newsletter|newsletters|marketing|promo|promotions?|updates?|digest|system|"
                     + "mailer-daemon|postmaster|bounce|bounces|billing|invoice|receipts?|alerts?)(?:[._+-].*)?$");
 
+    /** 营销/促销类主题词（发件人域名不认识时的兜底） */
+    private static final Pattern MARKETING_SUBJECT = Pattern.compile(
+            "(?i)(newsletter|promotional|promotion|unsubscribe|webinar|digest|special offer|limited time|"
+                    + "flash sale|% off|折扣|特惠|促销|优惠券|限时|新品上市|退订|营销)");
+
+    /** 是否为营销/通知邮件：域名/系统发件人命中，或主题明显是营销推广 */
+    public static boolean isMarketingMail(String fromAddress, String subject) {
+        if (isNoise(fromAddress)) {
+            return true;
+        }
+        String sub = StrUtil.trimToNull(subject);
+        return sub != null && MARKETING_SUBJECT.matcher(sub).find();
+    }
     /** 发件人是否营销 / 平台通知 */
     public static boolean isNoise(String fromAddress) {
         String email = StrUtil.trimToNull(fromAddress);

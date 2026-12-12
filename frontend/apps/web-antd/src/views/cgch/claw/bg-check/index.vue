@@ -22,6 +22,7 @@ import {
   getResearch,
   getResearchPage,
 } from '#/api/channel/research';
+import { getAgentSettings } from '#/api/channel/agent';
 import { getCluePage } from '#/api/crm/clue';
 import { getCustomerSimpleList } from '#/api/crm/customer';
 import { fmtDateTime } from '#/utils/datetime';
@@ -184,6 +185,17 @@ function retryCurrent() {
 }
 
 // ===== 历史列表与详情 =====
+/** 联网搜索密钥是否缺失：缺失时背调/全网反查只能依靠官网与往来记录（AI-04） */
+const searchKeyMissing = ref(false);
+async function loadSearchKeyState() {
+  try {
+    const settings = await getAgentSettings();
+    searchKeyMissing.value = !settings?.webSearch?.hasKey;
+  } catch {
+    searchKeyMissing.value = false;
+  }
+}
+
 const list = ref<ChannelResearchApi.Research[]>([]);
 const historyKeyword = ref('');
 /** 只看客户：过滤营销/系统域名，并按官网/公司名去重（ZHISHU-04） */
@@ -399,6 +411,7 @@ watch(
 );
 
 onMounted(async () => {
+  void loadSearchKeyState();
   customers.value = (await getCustomerSimpleList()) as any;
   await loadList();
   const cid = Number(route.query.customerId);
@@ -555,6 +568,21 @@ onMounted(async () => {
         </span>
       </div>
     </header>
+
+    <!-- AI-04：联网搜索密钥缺失提示（背调全网反查没有真实数据） -->
+    <div v-if="searchKeyMissing" class="bgc-search-warn" role="status">
+      <IconifyIcon icon="lucide:triangle-alert" class="size-3.5 shrink-0" />
+      <span class="min-w-0 flex-1">
+        未配置联网搜索密钥（Tavily）：背调只能依据官网与往来记录，电话/邮箱/公司名的全网反查不会返回真实数据。
+      </span>
+      <button
+        type="button"
+        class="bgc-search-warn__btn"
+        @click="router.push({ path: '/v3/agent', query: { openModel: '1' } })"
+      >
+        去配置
+      </button>
+    </div>
 
     <!-- 主体双栏：左 244px 纯净历史轨 + 右全宽决策报告 -->
     <div class="bgc-body">
@@ -2158,5 +2186,30 @@ onMounted(async () => {
   color: #7c3aed;
   background: rgb(124 58 237 / 12%);
   font-weight: 600;
+}
+
+.bgc-search-warn {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  padding: 7px 12px;
+  margin: 8px 14px 0;
+  font-size: 12px;
+  color: #8a5200;
+  background: #fff7e8;
+  border: 0.5px solid rgb(255 149 0 / 30%);
+  border-radius: 10px;
+}
+
+.bgc-search-warn__btn {
+  flex: none;
+  padding: 3px 9px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #8a5200;
+  cursor: pointer;
+  background: #fff;
+  border: 0.5px solid rgb(255 149 0 / 45%);
+  border-radius: 999px;
 }
 </style>

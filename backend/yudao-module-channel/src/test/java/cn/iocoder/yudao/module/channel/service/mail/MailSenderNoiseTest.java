@@ -19,6 +19,19 @@ class MailSenderNoiseTest {
     }
 
     @Test
+    void 营销主题也能识别为营销邮件() {
+        assertTrue(MailSenderNoise.isMarketingMail("hello@somecompany.com", "Weekly Newsletter: 20% off everything"));
+        assertTrue(MailSenderNoise.isMarketingMail("team@unknown.com", "限时特惠：全场 5 折"));
+        assertTrue(MailSenderNoise.isMarketingMail("promotions@shop.com", "Special offer just for you"));
+    }
+
+    @Test
+    void 真实客户的主题不能误杀() {
+        assertFalse(MailSenderNoise.isMarketingMail("micki@nda-imports.com", "Re: NDA and quotation for silicone wristbands"));
+        assertFalse(MailSenderNoise.isMarketingMail("buyer@acme-trading.com", "订单进度询问：请问 2000 pcs 什么时候发货？"));
+    }
+
+    @Test
     void 真实客户的企业邮箱不能误判() {
         assertFalse(MailSenderNoise.isNoise("info@acme-trading.com"));
         assertFalse(MailSenderNoise.isNoise("sales@acme-trading.com"));

@@ -28,6 +28,7 @@ import cn.iocoder.yudao.module.channel.service.worktime.ChannelWorkTimeService.D
 import cn.iocoder.yudao.module.channel.service.mail.ChannelMailService;
 import cn.iocoder.yudao.module.channel.service.mail.HtmlText;
 import cn.iocoder.yudao.module.channel.service.lead.LeadNoiseFilter;
+import cn.iocoder.yudao.module.channel.service.mail.MailSenderNoise;
 import cn.iocoder.yudao.module.channel.service.whatsapp.ChannelWhatsAppService;
 import cn.iocoder.yudao.module.crm.dal.dataobject.customer.CrmCustomerDO;
 import cn.iocoder.yudao.module.crm.dal.mysql.customer.CrmCustomerMapper;
@@ -1101,6 +1102,13 @@ public class ChannelAiService {
         }
         ChannelMailAccountDO account = mailService.getAccountInternal(m.getAccountId());
         if (account == null || StrUtil.equalsIgnoreCase(account.getEmail(), m.getFromAddress())) {
+            return;
+        }
+        // 营销/平台通知邮件不生成 AI 草稿（AI-01）：否则 AI 会写「这是营销邮件，无需处理」，
+        // 既消耗 token，又把「待确认」堆满，业务员还得逐条忽略
+        if (MailSenderNoise.isMarketingMail(m.getFromAddress(), m.getSubject())) {
+            log.info("[handleMailInbound][{}] 营销/通知邮件，跳过 AI 自动处理: {} <{}>", messageId,
+                    StrUtil.maxLength(m.getSubject(), 120), m.getFromAddress());
             return;
         }
         Decision wt = workTime(cfg.getMailMode(), afterWait);

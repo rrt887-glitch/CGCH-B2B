@@ -245,7 +245,7 @@ defineExpose({ openForm, connect, connectOfficial, accounts, load, toggle, remov
           <div class="text-xs text-gray-500">{{ record.name }} · {{ PLATFORM[platformOf(record as any)].idLabel }} {{ record.phoneNumberId }}</div>
         </template>
         <template v-else-if="column.key === 'enabled'">
-          <Switch :checked="record.enabled" size="small" @change="(v: any) => toggle(record as any, !!v)" />
+          <Switch :aria-label="`启用号码：${record.displayPhone || record.name || record.id}`" :checked="record.enabled" size="small" @change="(v: any) => toggle(record as any, !!v)" />
         </template>
         <template v-else-if="column.key === 'webhook'">
           <Tag v-if="record.lastWebhookTime" color="green">已收到推送</Tag>

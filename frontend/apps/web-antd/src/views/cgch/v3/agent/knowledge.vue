@@ -50,6 +50,7 @@ const router = useRouter();
 const { settings, load, save } = useAgentSettings();
 const websiteUrl = ref('');
 const bootstrappingSite = ref(false);
+const siteInputRef = ref<any>();
 const insertingTplKey = ref<string | null>(null);
 
 const QUICK_TEMPLATES = [
@@ -88,8 +89,14 @@ const QUICK_TEMPLATES = [
 ];
 
 async function runWebsiteBootstrap() {
+  if (bootstrappingSite.value) return;
   const url = websiteUrl.value.trim();
-  if (!url || bootstrappingSite.value) return;
+  if (!url) {
+    // AI-02：空值时原来直接 return，用户点了没反应；现在明确提示并聚焦输入框
+    message.warning('请先填写公司官网链接（例如 https://yourfactory.com）；没有官网也可以点下方模板先填资料');
+    siteInputRef.value?.focus?.();
+    return;
+  }
   bootstrappingSite.value = true;
   try {
     const res = await bootstrapWebsiteKnowledge(url);
@@ -310,6 +317,7 @@ onMounted(() => {
       <div class="kb__site-bar">
         <IconifyIcon icon="lucide:globe" class="size-4 shrink-0 text-[#0071E3]" />
         <Input
+          ref="siteInputRef"
           v-model:value="websiteUrl"
           :bordered="false"
           size="small"
@@ -321,7 +329,7 @@ onMounted(() => {
         <button
           type="button"
           class="kb__site-btn shrink-0"
-          :disabled="bootstrappingSite || !websiteUrl.trim()"
+          :disabled="bootstrappingSite"
           @click="runWebsiteBootstrap"
         >
           <IconifyIcon

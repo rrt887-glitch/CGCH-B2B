@@ -132,7 +132,7 @@ defineExpose({ load });
         </template>
         <template v-else-if="column.key === 'source'">{{ sourceLabel(record.source) }}</template>
         <template v-else-if="column.key === 'enabled'">
-          <Switch :checked="record.enabled" size="small" @change="(v: any) => toggle(record as any, !!v)" />
+          <Switch :aria-label="`启用规则：${record.name || record.id}`" :checked="record.enabled" size="small" @change="(v: any) => toggle(record as any, !!v)" />
         </template>
         <template v-else-if="column.key === 'action'">
           <Space>

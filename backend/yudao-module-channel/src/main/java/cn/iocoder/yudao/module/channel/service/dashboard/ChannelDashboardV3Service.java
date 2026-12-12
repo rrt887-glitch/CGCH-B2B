@@ -271,6 +271,11 @@ public class ChannelDashboardV3Service {
                 if (m == null || (mailAccounts != null && !mailAccounts.contains(m.getAccountId()))) {
                     continue;
                 }
+                // 营销/通知邮件的历史草稿不进「待你处理」（AI-01）
+                if (cn.iocoder.yudao.module.channel.service.mail.MailSenderNoise
+                        .isMarketingMail(m.getFromAddress(), m.getSubject())) {
+                    continue;
+                }
                 item.put("contact", cn.iocoder.yudao.module.channel.service.mail.HtmlText.decodeEntities(
                         StrUtil.blankToDefault(m.getFromName(), m.getFromAddress())));
                 item.put("subject", cn.iocoder.yudao.module.channel.service.mail.HtmlText.decodeEntities(m.getSubject()));

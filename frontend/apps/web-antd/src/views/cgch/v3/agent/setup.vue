@@ -625,6 +625,7 @@ onMounted(async () => {
             <p>买家索要目录、规格书或证书时，AI 自动匹配知识库文件发给对方</p>
           </div>
           <Switch
+            aria-label="主动发送产品目录与云盘资料"
             :checked="Boolean(skills?.sendFiles)"
             :disabled="!skills"
             @change="(v: any) => patchSkills({ sendFiles: Boolean(v) })"
@@ -640,6 +641,7 @@ onMounted(async () => {
             <p>客户读完消息未回复时，在合理窗口期内自动提醒一次，防丢单</p>
           </div>
           <Switch
+            aria-label="买家沉默超时自动温和跟进"
             :checked="Boolean(skills?.followUp)"
             :disabled="!skills"
             @change="(v: any) => patchSkills({ followUp: Boolean(v) })"
@@ -655,6 +657,7 @@ onMounted(async () => {
             <p>关闭则遇到询价时自动转交真人销售，避免报错底价</p>
           </div>
           <Switch
+            aria-label="按知识库自动给出参考报价"
             :checked="Boolean(skills?.quote)"
             :disabled="!skills"
             @change="(v: any) => patchSkills({ quote: Boolean(v) })"
@@ -670,6 +673,7 @@ onMounted(async () => {
             <p>新买家进线后自动识别意向建档并核验官网/背景，省去手工录入</p>
           </div>
           <Switch
+            aria-label="新询盘自动背调并录入 CRM"
             :checked="autoResearchAndCrm"
             :disabled="!skills"
             @change="(v: any) => toggleAutoResearchAndCrm(Boolean(v))"
@@ -705,6 +709,7 @@ onMounted(async () => {
             <p>关闭时仅按邮箱域名和电话区号识别国家，开启后自动从询盘正文提取产品与数量</p>
           </div>
           <Switch
+            aria-label="AI 自动提取公司、国家与采购需求"
             :checked="Boolean(cfg.leadAiExtract)"
             @change="(v: any) => persistCfg({ leadAiExtract: Boolean(v) })"
           />

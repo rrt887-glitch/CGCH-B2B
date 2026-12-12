@@ -234,7 +234,7 @@ onMounted(async () => {
                 默认仅限制 AI 自动回复与批量唤醒（超限自动留为草稿）
               </div>
             </div>
-            <Switch v-model:checked="policy.applyToManual" size="small" />
+            <Switch v-model:checked="policy.applyToManual" size="small" aria-label="手动发送也受限频和黑名单约束" />
           </div>
         </div>
 
@@ -252,7 +252,7 @@ onMounted(async () => {
                   客户回复 unsubscribe / STOP / 退订时自动拉入名单不再打扰
                 </div>
               </div>
-              <Switch v-model:checked="policy.autoUnsubscribe" size="small" />
+              <Switch v-model:checked="policy.autoUnsubscribe" size="small" aria-label="自动识别退订并加入黑名单" />
             </div>
 
             <div class="flex items-center justify-between gap-3 rounded-xl bg-white p-3">
@@ -264,7 +264,7 @@ onMounted(async () => {
                   收到「地址不存在」退信立即封锁该地址，保护发信域名信誉
                 </div>
               </div>
-              <Switch v-model:checked="policy.autoBounce" size="small" />
+              <Switch v-model:checked="policy.autoBounce" size="small" aria-label="自动拉黑硬退信无效邮箱" />
             </div>
 
             <div class="rounded-xl bg-white p-3">

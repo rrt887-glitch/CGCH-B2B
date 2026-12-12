@@ -383,6 +383,10 @@ public class ChannelAssistantTools {
                 if (m == null || !mail.contains(m.getAccountId())) {
                     continue;
                 }
+                if (cn.iocoder.yudao.module.channel.service.mail.MailSenderNoise
+                        .isMarketingMail(m.getFromAddress(), m.getSubject())) {
+                    continue; // 营销/通知邮件草稿不展示（AI-01）
+                }
                 who = StrUtil.blankToDefault(m.getFromName(), m.getFromAddress()) + " · " + StrUtil.nullToEmpty(m.getSubject());
             } else {
                 ChannelWaConversationDO c = channelWaConversationMapper.selectById(d.getRefId());

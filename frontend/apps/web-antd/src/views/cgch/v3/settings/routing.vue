@@ -153,7 +153,7 @@ onMounted(async () => {
             <div class="truncate font-medium text-gray-900">{{ r.name }}</div>
             <div class="mt-0.5 truncate text-xs text-gray-500">{{ sourceText(r) }} → {{ assigneeText(r) }}</div>
           </div>
-          <Switch size="small" :checked="r.enabled" @click.stop @change="(v: any) => toggle(r, !!v)" />
+          <Switch size="small" :aria-label="`启用规则：${r.name}`" :checked="r.enabled" @click.stop @change="(v: any) => toggle(r, !!v)" />
         </div>
       </aside>
 
@@ -162,7 +162,7 @@ onMounted(async () => {
         <template v-else>
           <div class="mb-5 flex items-center gap-3">
             <Input v-model:value="current.name" :maxlength="100" class="max-w-xs font-semibold" placeholder="规则名称" />
-            <label class="inline-flex items-center gap-2 text-sm text-gray-600"><Switch v-model:checked="current.enabled" size="small" />启用</label>
+            <label class="inline-flex items-center gap-2 text-sm text-gray-600"><Switch v-model:checked="current.enabled" size="small" aria-label="启用该分流规则" />启用</label>
           </div>
 
           <div class="rt__step">
