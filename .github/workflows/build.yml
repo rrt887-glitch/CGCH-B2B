@@ -3045,7 +3045,7 @@ jobs:
             for f in ctx/mysql/migrations/*.sql; do
               [ -f "$f" ] || continue
               case "$(basename "$f")" in
-                050-*|058-*|059-*|060-*|061-*|062-*|063-*|064-*) continue ;;
+                050-*|058-*|059-*|060-*|061-*|062-*|063-*|064-*|065-*) continue ;;
               esac
               echo "INSERT IGNORE INTO cgch_migration (name) VALUES ('$(basename "$f")');"
             done

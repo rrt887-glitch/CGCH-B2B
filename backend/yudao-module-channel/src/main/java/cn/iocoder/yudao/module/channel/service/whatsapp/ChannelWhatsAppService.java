@@ -2352,6 +2352,18 @@ public class ChannelWhatsAppService {
         if (StrUtil.length(waId) < 8 || ChannelWaConversationDO.isGroup(waId)) { // 群聊不对应某一个客户
             return null;
         }
+        String number = digits(waId);
+        // 先走 065 加的纯数字生成列索引精确匹配（绝大多数号码直接命中，不再全表 LIKE '%尾号'）
+        if (StrUtil.isNotBlank(number)) {
+            List<CrmCustomerDO> exact = customerMapper.selectList(new LambdaQueryWrapperX<CrmCustomerDO>()
+                    .and(w -> w.apply("wa_digits = {0}", number).or().apply("mobile_digits = {0}", number))
+                    .orderByDesc(CrmCustomerDO::getId).last("LIMIT 5"));
+            for (CrmCustomerDO c : exact) {
+                if (number.equals(digits(c.getWhatsapp())) || number.equals(digits(c.getMobile()))) {
+                    return c.getId();
+                }
+            }
+        }
         String tail = waId.substring(waId.length() - 4);
         List<CrmCustomerDO> list = customerMapper.selectList(new LambdaQueryWrapperX<CrmCustomerDO>()
                 .and(w -> w.likeLeft(CrmCustomerDO::getWhatsapp, tail).or().likeLeft(CrmCustomerDO::getMobile, tail))
