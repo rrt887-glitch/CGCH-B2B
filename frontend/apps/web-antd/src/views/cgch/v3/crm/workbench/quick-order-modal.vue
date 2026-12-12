@@ -264,6 +264,7 @@ async function handleSubmit() {
       <div v-else class="qo-field">
         <label class="qo-label">关联客户 <span>*</span></label>
         <Select
+          aria-label="关联客户"
           v-model:value="form.customerId"
           show-search
           :disabled="isEditing"
@@ -277,6 +278,7 @@ async function handleSubmit() {
       <div class="qo-field">
         <label class="qo-label">PI 编号 / 订单摘要 <span>*</span></label>
         <Input
+          aria-label="PI 编号或订单摘要"
           v-model:value="form.name"
           placeholder="例如：PI-20261127 · 高速吹风机 2000 pcs 大货单"
         />
@@ -286,6 +288,7 @@ async function handleSubmit() {
         <div class="qo-field col-span-4">
           <label class="qo-label">结算币种</label>
           <Select
+            aria-label="结算币种"
             v-model:value="form.currency"
             :options="CURRENCIES.map((c) => ({ label: c.label, value: c.code }))"
             class="w-full"
@@ -294,6 +297,7 @@ async function handleSubmit() {
         <div class="qo-field col-span-4">
           <label class="qo-label">订单总金额 <span>*</span></label>
           <Input
+            aria-label="订单总金额"
             v-model:value="form.amountText"
             inputmode="decimal"
             :status="amountError ? 'error' : undefined"
@@ -307,6 +311,7 @@ async function handleSubmit() {
         <div class="qo-field col-span-4">
           <label class="qo-label">签单日期 <span>*</span></label>
           <DatePicker
+            aria-label="签单日期"
             v-model:value="form.orderDate"
             value-format="YYYY-MM-DD"
             format="YYYY-MM-DD"
@@ -319,6 +324,7 @@ async function handleSubmit() {
       <div class="qo-field">
         <label class="qo-label">付款方式与贸易条款</label>
         <Input
+          aria-label="付款方式与贸易条款"
           v-model:value="form.paymentTerm"
           placeholder="例如：30% T/T 定金，70% 出货前付清"
         />
@@ -339,6 +345,7 @@ async function handleSubmit() {
       <div class="qo-field">
         <label class="qo-label">尾款水单 / 交期进度备注</label>
         <Input.TextArea
+          aria-label="尾款水单或交期进度备注"
           v-model:value="form.note"
           :rows="2"
           placeholder="选填：定金水单已收、预计排产交货期或船期提单备注…"
@@ -346,7 +353,7 @@ async function handleSubmit() {
       </div>
 
       <div v-if="!isEditing" class="pt-1">
-        <Checkbox v-model:checked="form.syncStageWon">
+        <Checkbox aria-label="保存后同步把客户推进到已成交" v-model:checked="form.syncStageWon">
           <span class="text-[12.5px] text-[#3A3A3C]">
             同步将客户推进至「⑤ 已成交」阶段并点亮成交状态
           </span>

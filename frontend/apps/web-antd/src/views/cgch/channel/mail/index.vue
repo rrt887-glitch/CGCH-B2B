@@ -1418,11 +1418,11 @@ onMounted(async () => {
                 @click="leaveMail()"
                 >‹ 返回邮件列表</Button
               >
-              <div class="flex items-start justify-between gap-3">
+              <div class="mail-detail-head flex items-start justify-between gap-3">
                 <h3 class="m-0 text-[18px] font-bold leading-snug tracking-tight text-[#1D1D1F]">
                   {{ current.subject || '（无主题）' }}
                 </h3>
-                <div class="flex shrink-0 items-center gap-1.5">
+                <div class="mail-detail-actions flex shrink-0 items-center gap-1.5">
                   <button
                     type="button"
                     class="mail-trash-btn"
@@ -1459,7 +1459,7 @@ onMounted(async () => {
                     @click="markCurrentUnread"
                   >
                     <IconifyIcon icon="lucide:mail" class="size-3.5" />
-                    <span>未读</span>
+                    <span>标记未读</span>
                   </button>
                 </div>
                 <Popconfirm
@@ -2191,9 +2191,23 @@ onMounted(async () => {
   -webkit-overflow-scrolling: touch;
 }
 
-@media (width <= 520px) {
-  .mail-html-body iframe {
-    min-width: 560px;
+@media (width <= 640px) {
+  /* 窄屏：标题和工具栏上下排，标题不再被按钮挤成逐词换行；宽表格仍在 iframe 内部横向滚动 */
+  .mail-detail-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .mail-detail-head h3 {
+    width: 100%;
+    font-size: 16px;
+    overflow-wrap: anywhere;
+  }
+
+  .mail-detail-actions {
+    flex-wrap: wrap;
+    justify-content: flex-start;
   }
 }
 

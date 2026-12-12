@@ -1274,9 +1274,9 @@ const memberPhone = ref('');
 const evolutionAccounts = computed(() =>
   waAccounts.value.filter((x) => x.authType === 'evolution'),
 );
-/** 改名的标题：群聊改群名，单聊改客户名 */
+/** 改名的标题：只影响本系统里的会话显示名，不会改 CRM 客户资料（AUD-10） */
 const remarkTitle = computed(() =>
-  current.value?.group ? '修改群聊名称' : '修改客户名称',
+  current.value?.group ? '设置群聊备注名' : '设置会话备注名',
 );
 
 // ===== 成员选择器（从联系人 / 从会话） =====
@@ -4881,7 +4881,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
         <div class="ap-sheet-field">
           <label class="ap-sheet-label">
             <span>{{ current?.group ? '群聊显示名称' : '客户备注名称' }}</span>
-            <span class="ap-sheet-optional">留空恢复默认名称</span>
+            <span class="ap-sheet-optional">仅改这里的显示名，不会修改 CRM 客户名称</span>
           </label>
           <Input
             v-model:value="remarkText"
