@@ -25,7 +25,12 @@ import {
   getPendingDraft,
 } from '#/api/channel/ai';
 
-import { useSharedMailDraftStore } from './mail-drafts';
+import {
+  clearComposeDraft,
+  loadComposeDraft,
+  saveComposeDraft,
+  useSharedMailDraftStore,
+} from './mail-drafts';
 
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router';
@@ -701,15 +706,31 @@ async function openCompose() {
   });
   composeFiles.value = [];
   templateId.value = undefined;
+  // 上次没写完的草稿自动恢复（避免切走/刷新后内容丢失）
+  const draft = loadComposeDraft();
+  if (draft) {
+    Object.assign(compose, {
+      accountId: draft.accountId ?? compose.accountId,
+      to: draft.to || '',
+      cc: draft.cc || '',
+      subject: draft.subject || '',
+      text: draft.text || '',
+      html: draft.html || '',
+    });
+    templateId.value = draft.templateId;
+    message.info('已恢复上次未发送的邮件草稿');
+  }
   composeOpen.value = true;
   templates.value = await getMailTemplates({ enabled: true }).catch(() => {
     message.warning('邮件模板加载失败，可直接手写正文发送');
     return [];
   });
-  const def = templates.value.find(
-    (t) => t.defaulted && t.category === 'promo',
-  );
-  if (def) applyTemplate(def.id!);
+  if (!draft) {
+    const def = templates.value.find(
+      (t) => t.defaulted && t.category === 'promo',
+    );
+    if (def) applyTemplate(def.id!);
+  }
 }
 function applyTemplate(id?: number) {
   const t = templates.value.find((x) => x.id === id);
@@ -727,6 +748,16 @@ const split = (s: string) =>
     .map((x) => x.trim())
     .filter(Boolean);
 const composeSending = ref(false);
+watch(composeOpen, (open) => {
+  if (!open) {
+    saveComposeDraft({ ...compose, templateId: templateId.value });
+  }
+});
+onUnmounted(() => {
+  if (composeOpen.value) {
+    saveComposeDraft({ ...compose, templateId: templateId.value });
+  }
+});
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 async function sendCompose() {
   if (composeSending.value) return;
@@ -755,6 +786,16 @@ async function sendCompose() {
     attachmentIds: composeFiles.value.map((a) => a.id),
   });
     message.success('已发送');
+    // 发送成功后清空草稿与表单，避免下次再弹旧草稿
+    Object.assign(compose, {
+      to: '',
+      cc: '',
+      subject: '',
+      text: '',
+      html: '',
+    });
+    templateId.value = undefined;
+    clearComposeDraft();
     composeOpen.value = false;
     if (view.value === 'sent') await loadList();
   } finally {

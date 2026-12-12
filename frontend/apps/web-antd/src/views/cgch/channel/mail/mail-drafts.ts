@@ -86,6 +86,52 @@ export function createMailDraftStore<TFile>(persist = false): MailDraftStore<TFi
   return { clear, drafts, has, stash, take };
 }
 
+// ===== 写新邮件草稿（切换标签/离开页面后回来还能接着写） =====
+const COMPOSE_STORAGE_KEY = 'cgch-mail-compose-draft';
+
+export interface MailComposeDraft {
+  accountId?: number;
+  cc: string;
+  html: string;
+  subject: string;
+  templateId?: number;
+  text: string;
+  to: string;
+}
+
+export function loadComposeDraft(): MailComposeDraft | undefined {
+  try {
+    const raw = sessionStorage.getItem(COMPOSE_STORAGE_KEY);
+    if (!raw) return undefined;
+    const d = JSON.parse(raw) as MailComposeDraft;
+    return d && typeof d === 'object' ? d : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function saveComposeDraft(draft: MailComposeDraft) {
+  try {
+    const hasContent = [draft.to, draft.cc, draft.subject, draft.text, draft.html]
+      .some((v) => (v || '').trim());
+    if (!hasContent) {
+      sessionStorage.removeItem(COMPOSE_STORAGE_KEY);
+    } else {
+      sessionStorage.setItem(COMPOSE_STORAGE_KEY, JSON.stringify(draft));
+    }
+  } catch {
+    // 存储不可用时静默：草稿功能失效但不影响写信
+  }
+}
+
+export function clearComposeDraft() {
+  try {
+    sessionStorage.removeItem(COMPOSE_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
 let sharedStore: MailDraftStore<any> | undefined;
 
 /** 全局共享的邮件草稿仓库（跨组件重建仍保留，存入 sessionStorage） */
