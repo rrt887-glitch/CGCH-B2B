@@ -985,9 +985,29 @@ public class ChannelEvolutionService {
             }
             case "contacts.upsert", "contacts.update", "chats.upsert", "chats.update" -> {
                 if (data.isArray()) {
-                    data.forEach(d -> contactRemarkUpdate(a, d));
+                    // 首次关联手机/换机时 Evolution 会推整本通讯录（可达数千条）：
+                    // 同步处理会占满 webhook 线程并被重试放大，这里只处理前 200 条，
+                    // 其余由每 6 小时的 refreshContactProfiles 全量对账补齐
+                    int size = data.size();
+                    int limit = Math.min(size, 200);
+                    if (size > limit) {
+                        log.warn("[handleWebhook][账号 {} 的 {} 事件 {} 条，本次只同步前 {} 条，其余由定时对账补齐]",
+                                a.getId(), event, size, limit);
+                    }
+                    Map<String, ChannelWaConversationDO> convCache = new java.util.HashMap<>();
+                    java.util.Set<String> waKeys = new java.util.LinkedHashSet<>();
+                    for (int i = 0; i < limit; i++) {
+                        collectRemarkWaKeys(data.get(i), waKeys);
+                    }
+                    if (!waKeys.isEmpty()) {
+                        conversationMapper.selectByAccountIdAndWaIds(a.getId(), waKeys)
+                                .forEach(c -> convCache.put(c.getWaId(), c));
+                    }
+                    for (int i = 0; i < limit; i++) {
+                        contactRemarkUpdate(a, data.get(i), convCache);
+                    }
                 } else if (data.isObject()) {
-                    contactRemarkUpdate(a, data);
+                    contactRemarkUpdate(a, data, new java.util.HashMap<>());
                 }
             }
             default -> {
@@ -995,8 +1015,23 @@ public class ChannelEvolutionService {
         }
     }
 
+    /** 收集一条事件涉及的会话 key（供批量预取） */
+    private void collectRemarkWaKeys(JsonNode d, java.util.Set<String> keys) {
+        if (d == null || !d.isObject()) {
+            return;
+        }
+        String jid = StrUtil.trim(StrUtil.blankToDefault(d.path("remoteJid").asText(null), d.path("id").asText("")));
+        String altJid = StrUtil.trim(StrUtil.blankToDefault(d.path("remoteJidAlt").asText(null), d.path("senderPn").asText("")));
+        for (String waId : new String[]{chatJidToWaId(jid), chatJidToWaId(altJid)}) {
+            if (waId != null && !ChannelWaConversationDO.isGroup(waId)) {
+                keys.add(ChannelWhatsAppService.waKey(waId));
+            }
+        }
+    }
+
     /** 实时同步 WhatsApp 手机端/网页端修改的联系人备注名（CONTACTS_UPDATE / CHATS_UPDATE） */
-    private void contactRemarkUpdate(ChannelWaAccountDO a, JsonNode d) {
+    private void contactRemarkUpdate(ChannelWaAccountDO a, JsonNode d,
+                                     java.util.Map<String, ChannelWaConversationDO> convCache) {
         if (d == null || !d.isObject()) {
             return;
         }
@@ -1021,7 +1056,14 @@ public class ChannelEvolutionService {
             if (waId == null || ChannelWaConversationDO.isGroup(waId)) {
                 continue;
             }
-            ChannelWaConversationDO conv = conversationMapper.selectByAccountIdAndWaId(a.getId(), ChannelWhatsAppService.waKey(waId));
+            String cacheKey = ChannelWhatsAppService.waKey(waId);
+            ChannelWaConversationDO conv = convCache.get(cacheKey);
+            if (conv == null) {
+                conv = conversationMapper.selectByAccountIdAndWaId(a.getId(), cacheKey);
+                if (conv != null) {
+                    convCache.put(cacheKey, conv);
+                }
+            }
             if (conv == null) {
                 continue;
             }

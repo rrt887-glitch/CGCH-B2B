@@ -54,6 +54,17 @@ public interface ChannelWaConversationMapper extends BaseMapperX<ChannelWaConver
         return selectPage(req, applyFilters(q, req));
     }
 
+    /** 按账号 + 多个 waId 一次查出会话（备注同步批量处理用，避免逐条查询） */
+    default java.util.List<cn.iocoder.yudao.module.channel.dal.dataobject.whatsapp.ChannelWaConversationDO> selectByAccountIdAndWaIds(
+            Long accountId, java.util.Collection<String> waIds) {
+        if (waIds == null || waIds.isEmpty()) {
+            return java.util.Collections.emptyList();
+        }
+        return selectList(new LambdaQueryWrapperX<cn.iocoder.yudao.module.channel.dal.dataobject.whatsapp.ChannelWaConversationDO>()
+                .eq(cn.iocoder.yudao.module.channel.dal.dataobject.whatsapp.ChannelWaConversationDO::getAccountId, accountId)
+                .in(cn.iocoder.yudao.module.channel.dal.dataobject.whatsapp.ChannelWaConversationDO::getWaId, waIds));
+    }
+
     /**
      * 会话列表：我号码上的会话（没转交给别人的）+ 转交给我的会话
      *
