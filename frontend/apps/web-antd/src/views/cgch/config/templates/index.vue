@@ -84,8 +84,13 @@ onMounted(async () => {
         </Space>
       </template>
 
-      <Empty v-if="accounts.length === 0" description="还没有用官方 API 接入的 WhatsApp 号码。消息模板只用于官方 API 号码；扫码接入的号码可以直接发普通消息，不需要模板">
-        <Button type="primary" @click="router.push('/v3/channel')">去绑定号码</Button>
+      <Empty
+        v-if="accounts.length === 0"
+        description="消息模板只用于「WhatsApp 官方 API」号码：客户 24 小时内未回复时，只能发送已审核通过的模板。当前没有官方 API 号码；扫码接入的号码可以直接发普通消息，不需要模板"
+      >
+        <Button type="primary" @click="router.push('/v3/channel')">
+          去添加 WhatsApp 官方 API 号码
+        </Button>
       </Empty>
       <template v-else>
         <Alert

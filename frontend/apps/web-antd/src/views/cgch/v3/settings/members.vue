@@ -95,6 +95,8 @@ const total = ref(0);
 const page = reactive({ no: 1, size: 20 });
 const keyword = ref('');
 const loading = ref(false);
+/** 成员列表加载失败：要显示错误+重试，而不是"还没有成员"（SET-02） */
+const loadError = ref('');
 const adminCount = computed(() => rows.value.filter((r) => r.isAdmin).length);
 
 function buildRoleBadges(roleIds: number[]): RowRoleBadge[] {
@@ -115,6 +117,7 @@ function buildRoleBadges(roleIds: number[]): RowRoleBadge[] {
 
 async function load() {
   loading.value = true;
+  loadError.value = '';
   try {
     const r = await getUserPage({ pageNo: page.no, pageSize: page.size, nickname: keyword.value.trim() || undefined });
     const list = (r.list ?? []) as Row[];
@@ -128,6 +131,10 @@ async function load() {
     );
     rows.value = list;
     total.value = r.total ?? 0;
+  } catch (error: any) {
+    loadError.value = error?.message || '成员列表加载失败';
+    rows.value = [];
+    total.value = 0;
   } finally {
     loading.value = false;
   }
@@ -343,6 +350,17 @@ onMounted(async () => {
         <Button type="primary" @click="openForm()">添加成员</Button>
       </div>
 
+      <div
+        v-if="loadError"
+        class="mb-3 flex flex-wrap items-center gap-2 rounded-xl bg-[#FFF4E0] px-3.5 py-2 text-[12.5px] text-[#9A4400]"
+        role="alert"
+      >
+        <span class="min-w-0 flex-1">
+          成员列表加载失败：{{ loadError }}（已配置的成员不会丢失，请勿重复添加）
+        </span>
+        <Button size="small" type="primary" @click="load">重新加载</Button>
+      </div>
+
       <Table
         row-key="id"
         size="middle"
@@ -353,7 +371,15 @@ onMounted(async () => {
         :pagination="{ current: page.no, pageSize: page.size, total, showTotal: (t: number) => `共 ${t} 人`, onChange: (n: number, s: number) => { page.no = n; page.size = s; load(); } }"
       >
         <template #emptyText>
-          {{ loading ? '正在加载成员…' : '还没有成员' }}
+          {{
+            loading
+              ? '正在加载成员…'
+              : loadError
+                ? `成员列表加载失败：${loadError}`
+                : keyword.trim()
+                  ? `没有找到与“${keyword.trim()}”匹配的成员`
+                  : '还没有成员'
+          }}
         </template>
         <template #bodyCell="{ column, record }">
           <template v-if="column.dataIndex === 'nickname'">

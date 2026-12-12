@@ -207,8 +207,16 @@ onMounted(load);
       <template #emptyText>
         <Empty
           :image="Empty.PRESENTED_IMAGE_SIMPLE"
-          :description="appliedKeyword ? `没有找到与“${appliedKeyword}”匹配的邮件模板` : '暂无邮件模板'"
-        />
+          :description="
+            appliedKeyword
+              ? `没有找到与“${appliedKeyword}”匹配的邮件模板`
+              : '还没有邮件模板：新建后可在「写邮件」里一键套用，也可用于邮件群发'
+          "
+        >
+          <Button v-if="!appliedKeyword && canEdit({} as any)" type="primary" @click="edit()">
+            新建第一个模板
+          </Button>
+        </Empty>
       </template>
     </Table>
     <div class="mt-4 flex items-center justify-end gap-2 text-sm text-gray-500">
