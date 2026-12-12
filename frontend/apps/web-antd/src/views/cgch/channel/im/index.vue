@@ -2077,6 +2077,101 @@ async function sendSingleAttachmentItem(
   }
 }
 
+// ===== 消息悬停操作：复制 / 引用 / 转发（AUD-20） =====
+const forwardOpen = ref(false);
+const forwardMsg = ref<ChannelWaApi.Message>();
+const forwardKeyword = ref('');
+const forwardSending = ref(false);
+const forwardTargetId = ref<number>();
+const forwardTargets = computed(() => {
+  const kw = forwardKeyword.value.trim().toLowerCase();
+  return conversations.value
+    .filter((c) => !current.value || c.id !== current.value.id)
+    .filter((c) => {
+      if (!kw) return true;
+      const text =
+        `${c.remarkName || ''} ${c.profileName || ''} ${c.customerName || ''} ${c.waId || ''}`.toLowerCase();
+      return text.includes(kw);
+    })
+    .slice(0, 30);
+});
+
+function msgCopyText(m: ChannelWaApi.Message): string {
+  return (m.textBody || '').trim();
+}
+
+async function copyMessage(m: ChannelWaApi.Message) {
+  const content = msgCopyText(m);
+  if (!content) {
+    message.warning('这条消息没有可复制的文字（图片/文件类消息请直接下载/保存）');
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(content);
+    message.success('已复制消息内容');
+  } catch {
+    // 非 HTTPS / 无剪贴板权限时降级
+    const ta = document.createElement('textarea');
+    ta.value = content;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    if (ok) message.success('已复制消息内容');
+    else message.error('复制失败，请手动选择文字复制');
+  }
+}
+
+/** 引用：把原话带到输入框，方便逐句回应（WhatsApp 纯文本发送，客户能看到引用内容） */
+function quoteMessage(m: ChannelWaApi.Message) {
+  const content = msgCopyText(m);
+  if (!content) {
+    message.warning('这条消息没有可引用的文字');
+    return;
+  }
+  const prefix = `> ${content.split('\n').slice(0, 3).join('\n> ')}\n\n`;
+  if (!text.value.startsWith(prefix)) text.value = prefix + text.value;
+  nextTick(() => {
+    document.querySelector<HTMLTextAreaElement>('.im-composer textarea')?.focus();
+  });
+}
+
+function openForward(m: ChannelWaApi.Message) {
+  if (!msgCopyText(m)) {
+    message.warning('这条消息没有可转发的文字');
+    return;
+  }
+  forwardMsg.value = m;
+  forwardKeyword.value = '';
+  forwardTargetId.value = undefined;
+  forwardOpen.value = true;
+}
+
+async function confirmForward() {
+  const m = forwardMsg.value;
+  if (!m || forwardSending.value) return;
+  const target = conversations.value.find((c) => c.id === forwardTargetId.value);
+  if (!target) {
+    message.warning('请选择要转发到的会话');
+    return;
+  }
+  forwardSending.value = true;
+  try {
+    await sendWaMessage({
+      conversationId: target.id,
+      text: `[转发] ${msgCopyText(m)}`,
+    });
+    forwardOpen.value = false;
+    message.success(
+      `已转发给「${target.remarkName || target.profileName || target.customerName || '对方'}」`,
+    );
+  } finally {
+    forwardSending.value = false;
+  }
+}
+
 async function sendText() {
   if (!current.value || sending.value) return;
   if (chatLoadError.value) {
@@ -2305,6 +2400,8 @@ const newSending = ref(false);
 const newForm = reactive({ accountId: undefined as number | undefined });
 const newCountry = ref('+86');
 const newPhone = ref('');
+/** AUD-21：空号码点确认要明确提示，不能没反应 */
+const newPhoneError = ref('');
 const COUNTRY_CODES = [
   { value: '+86', label: '+86 中国' },
   { value: '+852', label: '+852 中国香港' },
@@ -2406,15 +2503,23 @@ function openNewChat() {
   const selected = accounts.value.find((x) => x.id === accountId.value);
   newForm.accountId = selected && isWa(selected) ? selected.id : waAccounts.value[0]?.id;
   newPhone.value = '';
+  newPhoneError.value = '';
   newOpen.value = true;
 }
 
 async function confirmNewChat() {
+  if (!newPhone.value.trim()) {
+    newPhoneError.value = '请先填写客户电话号码';
+    message.warning('请先填写客户电话号码');
+    return;
+  }
   const to = phoneDigits(newCountry.value, newPhone.value);
   if (to.length < 8 || to.length > 15) {
+    newPhoneError.value = '电话号码格式不正确（含国家/地区码后应为 8~15 位数字）';
     message.warning('请填写正确的电话号码（含国家/地区码）');
     return;
   }
+  newPhoneError.value = '';
   if (!newForm.accountId) {
     message.warning('请选择发送号码');
     return;
@@ -3426,11 +3531,47 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                 </div>
                 <div
                   v-else-if="it.kind === 'msg'"
-                  class="mb-4 flex flex-col"
+                  class="im-msg-wrap group relative mb-4 flex flex-col"
                   :class="
                     it.m.direction === 2 ? 'items-end' : 'items-start'
                   "
                 >
+                  <div
+                    class="im-msg-actions absolute z-10 hidden items-center gap-1 rounded-full border border-solid border-black/[0.06] bg-white px-1.5 py-1 shadow-sm group-hover:flex"
+                    :class="
+                      it.m.direction === 2
+                        ? 'right-1 -top-2'
+                        : 'left-1 -top-2'
+                    "
+                  >
+                    <button
+                      type="button"
+                      class="im-msg-action"
+                      title="复制消息内容"
+                      @click="copyMessage(it.m)"
+                    >
+                      <IconifyIcon icon="lucide:copy" class="size-3" />
+                      <span>复制</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="im-msg-action"
+                      title="引用到输入框"
+                      @click="quoteMessage(it.m)"
+                    >
+                      <IconifyIcon icon="lucide:quote" class="size-3" />
+                      <span>引用</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="im-msg-action"
+                      title="转发到其他会话"
+                      @click="openForward(it.m)"
+                    >
+                      <IconifyIcon icon="lucide:forward" class="size-3" />
+                      <span>转发</span>
+                    </button>
+                  </div>
                   <div
                     class="cg-bubble im-bubble max-w-[72%] px-4 py-2.5 text-[14px] leading-[22px]"
                     :class="
@@ -4949,6 +5090,49 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
     </Modal>
 
 <Modal
+    v-model:open="forwardOpen"
+    title="转发消息"
+    ok-text="转发"
+    :confirm-loading="forwardSending"
+    :width="480"
+    wrap-class-name="ap-modal-sheet"
+    @ok="confirmForward"
+  >
+    <div class="ap-sheet-body">
+      <div class="ap-sheet-field">
+        <label class="ap-sheet-label">选择要转发到的会话</label>
+        <Input
+          v-model:value="forwardKeyword"
+          allow-clear
+          placeholder="搜索客户名称 / 号码"
+          aria-label="搜索要转发到的会话"
+          class="mb-2"
+        />
+        <Select
+          v-model:value="forwardTargetId"
+          class="w-full"
+          aria-label="选择要转发到的会话"
+          placeholder="选择会话"
+          :options="
+            forwardTargets.map((c) => ({
+              label: `${c.remarkName || c.profileName || c.customerName || '未命名'}${c.waId ? ' · +' + c.waId : ''}`,
+              value: c.id,
+            }))
+          "
+          show-search
+          :filter-option="false"
+        />
+      </div>
+      <div class="ap-sheet-field">
+        <label class="ap-sheet-label">将发送的内容</label>
+        <div class="rounded-lg bg-[#F5F5F7] p-2.5 text-[12.5px] whitespace-pre-wrap text-[#3A3A3C]">
+          {{ forwardMsg ? `[转发] ${forwardMsg.textBody || ''}` : '' }}
+        </div>
+      </div>
+    </div>
+  </Modal>
+
+<Modal
     v-model:open="newOpen"
     destroy-on-close
     title="发起新对话"
@@ -4982,13 +5166,17 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
         <Input
           v-model:value="newPhone"
           class="nc-input"
+          :status="newPhoneError ? 'error' : undefined"
+          :aria-invalid="Boolean(newPhoneError)"
           aria-label="电话号码"
           placeholder="请输入电话号码"
           allow-clear
+          @update:value="newPhoneError = ''"
           @press-enter="confirmNewChat"
         />
       </div>
-      <p class="nc-hint">输入号码后可基于号码匹配可能的国家/地区。</p>
+      <p v-if="newPhoneError" class="nc-error" role="alert">{{ newPhoneError }}</p>
+      <p v-else class="nc-hint">输入号码后可基于号码匹配可能的国家/地区。</p>
     </div>
   </Modal>
 
@@ -6301,4 +6489,38 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
   font-size: 13px;
 }
 
+
+.im-msg-action {
+  display: inline-flex;
+  gap: 2px;
+  align-items: center;
+  padding: 1px 5px;
+  font-size: 11px;
+  color: #48484a;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 999px;
+}
+
+.im-msg-action:hover {
+  color: #0071e3;
+  background: rgb(0 113 227 / 8%);
+}
+
+@media (hover: none) {
+  /* 触屏没有 hover：操作条常驻，避免无法使用 */
+  .im-msg-wrap .im-msg-actions {
+    position: static;
+    display: flex;
+    margin-bottom: 3px;
+    box-shadow: none;
+  }
+}
+
+.nc-error {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: #d70015;
+}
 </style>
