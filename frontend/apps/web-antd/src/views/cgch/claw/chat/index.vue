@@ -108,6 +108,7 @@ const waited = ref(0);
 let waitTimer: ReturnType<typeof setInterval> | undefined;
 const input = ref('');
 const sending = ref(false);
+const inputRef = ref<any>();
 const loading = ref(false);
 const listRef = ref<HTMLElement>();
 
@@ -151,7 +152,13 @@ function scrollDown() {
 
 async function send(text?: string) {
   const q = (text ?? input.value).trim();
-  if (!q || sending.value) return;
+  if (sending.value) return;
+  if (!q) {
+    // AUD-16：空输入按 Enter 原来直接 return，没有任何反馈
+    message.warning('请输入问题，例如「本周有哪些客户该跟进？」');
+    inputRef.value?.focus?.();
+    return;
+  }
   input.value = '';
   msgs.value.push({ id: -Date.now(), role: 'user', content: q, steps: [] });
   msgs.value.push({
@@ -498,6 +505,7 @@ onMounted(() => {
       <footer class="cc__foot">
         <div class="cc__composer">
           <textarea
+            ref="inputRef"
             v-model="input"
             rows="1"
             class="cc__textarea"

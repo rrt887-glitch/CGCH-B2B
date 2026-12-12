@@ -1163,6 +1163,12 @@ async function loadBatchAiStatus() {
     // 忽略状态拉取失败，不影响主会话列表
   }
 }
+/** AUD-18：点「全AI托管」开关本体也要弹确认卡（原来只有点旁边文字才弹） */
+function requestBatchAiConfirm() {
+  if (batchAiStatus.value.totalCount === 0 || batchAiSaving.value) return;
+  if (!batchAiPopOpen.value) batchAiPopOpen.value = true;
+}
+
 async function toggleBatchAi(on: boolean) {
   if (batchAiSaving.value || props.view === 'team') return;
   batchAiSaving.value = true;
@@ -2686,7 +2692,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                     {{
                       batchAiAllOn
                         ? '关闭后将转为人工接待，AI 暂停自动回复所有私聊与群聊消息。'
-                        : '开启后将按「AI 接待设置」自动回复范围内所有私聊与群聊消息。'
+                        : '开启后将按「AI 助手 → 设底线并上岗」里的接待设置自动回复范围内所有私聊与群聊消息。'
                     }}
                   </p>
                   <div class="mt-3 grid grid-cols-2 gap-2">
@@ -2735,6 +2741,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                     :disabled="batchAiStatus.totalCount === 0"
                     :loading="batchAiSaving"
                     aria-label="全部对话 AI 托管总开关"
+                    @click.stop="requestBatchAiConfirm"
                   />
                   <span>全AI托管</span>
                 </label>
