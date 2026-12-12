@@ -27,23 +27,43 @@ if [ "${1:-}" = "--list" ]; then
   exit 0
 fi
 
-TARGET=${1:-}
+TARGET=""
+MODE=""
+case "${1:-}" in
+  --last-success)
+    # 自动部署失败后使用：回滚到"最后一次成功部署的版本"（失败的新版本不会写入历史）
+    MODE="last-success"
+    ;;
+  ""|--*)
+    ;;
+  *)
+    TARGET="$1"
+    ;;
+esac
 if [ -z "$TARGET" ]; then
-  # 倒数第二条 = 上一次成功部署的版本；如果和最后一条相同，就再往前找
   # deploy-history.log 格式：YYYY-MM-DD HH:MM:SS <sha>
   LAST=$(awk 'NF>=3{print $3}' "$HIST" | tail -n 1)
-  TARGET=$(awk 'NF>=3{print $3}' "$HIST" | awk -v last="$LAST" '$0!=last' | tail -n 1)
+  if [ "$MODE" = "last-success" ]; then
+    TARGET="$LAST"
+  else
+    # 倒数第二条 = 上一次成功部署的版本；如果和最后一条相同，就再往前找
+    TARGET=$(awk 'NF>=3{print $3}' "$HIST" | awk -v last="$LAST" '$0!=last' | tail -n 1)
+  fi
   # 兼容旧格式（两列：时间 sha）
   if [ -z "$TARGET" ]; then
     LAST=$(awk 'NF==2{print $2}' "$HIST" | tail -n 1)
-    TARGET=$(awk 'NF==2{print $2}' "$HIST" | awk -v last="$LAST" '$0!=last' | tail -n 1)
+    if [ "$MODE" = "last-success" ]; then
+      TARGET="$LAST"
+    else
+      TARGET=$(awk 'NF==2{print $2}' "$HIST" | awk -v last="$LAST" '$0!=last' | tail -n 1)
+    fi
   fi
 fi
 [ -n "$TARGET" ] || die "找不到可回滚的版本（历史里只有一个版本）"
 
 say "准备回滚到：$TARGET"
 
-# 1) 先暂停自动部署，否则 10 分钟内又会被自动升回最新
+# 1) 先暂停自动部署，否则次日 01:00 又会被自动升回最新
 touch "$DIR/autodeploy.disabled"
 say "已暂停自动部署（/opt/cgch/autodeploy.disabled）"
 

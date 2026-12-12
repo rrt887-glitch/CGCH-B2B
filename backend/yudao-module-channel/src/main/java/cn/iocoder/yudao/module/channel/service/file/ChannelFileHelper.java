@@ -29,8 +29,9 @@ public class ChannelFileHelper {
 
     /** 数据库、本地、FTP/SFTP 存储返回的地址形如 {domain}/admin-api/infra/file/{configId}/get/{path} */
     private static final Pattern LOCAL_URL = Pattern.compile("/admin-api/infra/file/(\\d+)/get/(.+)$");
+    // 不自动跟随重定向：否则 302 跳到内网地址时不会再校验（SSRF 绕过）
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15))
-            .followRedirects(HttpClient.Redirect.NORMAL).build();
+            .followRedirects(HttpClient.Redirect.NEVER).build();
 
     @Resource
     private FileApi fileApi;
@@ -99,26 +100,82 @@ public class ChannelFileHelper {
         }
     }
 
-    public byte[] load(String url) throws Exception {
-        Matcher m = LOCAL_URL.matcher(StrUtil.subBefore(url, "?", false));
-        if (m.find()) {
-            String path = URLDecoder.decode(m.group(2), StandardCharsets.UTF_8);
-            return fileService.getFileContent(Long.valueOf(m.group(1)), path);
+    /** 是否为本系统文件服务地址（严格按路径匹配，防止 URL 里带子串绕过话术库附件白名单） */
+    public static boolean isLocalInfraFileUrl(String url) {
+        if (StrUtil.isBlank(url)) {
+            return false;
         }
-        // 对象存储等公网地址，直接下载
-        // 只允许 http/https，且拒绝内网/回环/链路本地/云元数据地址，避免服务端被诱导请求内网（SSRF）
-        java.net.URI uri = URI.create(url);
+        String path;
+        try {
+            path = URI.create(url).getPath();
+        } catch (Exception e) {
+            return false;
+        }
+        if (StrUtil.isBlank(path)) {
+            return false;
+        }
+        Matcher m = LOCAL_URL.matcher(path);
+        return m.lookAt();
+    }
+
+    /**
+     * 校验公网 http(s) 地址：协议 + 域名黑名单 + **DNS 解析后的每个 IP** 都不能是内网/回环/链路本地/元数据地址。
+     * 仅检查 host 字符串不够（攻击者可用 A 记录指向 127.0.0.1，或用 2130706433 这类写法）。
+     */
+    private static void assertPublicHttpUrl(URI uri) {
         String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase();
         if (!scheme.equals("http") && !scheme.equals("https")) {
             throw new IllegalArgumentException("附件地址只支持 http/https");
         }
         String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase();
         if (host.isEmpty() || host.equals("localhost") || host.endsWith(".localhost")
-                || host.equals("metadata.google.internal") || host.equals("169.254.169.254")
-                || host.startsWith("127.") || host.startsWith("10.") || host.startsWith("192.168.")
-                || host.startsWith("169.254.") || isPrivate172(host) || host.startsWith("[")) {
+                || host.equals("metadata.google.internal") || host.equals("metadata")
+                || host.equals("169.254.169.254")) {
             throw new IllegalArgumentException("附件地址不允许指向内网或本机");
         }
+        try {
+            java.net.InetAddress[] addresses = java.net.InetAddress.getAllByName(host);
+            if (addresses.length == 0) {
+                throw new IllegalArgumentException("附件地址无法解析");
+            }
+            for (java.net.InetAddress addr : addresses) {
+                byte[] raw = addr.getAddress();
+                boolean v4 = raw.length == 4;
+                if (addr.isAnyLocalAddress() || addr.isLoopbackAddress() || addr.isLinkLocalAddress()
+                        || addr.isSiteLocalAddress() || addr.isMulticastAddress()) {
+                    throw new IllegalArgumentException("附件地址不允许指向内网或本机");
+                }
+                if (v4) {
+                    int b0 = raw[0] & 0xFF;
+                    int b1 = raw[1] & 0xFF;
+                    // 100.64.0.0/10 运营商级 NAT；0.0.0.0/8；云厂商元数据 169.254/16
+                    if ((b0 == 100 && b1 >= 64 && b1 <= 127) || b0 == 0
+                            || (b0 == 169 && b1 == 254)) {
+                        throw new IllegalArgumentException("附件地址不允许指向内网或本机");
+                    }
+                } else {
+                    // IPv6 唯一本地地址 fc00::/7 已被 isSiteLocalAddress 覆盖；额外拦 ::ffff: 映射回环
+                    String text = addr.getHostAddress().toLowerCase();
+                    if (text.startsWith("::ffff:127.") || text.equals("::1") || text.startsWith("fc")
+                            || text.startsWith("fd")) {
+                        throw new IllegalArgumentException("附件地址不允许指向内网或本机");
+                    }
+                }
+            }
+        } catch (java.net.UnknownHostException e) {
+            throw new IllegalArgumentException("附件地址无法解析：" + host);
+        }
+    }
+
+    public byte[] load(String url) throws Exception {
+        Matcher m = LOCAL_URL.matcher(StrUtil.subBefore(url, "?", false));
+        if (m.find()) {
+            String path = URLDecoder.decode(m.group(2), StandardCharsets.UTF_8);
+            return fileService.getFileContent(Long.valueOf(m.group(1)), path);
+        }
+        // 对象存储等公网地址，直接下载（DNS 解析后逐 IP 校验，且不跟随重定向）
+        URI uri = URI.create(url);
+        assertPublicHttpUrl(uri);
         HttpResponse<byte[]> resp = HTTP.send(HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(60)).build(),
                 HttpResponse.BodyHandlers.ofByteArray());
         if (resp.statusCode() >= 300) {

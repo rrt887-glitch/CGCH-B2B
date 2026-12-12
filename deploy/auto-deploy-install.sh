@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 安装「自动部署」定时器：每 10 分钟检查一次新镜像，有就自动部署
+# 安装「自动部署」定时器：每天 01:00 检查一次新镜像，有就自动部署
 #
 # 用法（服务器上以 root 执行一次）：
 #   curl -fsSL https://raw.githubusercontent.com/rrt887-glitch/CGCH-B2B/main/deploy/auto-deploy-install.sh | bash
@@ -72,7 +72,7 @@ systemctl daemon-reload
 systemctl enable --now cgch-autodeploy.timer
 
 echo
-echo "✅ 自动部署已开启：每 10 分钟检查一次，有新镜像会自动升级"
+echo "✅ 自动部署已开启：每天 01:00 检查一次，有新镜像会自动升级"
 echo
 echo "常用命令："
 echo "  查看状态：systemctl list-timers cgch-autodeploy.timer"

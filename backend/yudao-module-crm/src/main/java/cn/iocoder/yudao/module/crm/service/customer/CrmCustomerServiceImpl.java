@@ -549,9 +549,15 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
                 }
                 if (existCustomer == null) {
                     String nameKey = normalizeNameKey(importCustomer.getName());
-                    if (nameKey != null) {
+                    // 名称是弱唯一键：太短的名字（如「李」「Li」）不参与判重，避免大面积误合并
+                    if (nameKey != null && nameKey.length() >= 3) {
                         CrmCustomerDO hit = existingByName.get(nameKey);
-                        if (hit != null) {
+                        // 同名但公司名不同，视为不同客户（不合并，按新客户创建，避免把两家公司合成一个）
+                        boolean companyConflict = hit != null
+                                && StrUtil.isNotBlank(importCustomer.getCompanyName())
+                                && StrUtil.isNotBlank(hit.getCompanyName())
+                                && !importCustomer.getCompanyName().trim().equalsIgnoreCase(hit.getCompanyName().trim());
+                        if (hit != null && !companyConflict) {
                             existCustomer = hit;
                             matchedBy = "客户名称";
                         }
@@ -608,19 +614,26 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
                     updateCustomer.setName(importCustomer.getName());
                     existCustomer.setName(importCustomer.getName());
                 }
-                if (StrUtil.isNotBlank(importCustomer.getMobile())) {
+                // 弱匹配保护：仅按「客户名称」命中的，可能是同名不同人，
+                // 绝不能覆盖老客户已有的手机号/WhatsApp/邮箱（否则客户原联系方式永久丢失），只能补空字段
+                boolean weakNameMatch = "客户名称".equals(matchedBy);
+                if (StrUtil.isNotBlank(importCustomer.getMobile())
+                        && (!weakNameMatch || StrUtil.isBlank(existCustomer.getMobile()))) {
                     updateCustomer.setMobile(importCustomer.getMobile());
                     existCustomer.setMobile(importCustomer.getMobile());
                 }
-                if (StrUtil.isNotBlank(importCustomer.getTelephone())) {
+                if (StrUtil.isNotBlank(importCustomer.getTelephone())
+                        && (!weakNameMatch || StrUtil.isBlank(existCustomer.getTelephone()))) {
                     updateCustomer.setTelephone(importCustomer.getTelephone());
                     existCustomer.setTelephone(importCustomer.getTelephone());
                 }
-                if (StrUtil.isNotBlank(importCustomer.getWhatsapp())) {
+                if (StrUtil.isNotBlank(importCustomer.getWhatsapp())
+                        && (!weakNameMatch || StrUtil.isBlank(existCustomer.getWhatsapp()))) {
                     updateCustomer.setWhatsapp(importCustomer.getWhatsapp());
                     existCustomer.setWhatsapp(importCustomer.getWhatsapp());
                 }
-                if (StrUtil.isNotBlank(importCustomer.getEmail())) {
+                if (StrUtil.isNotBlank(importCustomer.getEmail())
+                        && (!weakNameMatch || StrUtil.isBlank(existCustomer.getEmail()))) {
                     updateCustomer.setEmail(importCustomer.getEmail());
                     existCustomer.setEmail(importCustomer.getEmail());
                 }

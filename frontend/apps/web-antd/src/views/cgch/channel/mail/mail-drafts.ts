@@ -15,13 +15,48 @@ export interface MailReplyDraft<TFile = unknown> {
   usedDraftId?: number;
 }
 
-export function createMailDraftStore<TFile>() {
-  const drafts: Record<number, MailReplyDraft<TFile>> = {};
+const SHARED_STORAGE_KEY = 'cgch-mail-reply-drafts';
+
+export interface MailDraftStore<TFile> {
+  clear: (mailId: number) => void;
+  drafts: Record<number, MailReplyDraft<TFile>>;
+  has: (mailId: number) => boolean;
+  stash: (mailId: number, draft: MailReplyDraft<TFile>) => void;
+  take: (mailId: number) => MailReplyDraft<TFile>;
+}
+
+/**
+ * 邮件回复草稿暂存。
+ *
+ * @param persist 是否持久化到 sessionStorage（嵌入「会话」页时组件会随切换重建，
+ *                只有持久化才能保证未发送的回复不丢）
+ */
+export function createMailDraftStore<TFile>(persist = false): MailDraftStore<TFile> {
+  let drafts: Record<number, MailReplyDraft<TFile>> = {};
+  if (persist) {
+    try {
+      const raw = sessionStorage.getItem(SHARED_STORAGE_KEY);
+      if (raw) {
+        drafts = JSON.parse(raw) as Record<number, MailReplyDraft<TFile>>;
+      }
+    } catch {
+      drafts = {};
+    }
+  }
+  function persistNow() {
+    if (!persist) return;
+    try {
+      sessionStorage.setItem(SHARED_STORAGE_KEY, JSON.stringify(drafts));
+    } catch {
+      // 存储不可用（隐私模式/超限）时退化为内存暂存，不影响功能
+    }
+  }
 
   /** 没有正文也没有附件时不要留空记录，否则恢复时会覆盖用户正在写的内容 */
   function stash(mailId: number, draft: MailReplyDraft<TFile>) {
     if (!draft.text.trim() && draft.files.length === 0) {
       delete drafts[mailId];
+      persistNow();
       return;
     }
     drafts[mailId] = {
@@ -29,6 +64,7 @@ export function createMailDraftStore<TFile>() {
       text: draft.text,
       usedDraftId: draft.usedDraftId,
     };
+    persistNow();
   }
 
   /** 返回副本，调用方直接改回复框里的数组不会影响暂存内容 */
@@ -44,7 +80,18 @@ export function createMailDraftStore<TFile>() {
 
   function clear(mailId: number) {
     delete drafts[mailId];
+    persistNow();
   }
 
   return { clear, drafts, has, stash, take };
+}
+
+let sharedStore: MailDraftStore<any> | undefined;
+
+/** 全局共享的邮件草稿仓库（跨组件重建仍保留，存入 sessionStorage） */
+export function useSharedMailDraftStore<TFile>(): MailDraftStore<TFile> {
+  if (!sharedStore) {
+    sharedStore = createMailDraftStore<TFile>(true);
+  }
+  return sharedStore;
 }

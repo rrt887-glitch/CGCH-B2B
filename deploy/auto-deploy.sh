@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 自动部署：检查 ghcr 上是否有新镜像，有就自动执行一次 install.sh
 #
-# 由 systemd 定时器每 10 分钟跑一次（见 deploy/auto-deploy-install.sh）。
+# 由 systemd 定时器每天 01:00 跑一次（见 deploy/auto-deploy-install.sh）。
 #
 # 失败保护：
 #   - 拉镜像失败：跳过本次，下一轮重试（旧版本继续跑）
@@ -92,19 +92,14 @@ printf '%s\n' "$FAILS" > "$DIR/autodeploy.fail-count"
 log "自动部署失败（连续第 $FAILS 次），最后 40 行日志："
 tail -40 "$DIR/autodeploy.log" || true
 
-if [ "$FAILS" -lt 2 ]; then
-  log "下一轮会继续重试；如果站点异常，可手动回滚：bash /opt/cgch/rollback.sh"
-  exit 1
-fi
-
-# 连续失败两次：如果历史里有上一个版本，自动回滚（回滚脚本会暂停自动部署）
+# 每天只运行一次：失败必须立即回滚，绝不能等下一轮（24 小时）
 if [ -f "$DIR/rollback.sh" ] && [ -s "$DIR/deploy-history.log" ]; then
-  log "连续失败，开始自动回滚到上一个版本"
-  if bash "$DIR/rollback.sh" >>"$DIR/autodeploy.log" 2>&1; then
+  log "立即回滚到最后一次成功部署的版本（回滚脚本会暂停自动部署）"
+  if bash "$DIR/rollback.sh" --last-success >>"$DIR/autodeploy.log" 2>&1; then
     rm -f "$DIR/autodeploy.pending"
-    log "已自动回滚到上一版；自动部署已暂停，修好后执行：rm $DIR/autodeploy.disabled"
+    log "已自动回滚；自动部署已暂停，修好后执行：rm $DIR/autodeploy.disabled && systemctl start cgch-autodeploy.timer"
   else
-    log "自动回滚也失败了，请人工处理：bash /opt/cgch/rollback.sh"
+    log "自动回滚也失败了，请人工处理：bash /opt/cgch/rollback.sh --last-success"
   fi
 else
   log "没有可回滚的历史版本，请人工处理"

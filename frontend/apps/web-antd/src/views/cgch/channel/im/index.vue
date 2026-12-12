@@ -1342,7 +1342,10 @@ async function sendGroup() {
     groupOpen.value = false;
     await loadConversations(true);
     const conv = conversations.value.find((x) => x.id === id);
-    if (conv) current.value = conv;
+    // 必须走统一打开流程：清空上一个会话的消息并加载新群消息，避免串消息/发错群
+    if (conv) {
+      await openConversation(conv);
+    }
     message.success('群已建好，可以开始说话了');
   } finally {
     groupSending.value = false;

@@ -25,7 +25,7 @@ import {
   getPendingDraft,
 } from '#/api/channel/ai';
 
-import { createMailDraftStore } from './mail-drafts';
+import { useSharedMailDraftStore } from './mail-drafts';
 
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router';
@@ -137,7 +137,7 @@ async function batchAction(kind: 'archive' | 'read' | 'trash' | 'unread') {
             : `已标记 ${ids.length} 封为未读`,
     );
     selectedIds.value = [];
-    if (current.value && ids.includes(current.value.id)) current.value = undefined;
+    if (current.value && ids.includes(current.value.id)) leaveMail();
     await loadList();
   } catch (error: any) {
     message.error(error?.message || '批量操作失败，请重试');
@@ -293,7 +293,7 @@ async function archiveCurrent() {
   if (!m) return;
   await batchArchiveMail([m.id], false);
   message.success('已归档');
-  current.value = undefined;
+  leaveMail();
   await loadList();
 }
 
@@ -501,11 +501,20 @@ watch(
 const replySending = ref(false);
 const replyFiles = ref<ChannelMailApi.Attachment[]>([]);
 /** 每封邮件各自暂存未发送的回复（含该邮件已采用的 AI 草稿） */
-const replyDrafts = createMailDraftStore<ChannelMailApi.Attachment>();
+// 共享仓库 + sessionStorage：嵌入会话页时切换邮箱/视图组件会重建，未发送回复不能丢
+const replyDrafts = useSharedMailDraftStore<ChannelMailApi.Attachment>();
 function resetReply() {
   replyText.value = '';
   replyFiles.value = [];
   usedDraftId.value = undefined;
+}
+
+/** 返回列表 / 归档 / 批量移除当前邮件前，先暂存未发送的回复，避免静默丢失 */
+function leaveMail() {
+  if (current.value && hasReplyContent()) {
+    stashReply(current.value.id);
+  }
+  current.value = undefined;
 }
 
 /** 有没有还没发出去的回复内容 */
@@ -567,6 +576,8 @@ onMounted(() => {
   });
 });
 onUnmounted(() => {
+  // 嵌入「会话」页时切换邮箱/视图会重建组件，先暂存未发送的回复
+  if (current.value && hasReplyContent()) stashReply(current.value.id);
   window.removeEventListener('beforeunload', onBeforeUnload);
   if (mailRealtimeTimer) {
     clearTimeout(mailRealtimeTimer);
@@ -1249,7 +1260,7 @@ onMounted(async () => {
               <Button
                 class="mail-mobile-back mb-2"
                 type="text"
-                @click="current = undefined"
+                @click="leaveMail()"
                 >‹ 返回邮件列表</Button
               >
               <div class="flex items-start justify-between gap-3">

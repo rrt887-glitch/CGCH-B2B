@@ -1348,7 +1348,8 @@ public class ChannelWhatsAppService {
         if (StrUtil.isBlank(cleanUrl)) {
             throw exception(WA_CONTENT_EMPTY);
         }
-        boolean localInfraFile = cleanUrl.contains("/admin-api/infra/file/");
+        // 严格按 URL 路径判断是否本系统文件（不能用 contains：攻击者可用 ?u=/admin-api/infra/file/ 绕过白名单）
+        boolean localInfraFile = ChannelFileHelper.isLocalInfraFileUrl(cleanUrl);
         if (!localInfraFile && !quickReplyService.isAttachmentUrlAllowed(userId, cleanUrl)) {
             throw exception(AI_LLM_FAIL, "附件地址无效或无权访问");
         }

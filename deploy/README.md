@@ -4,7 +4,7 @@
 |---|---|
 | `install.sh` | 一键安装 / 升级。拉最新镜像 → 同步最新 SQL → 执行迁移 → 启动 → 健康检查 |
 | `auto-deploy.sh` | 自动部署：检查 ghcr 是否有新镜像，有就调用 `install.sh` |
-| `auto-deploy-install.sh` | 安装自动部署的 systemd 定时器（每 10 分钟检查一次） |
+| `auto-deploy-install.sh` | 安装自动部署的 systemd 定时器（每天 01:00检查一次） |
 | `diagnose.sh` | 只读诊断：CPU / 内存 / 磁盘 / 容器状态 / 日志错误 |
 | `cleanup.sh` | 清理（⚠️ 会删除数据卷，慎用） |
 | `Caddyfile` | 反向代理与 HTTPS |
@@ -39,7 +39,7 @@ curl -fsSL -H "Authorization: token $(cat /opt/cgch/.github-token)" \
 原理：
 
 ```
-每 10 分钟检查一次 ghcr 镜像 ID
+每天 01:00检查一次 ghcr 镜像 ID
   → 没变化：什么都不做
   → 有变化：调用 install.sh 自动升级
 ```
