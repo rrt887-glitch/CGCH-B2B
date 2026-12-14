@@ -92,7 +92,13 @@ docker exec -i restore-mysql mysql -uroot -ptest ruoyi-vue-pro -e "
 - ossutil 配置文件：`/root/.ossutilconfig`，**endpoint 用内网 `oss-ap-southeast-1-internal.aliyuncs.com`**（服务器与桶同地域，免费且快）
 - 备份脚本配置：`/opt/cgch/.env.backup` 中 `BACKUP_OSS_BUCKET=oss://cgch-backup/cgch`
 - 实测：394MB / 10 个文件，内网 1.15 秒上传完成
-- 成本：约 1.5 元/月（未配生命周期删除，可后续在 OSS 控制台配 30 天清理）
+- 成本：约 1.5-2 元/月，**已提供生命周期一键配置脚本**（备份保留 30 天后自动删除）：
+  ```bash
+  sudo curl -fsSL -o /tmp/oss-lifecycle.sh https://raw.githubusercontent.com/rrt887-glitch/CGCH-B2B/main/deploy/oss-lifecycle.sh
+  sudo bash /tmp/oss-lifecycle.sh          # 配置 30 天清理（幂等，可重复执行）
+  sudo bash /tmp/oss-lifecycle.sh --get    # 查看当前规则
+  ```
+  也可在阿里云 OSS 控制台 → 桶 `cgch-backup` → 数据管理 → 生命周期，手配"前缀 cgch/，30 天删除"。
 
 ### 3. 备份失败的处理
 

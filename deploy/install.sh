@@ -415,6 +415,10 @@ if fetch_ops deploy/maintenance.sh /usr/local/bin/cgch-maintenance.sh 2>/dev/nul
   chmod +x /usr/local/bin/cgch-maintenance.sh
   say "已更新维护脚本 /usr/local/bin/cgch-maintenance.sh（每周日 03:30 自动清理）"
 fi
+if fetch_ops deploy/oss-lifecycle.sh /usr/local/bin/cgch-oss-lifecycle.sh 2>/dev/null; then
+  chmod +x /usr/local/bin/cgch-oss-lifecycle.sh
+  say "已更新 OSS 生命周期脚本 /usr/local/bin/cgch-oss-lifecycle.sh（需手动执行一次）"
+fi
 # 首次安装时顺便装好备份定时器（容器环境/非 systemd 自动跳过）
 if [ "$(id -u)" = 0 ] && [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
   if fetch_ops deploy/systemd/cgch-backup.service /etc/systemd/system/cgch-backup.service 2>/dev/null \
