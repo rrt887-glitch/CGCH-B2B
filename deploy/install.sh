@@ -411,6 +411,10 @@ if fetch_ops deploy/rollback.sh "$DIR/rollback.sh" 2>/dev/null; then
   chmod +x "$DIR/rollback.sh"
   say "已更新回滚脚本 $DIR/rollback.sh"
 fi
+if fetch_ops deploy/maintenance.sh /usr/local/bin/cgch-maintenance.sh 2>/dev/null; then
+  chmod +x /usr/local/bin/cgch-maintenance.sh
+  say "已更新维护脚本 /usr/local/bin/cgch-maintenance.sh（每周日 03:30 自动清理）"
+fi
 # 首次安装时顺便装好备份定时器（容器环境/非 systemd 自动跳过）
 if [ "$(id -u)" = 0 ] && [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
   if fetch_ops deploy/systemd/cgch-backup.service /etc/systemd/system/cgch-backup.service 2>/dev/null \
@@ -418,6 +422,13 @@ if [ "$(id -u)" = 0 ] && [ -d /run/systemd/system ] && command -v systemctl >/de
     systemctl daemon-reload >/dev/null 2>&1 || true
     systemctl enable --now cgch-backup.timer >/dev/null 2>&1 || true
     say "备份定时器已启用（每天 02:30）"
+  fi
+  # 每周维护定时器：清理旧镜像/旧备份/日志，回收磁盘
+  if fetch_ops deploy/systemd/cgch-maintenance.service /etc/systemd/system/cgch-maintenance.service 2>/dev/null \
+     && fetch_ops deploy/systemd/cgch-maintenance.timer /etc/systemd/system/cgch-maintenance.timer 2>/dev/null; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl enable --now cgch-maintenance.timer >/dev/null 2>&1 || true
+    say "维护定时器已启用（每周日 03:30 自动清理磁盘）"
   fi
 fi
 say "检查数据库升级"

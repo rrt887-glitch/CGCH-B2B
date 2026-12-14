@@ -1,0 +1,10 @@
+[Unit]
+Description=CGCH 每周维护（清理旧镜像/旧备份/日志，回收磁盘）
+Documentation=file:///opt/cgch/README-OPS.md
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/cgch-maintenance.sh
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

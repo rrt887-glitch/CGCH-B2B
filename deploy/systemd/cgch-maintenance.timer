@@ -1,0 +1,10 @@
+[Unit]
+Description=每周日凌晨 03:30 执行 CGCH 维护（清理旧镜像/旧备份/日志）
+
+[Timer]
+OnCalendar=Sun *-*-* 03:30:00
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

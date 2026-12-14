@@ -145,9 +145,8 @@ fi
 # ---------- 6. 清理旧备份 ----------
 find "$BACKUP_DIR" -maxdepth 1 -type d -name '20*' -mtime +"$RETENTION_DAYS" -exec rm -rf {} + 2>/dev/null || true
 # 升级前备份只保留最近 3 份（每次部署一份，避免占满磁盘）
-if [ "$MODE" = "--pre-upgrade" ]; then
-  ls -1dt "$BACKUP_DIR"/pre-upgrade-* 2>/dev/null | tail -n +4 | while read -r old; do rm -rf "$old"; done
-fi
+# 注意：这里不能只在 --pre-upgrade 模式执行，否则手动备份/历史部署的旧目录会一直残留
+ls -1dt "$BACKUP_DIR"/pre-upgrade-* 2>/dev/null | tail -n +4 | while read -r old; do rm -rf "$old"; done
 
 notify "成功" "目录：$OUT\n大小：$TOTAL\n模式：$MODE"
 # 备份心跳：配置 BACKUP_HEARTBEAT_URL（UptimeRobot Push 监控地址）后，成功后打点；
