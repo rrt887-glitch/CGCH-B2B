@@ -5,6 +5,20 @@ import type { RouteRecordRaw } from 'vue-router';
  * 左侧图标导航见 layouts/basic.vue；页面内的子功能通过「页面菜单」或分步标签切换，地址带 ?tab= 参数。
  */
 const routes: RouteRecordRaw[] = [
+  // 旧版地址兼容：改版前保存的书签 / 外部旧链接（vben 默认示例路径）重定向到看板，
+  // 避免用户点到旧链接看到 404 页面。
+  {
+    name: 'CgchLegacyDashboard',
+    path: '/dashboard',
+    redirect: '/v3/dashboard',
+    meta: { title: '看板', hideInMenu: true },
+  },
+  {
+    name: 'CgchLegacyDashboardAnalytics',
+    path: '/dashboard/analytics',
+    redirect: '/v3/dashboard',
+    meta: { title: '看板', hideInMenu: true },
+  },
   {
     name: 'CgchV3',
     path: '/v3',
