@@ -3114,7 +3114,11 @@ jobs:
           }
           docker image rm -f $REGISTRY/cgch-backend:${{ github.sha }} $REGISTRY/cgch-web:${{ github.sha }} $REGISTRY/cgch-mysql:${{ github.sha }} >/dev/null 2>&1 || true
           cat deploy/install.sh | sudo CGCH_VERSION=${{ github.sha }} GHCR_TOKEN="${{ secrets.GITHUB_TOKEN }}" GHCR_USER="${{ github.actor }}" bash 2>&1 | tee /tmp/install.log  # 与用户一样用管道执行
-          grep -q '安装完成' /tmp/install.log || { echo "::error::安装脚本没有执行到最后"; exit 1; }
+          grep -q '安装完成' /tmp/install.log || {
+            msg="安装脚本没有执行到最后%0A$(tail -n 50 /tmp/install.log | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
+            echo "::error title=一键安装失败::$msg"
+            exit 1
+          }
           wait_page /privacy 'Privacy Policy'
           wait_page / 'id="app"'
           code=$(curl -s -o /tmp/login.json -w '%{http_code}' -H 'tenant-id: 1' -H 'Content-Type: application/json' \
