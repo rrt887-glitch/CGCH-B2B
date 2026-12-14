@@ -1659,21 +1659,37 @@ public class ChannelWhatsAppService {
         return res;
     }
 
-    /** 一键开启/关闭当前可见/可管理范围内所有未归档对话（含私聊与群聊）的 AI 托管（一条 UPDATE，不再逐条） */
+    /** 一键开启/关闭当前可见/可管理范围内所有未归档对话（含私聊与群聊）的 AI 托管（按 id 分批 UPDATE） */
     public Map<String, Object> setBatchAiEnabled(Long userId, Long accountId, boolean enabled) {
-        long total = conversationMapper.selectCount(manageableConversationsQuery(userId, accountId));
-        long enabledBefore = conversationMapper.selectCount(manageableAiEnabledQuery(userId, accountId));
-        if (total > 0) {
+        // 先按「当前用户可见/可管理」的条件取出会话 id，再按 id 分批更新。
+        // 不能直接按 accountId 全量 UPDATE：那会把同账号下其他同事的私有会话一起改掉（越权）。
+        List<ChannelWaConversationDO> rows = conversationMapper.selectList(
+                manageableConversationsQuery(userId, accountId)
+                        .select(ChannelWaConversationDO::getId, ChannelWaConversationDO::getWaId,
+                                ChannelWaConversationDO::getAiEnabled, ChannelWaConversationDO::getPrivateAiEnabled));
+        List<Long> needIds = new ArrayList<>();
+        long enabledBefore = 0;
+        for (ChannelWaConversationDO c : rows) {
+            if (c.allowsAiReply()) {
+                enabledBefore++;
+            }
+            if (c.allowsAiReply() != enabled
+                    || !Objects.equals(c.getPrivateAiEnabled(), enabled)
+                    || !Objects.equals(c.getAiEnabled(), enabled)) {
+                needIds.add(c.getId());
+            }
+        }
+        final int batch = 500;
+        for (int i = 0; i < needIds.size(); i += batch) {
             conversationMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<ChannelWaConversationDO>()
-                    .in(ChannelWaConversationDO::getAccountId, manageableAccountIds(userId, accountId))
-                    .apply("(archived IS NULL OR archived = 0)")
+                    .in(ChannelWaConversationDO::getId, needIds.subList(i, Math.min(i + batch, needIds.size())))
                     .set(ChannelWaConversationDO::getPrivateAiEnabled, enabled)
                     .set(ChannelWaConversationDO::getAiEnabled, enabled));
         }
-        int updated = enabled ? (int) (total - enabledBefore) : (int) enabledBefore;
+        long total = rows.size();
         Map<String, Object> res = new LinkedHashMap<>();
         res.put("totalCount", total);
-        res.put("updatedCount", updated);
+        res.put("updatedCount", needIds.size());
         res.put("enabledCount", enabled ? total : 0);
         res.put("allEnabled", enabled && total > 0);
         res.put("enabled", enabled);

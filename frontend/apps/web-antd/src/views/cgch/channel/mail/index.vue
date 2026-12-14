@@ -32,7 +32,15 @@ import {
   useSharedMailDraftStore,
 } from './mail-drafts';
 
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
+import {
+  computed,
+  onActivated,
+  onMounted,
+  onUnmounted,
+  reactive,
+  ref,
+  watch,
+} from 'vue';
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router';
 
 import { Page } from '@vben/common-ui';
@@ -190,6 +198,8 @@ const unrepliedTotal = computed(() =>
 );
 
 const accountsLoading = ref(true);
+/** 避免首次挂载时 onActivated 与 onMounted 重复请求 */
+let mountedOnce = false;
 
 // 页面被 KeepAlive 时，从看板/通知再次带 openId 进来不会重新 onMounted：监听 openId 直接打开邮件
 watch(
@@ -948,8 +958,16 @@ async function initMailPage() {
   }
 }
 
+onActivated(() => {
+  // 路由缓存（KeepAlive）下切回邮件页：静默刷新账号与列表，避免未读数/新邮件滞后
+  if (!mountedOnce) return;
+  void loadAccounts();
+  if (!listLoading.value) void loadList();
+});
+
 onMounted(async () => {
   await initMailPage();
+  mountedOnce = true;
   // 支持从 CRM 追单话术一键带入写新邮件
   try {
     const rawPrefill = sessionStorage.getItem('cgch_ai_mail_prefill');

@@ -29,7 +29,10 @@ import {
   computed,
   nextTick,
   onBeforeUnmount,
+  onActivated,
+  onDeactivated,
   onMounted,
+  onUnmounted,
   reactive,
   ref,
   watch,
@@ -602,10 +605,12 @@ function onRealtime(e: { channel: string; refId: number }) {
     if (current.value) refreshCurrent();
   }, 300);
 }
+/** 路由缓存（KeepAlive）下，页面被切走时停止后台轮询，避免在 CRM/看板里还在请求会话 */
+const viewActive = ref(true);
 function schedulePoll() {
   timer = setTimeout(
     () => {
-      if (!document.hidden) {
+      if (!document.hidden && viewActive.value) {
         loadConversations(true);
         refreshCurrent();
       }
@@ -614,6 +619,21 @@ function schedulePoll() {
     live.value ? POLL_MS_LIVE : POLL_MS,
   );
 }
+onActivated(() => {
+  viewActive.value = true;
+  // 切回来先静默刷新一次（缓存期间可能错过推送）
+  void loadConversations(true);
+  void refreshCurrent();
+});
+onDeactivated(() => {
+  viewActive.value = false;
+});
+onUnmounted(() => {
+  viewActive.value = false;
+  if (timer) clearTimeout(timer);
+  if (realtimeTimer) clearTimeout(realtimeTimer);
+  stopRealtime?.();
+});
 // ===== 买家所在国家与当地时间（每分钟自动刷新） =====
 const clockNow = ref(Date.now());
 let clockTimer: ReturnType<typeof setInterval> | undefined;
