@@ -92,13 +92,16 @@ docker exec -i restore-mysql mysql -uroot -ptest ruoyi-vue-pro -e "
 - ossutil 配置文件：`/root/.ossutilconfig`，**endpoint 用内网 `oss-ap-southeast-1-internal.aliyuncs.com`**（服务器与桶同地域，免费且快）
 - 备份脚本配置：`/opt/cgch/.env.backup` 中 `BACKUP_OSS_BUCKET=oss://cgch-backup/cgch`
 - 实测：394MB / 10 个文件，内网 1.15 秒上传完成
-- 成本：约 1.5-2 元/月，**已提供生命周期一键配置脚本**（备份保留 30 天后自动删除）：
+- 成本：约 1.5-2 元/月。**生命周期已于 2026-12-14 配置完成**（前缀 `cgch/` 超过 30 天自动删除，规则本身免费）。
+  以后换桶/新环境可用下面的脚本或控制台重新配置：
   ```bash
   sudo curl -fsSL -o /tmp/oss-lifecycle.sh https://raw.githubusercontent.com/rrt887-glitch/CGCH-B2B/main/deploy/oss-lifecycle.sh
   sudo bash /tmp/oss-lifecycle.sh          # 配置 30 天清理（幂等，可重复执行）
   sudo bash /tmp/oss-lifecycle.sh --get    # 查看当前规则
   ```
-  也可在阿里云 OSS 控制台 → 桶 `cgch-backup` → 数据管理 → 生命周期，手配"前缀 cgch/，30 天删除"。
+  **控制台方式（更稳）**：阿里云 OSS 控制台 → 桶 `cgch-backup` → 数据管理 → 生命周期 → 创建规则：
+  前缀 `cgch/`、对象过期 30 天（控制台配置免费）。
+  **注意**：不要勾"清理未完成分片上传"——部分 OSS 会返回 MalformedXML，实测只保留"对象过期"一条规则即可。
 
 ### 3. 备份失败的处理
 
