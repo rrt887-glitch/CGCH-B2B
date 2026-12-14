@@ -20,6 +20,27 @@ if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
   mkdir -p "$DIR" 2>/dev/null || true
   cp -f "${BASH_SOURCE[0]}" "$DIR/install.sh" 2>/dev/null || true
 fi
+
+# ===== 安装脚本自我更新 =====
+# 背景：服务器上的 /opt/cgch/install.sh 是"某次安装时的快照"，不会自己刷新。
+# 如果只运行旧副本，后续版本新增的部署步骤（如维护定时器、新的迁移同步逻辑）永远不会生效。
+# 所以每次运行先尝试拉最新安装脚本并 re-exec；拉不到（离线/网络不通）就继续用当前脚本。
+SRC_REPO="${CGCH_SOURCE_REPO:-rrt887-glitch/CGCH-B2B}"
+if [ -z "${CGCH_INSTALLER_SELF:-}" ]; then
+  _self_tmp="/tmp/cgch-install-self-$.sh"
+  _self_url="https://raw.githubusercontent.com/$SRC_REPO/main/deploy/install.sh"
+  if [ -n "${GH_TOKEN:-}" ]; then
+    curl -fsSL --max-time 30 -H "Authorization: Bearer $GH_TOKEN" "$_self_url" -o "$_self_tmp" 2>/dev/null || true
+  else
+    curl -fsSL --max-time 30 "$_self_url" -o "$_self_tmp" 2>/dev/null || true
+  fi
+  if [ -s "$_self_tmp" ] && bash -n "$_self_tmp" 2>/dev/null; then
+    export CGCH_INSTALLER_SELF=1
+    exec bash "$_self_tmp" "$@"
+  fi
+  rm -f "$_self_tmp"
+  printf '\033[1;33m!! 无法获取最新安装脚本，继续使用当前版本（离线部署不影响）\033[0m\n'
+fi
 REGISTRY=ghcr.io/rrt887-glitch
 VERSION="${CGCH_VERSION:-latest}"
 
