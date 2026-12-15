@@ -483,11 +483,19 @@ const channels = computed(() => [
     <section class="today-card ai-performance ap-rise">
       <header>
         <div class="flex items-center gap-2">
-          <h2>AI 正在为你工作</h2>
+          <h2>{{ aiHealth.configured ? 'AI 正在为你工作' : 'AI 助手待配置' }}</h2>
         </div>
-        <span class="live-pill">
+        <span v-if="aiHealth.configured" class="live-pill">
           <i class="live-pill__dot"></i>7×24 自动值守
         </span>
+        <button
+          v-else
+          type="button"
+          class="cursor-pointer rounded-full border-0 bg-[#FFF3CD] px-2.5 py-0.5 text-[11.5px] font-medium text-[#8A5200] transition hover:bg-[#FFE8A3]"
+          @click="router.push('/v3/agent')"
+        >
+          未配置模型 · 去 3 步上线 →
+        </button>
       </header>
 
       <div class="ring-body">

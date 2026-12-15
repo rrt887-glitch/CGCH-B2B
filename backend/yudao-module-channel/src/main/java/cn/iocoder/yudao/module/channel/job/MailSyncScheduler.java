@@ -28,6 +28,8 @@ public class MailSyncScheduler {
     private ChannelMailAccountMapper accountMapper;
     @Resource
     private ChannelMailService mailService;
+    @Resource
+    private cn.iocoder.yudao.module.channel.service.tenant.ChannelTenantGuard channelTenantGuard;
 
     @Scheduled(initialDelayString = "${cgch.mail.sync-initial-delay-ms:60000}",
             fixedDelayString = "${cgch.mail.sync-interval-ms:300000}")
@@ -39,6 +41,9 @@ public class MailSyncScheduler {
             List<ChannelMailAccountDO> accounts = TenantUtils.executeIgnore(accountMapper::selectListByEnabled);
             int total = 0;
             for (ChannelMailAccountDO account : accounts) {
+                if (!channelTenantGuard.isActive(account.getTenantId())) {
+                    continue;
+                }
                 try {
                     total += TenantUtils.execute(account.getTenantId(), () -> mailService.syncAccount(account));
                 } catch (Exception e) {

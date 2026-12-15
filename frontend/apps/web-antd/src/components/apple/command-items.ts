@@ -25,12 +25,9 @@ export const COMMANDS: CommandItem[] = [
   { group: '工作', label: '邮件', icon: 'lucide:mail', path: '/v3/conversation', query: { channel: 'mail' }, keywords: 'email mail 邮箱 收件箱' },
 
   { group: '客户 CRM', label: '客户列表', icon: 'lucide:users', path: '/v3/crm', query: { tab: 'pipeline' }, keywords: 'crm customer 客户 客户列表 客户跟进 跟进 跟进看板 看板 追踪 pipeline' },
-  { group: '客户 CRM', label: '线索列表', icon: 'lucide:user-plus', path: '/v3/crm', query: { tab: 'lead' }, keywords: 'lead 线索 线索列表' },
   { group: '客户 CRM', label: 'CRM 智枢', icon: 'lucide:sparkles', path: '/v3/crm', query: { tab: 'salesmind' }, keywords: 'claw 背调 唤醒 research wake' },
   { group: '客户 CRM', label: '跟进日程', icon: 'lucide:calendar', path: '/v3/crm', query: { tab: 'agenda' }, keywords: 'agenda schedule 日程 跟进提醒' },
-  { group: '客户 CRM', label: '商机', icon: 'lucide:briefcase', path: '/v3/crm', query: { tab: 'business' }, keywords: 'deal pipeline 商机 看板' },
   { group: '客户 CRM', label: '订单管理', icon: 'lucide:file-text', path: '/v3/crm', query: { tab: 'order' }, keywords: 'order 订单 订单管理 成交 成交订单 订单记录' },
-  { group: '客户 CRM', label: '邮件群发', icon: 'lucide:send', path: '/v3/crm', query: { tab: 'mail-batch' }, keywords: 'batch mail 群发 营销' },
   { group: '客户 CRM', label: '公海客户', icon: 'lucide:globe', path: '/v3/crm', query: { tab: 'pool' }, keywords: 'pool 公海 公海客户 客户公海 认领 回收' },
   { group: '客户 CRM', label: '客户查重', icon: 'lucide:search', path: '/v3/crm', query: { tab: 'pool', view: 'dedup' }, keywords: 'dedup 查重 去重 防撞单 撞单 碰单 客户查重' },
   { group: '客户 CRM', label: 'CRM 设置', icon: 'lucide:sliders-horizontal', path: '/v3/crm', query: { tab: 'settings' }, keywords: 'tag group 标签 分组 公海规则' },
@@ -42,7 +39,8 @@ export const COMMANDS: CommandItem[] = [
   { group: 'AI 助手', label: '转人工', icon: 'lucide:user-round', path: '/v3/agent', query: { tab: 'handoff' }, keywords: 'handoff 转人工 黑名单 工作时间' },
 
   { group: '管理与设置', label: '渠道管理', icon: 'lucide:link', path: '/v3/channel', keywords: 'channel inbox whatsapp mail linkedin facebook 渠道 收件箱' },
-  { group: '管理与设置', label: 'AI 接待设置', icon: 'lucide:settings', path: '/v3/settings', keywords: 'settings ai 大模型 回复模式' },
+  { group: '管理与设置', label: 'AI 接待设置', icon: 'lucide:settings', path: '/v3/agent', keywords: 'settings ai 大模型 回复模式' },
+  { group: '管理与设置', label: '需求产品选项', icon: 'lucide:package', path: '/v3/settings', query: { tab: 'demandProducts' }, keywords: 'product demand 需求产品 产品选项' },
   { group: '管理与设置', label: '成员管理', icon: 'lucide:users', path: '/v3/settings', query: { tab: 'members' }, keywords: 'members team 成员 业务员' },
   { group: '管理与设置', label: '云盘文件', icon: 'lucide:folder', path: '/v3/settings', query: { tab: 'cloud' }, keywords: 'cloud files 云盘 文件' },
   { group: '管理与设置', label: '邮件模板', icon: 'lucide:mail', path: '/v3/settings', query: { tab: 'emailTemplates' }, keywords: 'template 邮件模板' },

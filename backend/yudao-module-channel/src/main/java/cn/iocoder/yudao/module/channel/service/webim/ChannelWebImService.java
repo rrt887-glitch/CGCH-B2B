@@ -44,6 +44,25 @@ public class ChannelWebImService {
     @Resource
     private ChannelWaAccountMapper accountMapper;
     @Resource
+    private cn.iocoder.yudao.module.channel.service.tenant.ChannelTenantGuard channelTenantGuard;
+    @Resource
+    private org.springframework.data.redis.core.StringRedisTemplate stringRedisTemplate;
+
+    private void checkIpRateLimit(String action, int maxPerMinute) {
+        String ip = cn.iocoder.yudao.framework.common.util.servlet.ServletUtils.getClientIP();
+        if (StrUtil.isBlank(ip)) {
+            return;
+        }
+        String key = "cgch:webim:rl:" + action + ":" + ip;
+        Long count = stringRedisTemplate.opsForValue().increment(key);
+        if (count != null && count == 1L) {
+            stringRedisTemplate.expire(key, java.time.Duration.ofMinutes(1));
+        }
+        if (count != null && count > maxPerMinute) {
+            throw exception(AI_LLM_FAIL, "请求过于频繁，请稍后再试");
+        }
+    }
+    @Resource
     private ChannelWaConversationMapper conversationMapper;
     @Resource
     private ChannelWaMessageMapper messageMapper;
@@ -102,7 +121,7 @@ public class ChannelWebImService {
             throw exception(AI_LLM_FAIL, "站点不存在");
         }
         ChannelWaAccountDO a = TenantUtils.executeIgnore(() -> accountMapper.selectByPhoneNumberId(key));
-        if (a == null || !a.isWeb() || !Boolean.TRUE.equals(a.getEnabled())) {
+        if (a == null || !a.isWeb() || !Boolean.TRUE.equals(a.getEnabled()) || !channelTenantGuard.isActive(a.getTenantId())) {
             throw exception(AI_LLM_FAIL, "站点不存在或已停用");
         }
         if (StrUtil.isNotBlank(origin) && !"null".equals(origin) && !originAllowed(a.getDisplayPhone(), origin)) {
@@ -128,6 +147,7 @@ public class ChannelWebImService {
     }
 
     public VisitorMessage send(String key, String origin, String visitorId, String text, String page) {
+        checkIpRateLimit("send", 30);
         ChannelWaAccountDO a = site(key, origin);
         if (visitorId == null || !visitorId.matches(VISITOR_PATTERN)) {
             throw exception(AI_LLM_FAIL, "访客编号无效");
@@ -173,6 +193,7 @@ public class ChannelWebImService {
 
     /** 访客窗口轮询：返回编号大于 after 的消息，并把发给访客的消息标记为已读 */
     public List<VisitorMessage> messages(String key, String origin, String visitorId, Long after) {
+        checkIpRateLimit("poll", 120);
         ChannelWaAccountDO a = site(key, origin);
         if (visitorId == null || !visitorId.matches(VISITOR_PATTERN)) {
             return List.of();

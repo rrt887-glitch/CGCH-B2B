@@ -68,6 +68,8 @@ public class ChannelEvolutionService {
     private ChannelEvolutionProxyService proxyService;
     @Resource
     private cn.iocoder.yudao.module.channel.service.realtime.ChannelRealtimeService channelRealtimeService;
+    @Resource
+    private cn.iocoder.yudao.module.channel.service.tenant.ChannelTenantGuard channelTenantGuard;
 
     private ChannelOAuthProperties.Evolution cfg() {
         return channelOAuthProperties.getEvolution();
@@ -905,6 +907,9 @@ public class ChannelEvolutionService {
             if (!same(a.getAppSecret(), token)) {
                 log.warn("[handleWebhook][实例 {} 推送令牌不对]", instance);
                 return false;
+            }
+            if (!channelTenantGuard.isActive(a.getTenantId())) {
+                return true; // 租户已停用或已到期，静默忽略外部 Webhook，不再入库和触发 AI 回复
             }
             TenantUtils.execute(a.getTenantId(), () -> onAccountEvent(a, event, data));
             return true;

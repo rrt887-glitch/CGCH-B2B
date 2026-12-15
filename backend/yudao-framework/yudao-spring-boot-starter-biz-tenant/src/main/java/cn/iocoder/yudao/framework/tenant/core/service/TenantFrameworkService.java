@@ -23,4 +23,10 @@ public interface TenantFrameworkService {
      */
     void validTenant(Long id);
 
+    /**
+     * 主动失效指定租户的校验缓存（停用或调整到期时间后立即生效）
+     */
+    default void invalidate(Long id) {
+    }
+
 }

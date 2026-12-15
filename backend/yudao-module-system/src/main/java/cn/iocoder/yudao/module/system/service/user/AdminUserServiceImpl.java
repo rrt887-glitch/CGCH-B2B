@@ -714,6 +714,17 @@ public class AdminUserServiceImpl implements AdminUserService {
                 return;
             }
             if (existUser == null) {
+                try {
+                    tenantService.handleTenantInfo(tenant -> {
+                        long count = userMapper.selectCount();
+                        if (count >= tenant.getAccountCount()) {
+                            throw exception(USER_COUNT_MAX, tenant.getAccountCount());
+                        }
+                    });
+                } catch (ServiceException ex) {
+                    respVO.getFailureUsernames().put(importUser.getUsername(), ex.getMessage());
+                    return;
+                }
                 userMapper.insert(BeanUtils.toBean(importUser, AdminUserDO.class)
                         .setPassword(encodePassword(initPassword)).setPostIds(new HashSet<>())); // 设置默认密码及空岗位编号数组
                 respVO.getCreateUsernames().add(importUser.getUsername());

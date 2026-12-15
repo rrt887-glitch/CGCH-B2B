@@ -54,6 +54,8 @@ public class ChannelMailBatchService {
     @Resource
     private ChannelMailBatchMapper batchMapper;
     @Resource
+    private cn.iocoder.yudao.module.channel.service.tenant.ChannelTenantGuard channelTenantGuard;
+    @Resource
     private ChannelMailBatchItemMapper itemMapper;
     @Resource
     private ChannelMailMessageMapper mailMessageMapper;
@@ -234,6 +236,9 @@ public class ChannelMailBatchService {
     public void tick() {
         List<ChannelMailBatchDO> due = TenantUtils.executeIgnore(() -> batchMapper.selectDue(LocalDateTime.now(), 20));
         for (ChannelMailBatchDO b : due) {
+            if (!channelTenantGuard.isActive(b.getTenantId())) {
+                continue;
+            }
             try {
                 TenantUtils.execute(b.getTenantId(), () -> sendNext(b));
             } catch (Exception e) {

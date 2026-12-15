@@ -78,7 +78,9 @@ const FEATURES = [
             <component :is="Component" :key="route.fullPath" class="w-full" />
           </KeepAlive>
         </RouterView>
-        <div class="cg-auth__hint">连续输错 5 次将锁定 15 分钟</div>
+        <div class="cg-auth__hint">
+          连续输错 5 次将锁定 15 分钟 · 忘记密码请联系本公司管理员或平台客服
+        </div>
       </section>
     </main>
 

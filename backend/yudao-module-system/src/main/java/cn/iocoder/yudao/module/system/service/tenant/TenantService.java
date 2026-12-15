@@ -82,6 +82,14 @@ public interface TenantService {
     PageResult<TenantConsoleRespVO> getTenantConsolePage(TenantPageReqVO pageReqVO);
 
     /**
+     * 重置指定租户管理员的登录密码（平台售后使用）
+     *
+     * @param id       租户编号
+     * @param password 新密码
+     */
+    void resetTenantAdminPassword(Long id, String password);
+
+    /**
      * 获得名字对应的租户
      *
      * @param name 租户名

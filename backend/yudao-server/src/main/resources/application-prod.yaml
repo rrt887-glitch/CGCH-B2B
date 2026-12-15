@@ -293,6 +293,8 @@ justauth:
 --- #################### 生产环境安全设置 ####################
 springdoc:
   api-docs:
+    enabled: false
+  swagger-ui:
     enabled: false # 关闭接口文档
 knife4j:
   enable: false

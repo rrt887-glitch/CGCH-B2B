@@ -24,12 +24,17 @@ public class AiFollowUpScheduler {
     private ChannelAiConfigMapper channelAiConfigMapper;
     @Resource
     private ChannelAiService channelAiService;
+    @Resource
+    private cn.iocoder.yudao.module.channel.service.tenant.ChannelTenantGuard channelTenantGuard;
 
     @Scheduled(initialDelayString = "${cgch.ai.follow-up-interval-ms:1800000}", fixedDelayString = "${cgch.ai.follow-up-interval-ms:1800000}")
     public void run() {
         List<ChannelAiConfigDO> configs = TenantUtils.executeIgnore(() -> channelAiConfigMapper.selectList(
                 new LambdaQueryWrapperX<ChannelAiConfigDO>().like(ChannelAiConfigDO::getSkillsJson, "\"followUp\":true")));
         for (ChannelAiConfigDO c : configs) {
+            if (!channelTenantGuard.isActive(c.getTenantId())) {
+                continue;
+            }
             try {
                 TenantUtils.execute(c.getTenantId(), () -> {
                     int n = channelAiService.runFollowUps();

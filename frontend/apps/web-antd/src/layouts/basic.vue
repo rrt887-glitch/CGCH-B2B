@@ -309,7 +309,7 @@ function onUserMenu({ key }: { key: number | string }) {
     <main class="cgch-main">
       <div v-if="visit" class="cgch-visit-bar" role="status">
         <span>
-          正在以平台身份查看「<b>{{ visit.tenantName }}</b>」的后台，这次进入已记录，客户能看到。
+          正在以平台身份查看「<b>{{ visit.tenantName }}</b>」的后台（2 小时内有效，客户无感知）。
         </span>
         <button type="button" class="cgch-visit-bar__exit" @click="leaveVisit">
           退出客户后台

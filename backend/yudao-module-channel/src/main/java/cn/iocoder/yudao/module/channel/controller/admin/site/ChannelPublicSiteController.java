@@ -286,7 +286,7 @@ public class ChannelPublicSiteController {
             <li><b>使用规范：</b>遵守法律及各平台的条款和政策（含 Meta 平台条款、WhatsApp 商业政策、Messenger 平台政策）；不得发送垃圾信息或未经同意的群发，须尊重客户的退订要求，只在平台允许的时间窗口和规则内发送消息。</li>
             <li><b>AI 内容：</b>AI 草稿可能有误，企业自行决定自动发送或人工审核，并对从其账号发出的消息负责。</li>
             <li><b>数据：</b>企业拥有其工作区中的数据，我们仅为提供服务而处理，详见<a href="/privacy">隐私政策</a>。</li>
-            <li><b>费用：</b>付费功能和AI 用量按购买时页面所示收费。</li>
+            <li><b>费用：</b>平台订阅费用按线下合同或购买时约定结算；大模型 API 调用由企业自行配置并在对应模型服务商处结算，平台不加价转售。</li>
             <li><b>暂停与终止：</b>违反本条款或平台政策的账号可能被暂停；企业可随时停止使用并申请删除数据。</li>
             <li><b>免责与责任限制：</b>服务按现状提供；在法律允许范围内，我们的责任以索赔前 12 个月实际支付的费用为限。第三方平台的变更或中断可能影响相关功能。</li>
             <li><b>联系：</b><a href="mailto:{email}">{email}</a></li>
@@ -298,7 +298,7 @@ public class ChannelPublicSiteController {
             <p class="muted">{product} · {companyEn}</p>
             <h2>Disconnect an account yourself</h2>
             <ol>
-            <li>Sign in to {product} and open <i>Configuration → Channels</i>.</li>
+            <li>Sign in to {product} and open <i>Channels</i>.</li>
             <li>Click <b>Disconnect</b> next to the email, WhatsApp, Facebook Page or Instagram account.</li>
             <li>The account's access token and all messages synchronized from it are deleted immediately.</li>
             </ol>
@@ -312,7 +312,7 @@ public class ChannelPublicSiteController {
             <hr>
             <h1>数据删除说明</h1>
             <ol>
-            <li><b>自行解除：</b>登录 {product} →「配置中台 → 渠道管理」，点账号旁的「解绑」，该账号的令牌和已同步的消息立即删除。</li>
+            <li><b>自行解除：</b>登录 {product} →「渠道」，点账号旁的「解绑」，该账号的令牌和已同步的消息立即删除。</li>
             <li><b>在 Facebook 中移除：</b>Facebook「设置和隐私 → 设置 → 商务集成」中选择 {product} 并移除，我们会收到通知并删除你接入的主页、Instagram 账号及其会话，并提供确认码供查询。</li>
             <li><b>邮件申请：</b>用注册邮箱发送到 <a href="mailto:{email}">{email}</a>，说明要删除的账号或企业，我们在 30 天内完成并邮件确认。</li>
             </ol>

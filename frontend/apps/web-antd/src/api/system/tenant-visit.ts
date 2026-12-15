@@ -39,6 +39,10 @@ export const createTenant = (data: any) => requestClient.post<number>('/system/t
 /** 修改客户：账号数、到期时间、套餐、启用 / 停用 */
 export const updateTenant = (data: any) => requestClient.put('/system/tenant/update', data, PLATFORM);
 
+/** 重置客户管理员密码（平台售后使用） */
+export const resetTenantAdminPassword = (id: number, password: string) =>
+  requestClient.put('/system/tenant/reset-admin-password', { id, password }, PLATFORM);
+
 /** 删除客户（软删除：客户从此不能登录、不再出现在列表；业务数据仍保留在库里） */
 export const deleteTenant = (id: number) => requestClient.delete(`/system/tenant/delete?id=${id}`, PLATFORM);
 

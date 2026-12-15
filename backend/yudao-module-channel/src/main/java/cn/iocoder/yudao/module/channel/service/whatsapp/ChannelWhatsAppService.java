@@ -71,6 +71,8 @@ public class ChannelWhatsAppService {
     @Resource
     private ChannelWaAccountMapper accountMapper;
     @Resource
+    private cn.iocoder.yudao.module.channel.service.tenant.ChannelTenantGuard channelTenantGuard;
+    @Resource
     private ChannelWaConversationMapper conversationMapper;
     @Resource
     private cn.iocoder.yudao.module.channel.dal.mysql.whatsapp.ChannelWaConversationEventMapper conversationEventMapper;
@@ -398,6 +400,9 @@ public class ChannelWhatsAppService {
             }
             return true;
         }
+        if (!channelTenantGuard.isActive(a.getTenantId())) {
+            return true; // 租户已停用或已到期，忽略外部 Webhook
+        }
         TenantUtils.execute(a.getTenantId(), () -> {
             for (JsonNode entry : root.path("entry")) {
                 for (JsonNode change : entry.path("changes")) {
@@ -494,6 +499,9 @@ public class ChannelWhatsAppService {
                 if (a == null || !a.isWhatsApp() || !Boolean.TRUE.equals(a.getEnabled())) {
                     continue;
                 }
+                if (!channelTenantGuard.isActive(a.getTenantId())) {
+                    continue;
+                }
                 TenantUtils.execute(a.getTenantId(), () -> {
                     processWaChange(a, change.path("field").asText("messages"), value);
                     accountMapper.updateById(new ChannelWaAccountDO().setId(a.getId()).setLastWebhookTime(LocalDateTime.now()));
@@ -505,6 +513,9 @@ public class ChannelWhatsAppService {
     // ==================== Messenger / Instagram 推送 ====================
 
     private void handleMessagingEntry(ChannelWaAccountDO a, JsonNode entry) {
+        if (!channelTenantGuard.isActive(a.getTenantId())) {
+            return;
+        }
         TenantUtils.execute(a.getTenantId(), () -> {
             for (JsonNode ev : entry.path("messaging")) {
                 try {

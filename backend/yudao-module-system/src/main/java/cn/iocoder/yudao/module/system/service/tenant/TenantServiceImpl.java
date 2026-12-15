@@ -84,11 +84,18 @@ public class TenantServiceImpl implements TenantService {
     private PermissionService permissionService;
     @Resource
     private ApplicationEventPublisher applicationEventPublisher;
+    @Resource
+    @Lazy
+    private cn.iocoder.yudao.framework.tenant.core.service.TenantFrameworkService tenantFrameworkService;
 
     @Override
     public List<Long> getTenantIdList() {
+        // 仅返回启用且未过期的租户，保证 @TenantJob 定时任务自动跳过已停用/已到期租户
         List<TenantDO> tenants = tenantMapper.selectList();
-        return CollectionUtils.convertList(tenants, TenantDO::getId);
+        return tenants.stream()
+                .filter(t -> CommonStatusEnum.isEnable(t.getStatus()) && !DateUtils.isExpired(t.getExpireTime()))
+                .map(TenantDO::getId)
+                .toList();
     }
 
     @Override
@@ -241,10 +248,23 @@ public class TenantServiceImpl implements TenantService {
         // 更新租户
         TenantDO updateObj = BeanUtils.toBean(updateReqVO, TenantDO.class);
         tenantMapper.updateById(updateObj);
+        // 立即失效租户状态缓存，避免停用/调早到期时间后仍有 1 分钟放行窗口
+        if (tenantFrameworkService != null) {
+            tenantFrameworkService.invalidate(tenant.getId());
+        }
         // 如果套餐发生变化，则修改其角色的权限
         if (ObjectUtil.notEqual(tenant.getPackageId(), updateReqVO.getPackageId())) {
             updateTenantRoleMenu(tenant.getId(), tenantPackage.getMenuIds());
         }
+    }
+
+    @Override
+    public void resetTenantAdminPassword(Long id, String password) {
+        TenantDO tenant = validateUpdateTenant(id);
+        if (tenant.getContactUserId() == null) {
+            throw exception(TENANT_NOT_EXISTS);
+        }
+        TenantUtils.execute(tenant.getId(), () -> userService.updateUserPassword(tenant.getContactUserId(), password));
     }
 
     private void validTenantNameDuplicate(String name, Long id) {

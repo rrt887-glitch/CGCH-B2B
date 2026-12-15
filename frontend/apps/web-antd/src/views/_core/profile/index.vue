@@ -21,7 +21,6 @@ const activeName = ref('basicInfo');
 const TABS = [
   { label: '基本设置', value: 'basicInfo' },
   { label: '密码设置', value: 'resetPwd' },
-  { label: '社交绑定', value: 'userSocial' },
 ];
 
 /** 加载个人信息 */

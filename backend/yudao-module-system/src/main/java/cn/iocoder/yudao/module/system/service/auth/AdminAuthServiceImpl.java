@@ -288,6 +288,9 @@ public class AdminAuthServiceImpl implements AdminAuthService {
     @Override
     public AuthLoginRespVO refreshToken(String refreshToken) {
         OAuth2AccessTokenDO accessTokenDO = oauth2TokenService.refreshAccessToken(refreshToken, OAuth2ClientConstants.CLIENT_ID_DEFAULT);
+        if (accessTokenDO != null && accessTokenDO.getTenantId() != null) {
+            tenantService.validTenant(accessTokenDO.getTenantId());
+        }
         return BeanUtils.toBean(accessTokenDO, AuthLoginRespVO.class);
     }
 

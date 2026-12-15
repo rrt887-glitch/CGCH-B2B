@@ -53,6 +53,8 @@ public class ChannelSocialService {
     @Resource
     private ChannelWaAccountMapper channelWaAccountMapper;
     @Resource
+    private cn.iocoder.yudao.module.channel.service.tenant.ChannelTenantGuard channelTenantGuard;
+    @Resource
     private ChannelWaConversationMapper channelWaConversationMapper;
     @Resource
     private ChannelWaMessageMapper channelWaMessageMapper;
@@ -202,6 +204,9 @@ public class ChannelSocialService {
                         .eq(ChannelWaAccountDO::getEnabled, true)));
         int n = 0;
         for (ChannelWaAccountDO a : accounts) {
+            if (!channelTenantGuard.isActive(a.getTenantId())) {
+                continue;
+            }
             try {
                 n += TenantUtils.execute(a.getTenantId(), () -> poll(a));
             } catch (Exception e) {

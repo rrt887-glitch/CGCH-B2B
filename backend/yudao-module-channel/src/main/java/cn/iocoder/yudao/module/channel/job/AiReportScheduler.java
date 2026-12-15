@@ -28,13 +28,15 @@ public class AiReportScheduler {
     private ChannelAiConfigMapper channelAiConfigMapper;
     @Resource
     private ChannelAiReportService channelAiReportService;
+    @Resource
+    private cn.iocoder.yudao.module.channel.service.tenant.ChannelTenantGuard channelTenantGuard;
 
     @Scheduled(cron = "${cgch.ai.report-cron:0 30 7 * * ?}")
     public void run() {
         LocalDate yesterday = LocalDate.now().minusDays(1);
         List<ChannelAiConfigDO> configs = TenantUtils.executeIgnore(() -> channelAiConfigMapper.selectList());
         for (ChannelAiConfigDO cfg : configs) {
-            if (!Boolean.TRUE.equals(cfg.getReportAuto())) {
+            if (!Boolean.TRUE.equals(cfg.getReportAuto()) || !channelTenantGuard.isActive(cfg.getTenantId())) {
                 continue;
             }
             try {

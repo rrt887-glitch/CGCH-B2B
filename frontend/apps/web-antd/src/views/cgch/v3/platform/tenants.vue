@@ -24,6 +24,7 @@ import {
   getEvolutionProxy,
   getTenantConsolePage,
   getTenantPackageSimpleList,
+  resetTenantAdminPassword,
   saveEvolutionProxy,
   testEvolutionProxy,
   updateTenant,
@@ -43,6 +44,7 @@ const rows = ref<TenantConsoleRow[]>([]);
 const total = ref(0);
 const page = reactive({ no: 1, size: 20 });
 const keyword = ref('');
+const statusFilter = ref<number | undefined>();
 const loading = ref(false);
 const packages = ref<{ id: number; name: string }[]>([]);
 // 到期提醒：30 天内到期（未到期）的客户数，以及当前是否只看即将到期
@@ -53,11 +55,67 @@ const EXPIRING_DAYS = 30;
 async function load() {
   loading.value = true;
   try {
-    const r = await getTenantConsolePage({ pageNo: page.no, pageSize: page.size, name: keyword.value.trim() || undefined, expiringDays: expiringDays.value });
+    const r = await getTenantConsolePage({
+      pageNo: page.no,
+      pageSize: page.size,
+      name: keyword.value.trim() || undefined,
+      status: statusFilter.value,
+      expiringDays: expiringDays.value,
+    });
     rows.value = r.list ?? [];
     total.value = r.total ?? 0;
   } finally {
     loading.value = false;
+  }
+}
+
+/** 线下快捷续费：以「当前到期日与今天的较晚者」为基准顺延 */
+function quickExtend(months: number) {
+  const base =
+    form.expire && form.expire.isAfter(dayjs()) ? form.expire : dayjs();
+  form.expire = base.add(months, 'month');
+}
+
+// ===== 重置客户管理员密码（平台售后） =====
+const resetPwdOpen = ref(false);
+const resetPwdRow = ref<TenantConsoleRow | null>(null);
+const resetPwdText = ref('');
+const resetPwdSaving = ref(false);
+
+function genStrongPassword() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+  let out = 'Cg';
+  for (let i = 0; i < 8; i++) {
+    out += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return `${out}9`;
+}
+
+function openResetPwd(row: TenantConsoleRow) {
+  resetPwdRow.value = row;
+  resetPwdText.value = genStrongPassword();
+  resetPwdOpen.value = true;
+}
+
+async function doResetPwd() {
+  if (!resetPwdRow.value) return;
+  const pwd = resetPwdText.value.trim();
+  if (!isStrongPassword(pwd)) {
+    message.warning(PASSWORD_TIP);
+    return;
+  }
+  resetPwdSaving.value = true;
+  try {
+    await resetTenantAdminPassword(resetPwdRow.value.id, pwd);
+    try {
+      await navigator.clipboard?.writeText(pwd);
+      message.success(`已重置「${resetPwdRow.value.name}」管理员密码，新密码已复制到剪贴板`);
+    } catch {
+      message.success(`已重置「${resetPwdRow.value.name}」管理员密码`);
+    }
+    resetPwdOpen.value = false;
+  } finally {
+    resetPwdSaving.value = false;
   }
 }
 
@@ -324,7 +382,7 @@ const columns = [
   { title: '套餐', dataIndex: 'packageName', width: 140 },
   { title: '到期', dataIndex: 'expireTime', width: 130 },
   { title: '启用', dataIndex: 'status', width: 80 },
-  { title: '操作', key: 'actions', width: 240 },
+  { title: '操作', key: 'actions', width: 290 },
 ];
 
 onMounted(async () => {
@@ -343,6 +401,14 @@ onMounted(async () => {
         </p>
       </div>
       <Input.Search v-model:value="keyword" allow-clear placeholder="搜索客户名称" class="w-full sm:w-56" @search="page.no = 1; load()" />
+      <Select
+        v-model:value="statusFilter"
+        allow-clear
+        placeholder="全部状态"
+        class="w-28"
+        :options="[{ label: '启用中', value: 0 }, { label: '已停用', value: 1 }]"
+        @change="page.no = 1; load()"
+      />
       <Button :type="expiringDays ? 'primary' : 'default'" @click="toggleExpiringSoon">{{ EXPIRING_DAYS }} 天内到期<template v-if="expiringSoonTotal">（{{ expiringSoonTotal }}）</template></Button>
       <Button type="primary" @click="openForm()">开户</Button>
     </div>
@@ -390,8 +456,9 @@ onMounted(async () => {
         </template>
         <template v-else-if="column.key === 'actions'">
           <div v-if="!record.platform" class="flex flex-wrap gap-1">
-            <Button type="link" size="small" @click="openForm(record)">修改</Button>
+            <Button type="link" size="small" @click="openForm(record)">修改/续费</Button>
             <Button type="link" size="small" :disabled="record.status !== 0" @click="openEnter(record)">进入后台</Button>
+            <Button type="link" size="small" @click="openResetPwd(record as any)">重置密码</Button>
             <Button type="link" size="small" @click="openProxy(record)">出口代理</Button>
             <Button type="link" size="small" danger @click="openDelete(record)">删除</Button>
           </div>
@@ -415,7 +482,14 @@ onMounted(async () => {
         </template>
         <div class="grid grid-cols-2 gap-3">
           <FormItem label="账号数（含管理员）" required><InputNumber v-model:value="form.accountCount" :min="1" :max="9999" class="w-full" /></FormItem>
-          <FormItem label="到期时间" required><DatePicker v-model:value="form.expire" class="w-full" :allow-clear="false" /></FormItem>
+          <FormItem label="到期时间" required>
+            <DatePicker v-model:value="form.expire" class="w-full" :allow-clear="false" />
+            <div class="mt-1.5 flex flex-wrap gap-1.5">
+              <Button size="small" @click="quickExtend(1)">+1个月</Button>
+              <Button size="small" @click="quickExtend(3)">+3个月</Button>
+              <Button size="small" @click="quickExtend(12)">+1年</Button>
+            </div>
+          </FormItem>
         </div>
         <FormItem label="套餐" required>
           <Select v-model:value="form.packageId" :options="packages.map((p) => ({ label: p.name, value: p.id }))" />
@@ -423,6 +497,26 @@ onMounted(async () => {
       </Form>
     </Modal>
 
+
+    <Modal
+      v-model:open="resetPwdOpen"
+      :title="`重置管理员密码 · ${resetPwdRow?.name || ''}`"
+      :confirm-loading="resetPwdSaving"
+      ok-text="确认重置并复制"
+      @ok="doResetPwd"
+    >
+      <Form layout="vertical" class="mt-3">
+        <FormItem label="管理员登录账号">
+          <Input :value="resetPwdRow?.adminUsername || '—'" disabled />
+        </FormItem>
+        <FormItem label="新密码" required :extra="PASSWORD_TIP">
+          <div class="flex gap-2">
+            <Input v-model:value="resetPwdText" :maxlength="64" placeholder="输入或随机生成新密码" />
+            <Button @click="resetPwdText = genStrongPassword()">随机生成</Button>
+          </div>
+        </FormItem>
+      </Form>
+    </Modal>
 
     <Modal v-model:open="delOpen" :title="`删除客户「${delRow?.name}」`" :confirm-loading="deleting"
            ok-text="确认删除" ok-type="danger" @ok="doDelete">

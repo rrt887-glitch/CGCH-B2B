@@ -96,6 +96,16 @@ public class TenantController {
         return success(true);
     }
 
+    public record ResetAdminPwdReq(Long id, String password) {}
+
+    @PutMapping("/reset-admin-password")
+    @Operation(summary = "重置租户管理员登录密码（平台售后使用）")
+    @PreAuthorize("@ss.hasPermission('system:tenant:update')")
+    public CommonResult<Boolean> resetTenantAdminPassword(@RequestBody ResetAdminPwdReq req) {
+        tenantService.resetTenantAdminPassword(req == null ? null : req.id(), req == null ? null : req.password());
+        return success(true);
+    }
+
     @DeleteMapping("/delete")
     @Operation(summary = "删除租户")
     @Parameter(name = "id", description = "编号", required = true, example = "1024")

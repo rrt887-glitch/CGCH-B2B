@@ -71,7 +71,7 @@ const routes: RouteRecordRaw[] = [
         name: 'CgchV3PlatformTenants',
         path: 'platform/tenants',
         component: () => import('#/views/cgch/v3/platform/tenants.vue'),
-        meta: { title: '客户管理' },
+        meta: { title: '客户管理', authority: ['system:tenant:query'] },
       },
     ],
   },

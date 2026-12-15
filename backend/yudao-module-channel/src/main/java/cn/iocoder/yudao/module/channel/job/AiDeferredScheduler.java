@@ -28,11 +28,16 @@ public class AiDeferredScheduler {
     private cn.iocoder.yudao.module.channel.service.notify.ChannelNotifyService channelNotifyService;
     @Resource
     private cn.iocoder.yudao.module.channel.service.worktime.ChannelWorkTimeService channelWorkTimeService;
+    @Resource
+    private cn.iocoder.yudao.module.channel.service.tenant.ChannelTenantGuard channelTenantGuard;
 
     @Scheduled(initialDelayString = "${cgch.ai.deferred-interval-ms:20000}", fixedDelayString = "${cgch.ai.deferred-interval-ms:20000}")
     public void run() {
         List<ChannelAiDeferredDO> due = TenantUtils.executeIgnore(() -> channelAiDeferredMapper.selectDue(LocalDateTime.now(), 100));
         for (ChannelAiDeferredDO d : due) {
+            if (!channelTenantGuard.isActive(d.getTenantId())) {
+                continue;
+            }
             try {
                 TenantUtils.execute(d.getTenantId(), () -> {
                     if (!channelAiDeferredMapper.finish(d.getId(), ChannelAiDeferredDO.STATUS_PROCESSING)) {

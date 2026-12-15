@@ -67,6 +67,8 @@ public class ChannelSocialApiService {
     private ApplicationEventPublisher eventPublisher;
     @Resource
     private TenantService tenantService;
+    @Resource
+    private cn.iocoder.yudao.module.channel.service.tenant.ChannelTenantGuard channelTenantGuard;
 
     public boolean enabled() {
         return props.ready();
@@ -381,6 +383,9 @@ public class ChannelSocialApiService {
         String authorName = StrUtil.blankToDefault(author.path("name").asText(null), author.path("username").asText(null));
         LocalDateTime time = parseTime(d.path("received_at").asText(""));
 
+        if (!channelTenantGuard.isActive(acc.getTenantId())) {
+            return; // 租户已停用或已到期，忽略外部消息推送
+        }
         TenantUtils.execute(acc.getTenantId(), () -> {
             ChannelWaConversationDO conv = StrUtil.isBlank(conversationId) ? null
                     : conversationMapper.selectListByAccountIdAndProviderChatId(acc.getId(), conversationId)
@@ -472,6 +477,9 @@ public class ChannelSocialApiService {
         String waId = "tt_" + authorId;
         LocalDateTime time = parseTime(d.path("received_at").asText(""));
 
+        if (!channelTenantGuard.isActive(acc.getTenantId())) {
+            return; // 租户已停用或已到期，忽略外部消息推送
+        }
         TenantUtils.execute(acc.getTenantId(), () -> {
             ChannelWaConversationDO conv = conversationMapper.selectByAccountIdAndWaId(acc.getId(), waId);
             if (conv == null) {

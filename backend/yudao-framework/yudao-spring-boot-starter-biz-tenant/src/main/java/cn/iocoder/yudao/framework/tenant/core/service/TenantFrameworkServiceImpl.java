@@ -70,4 +70,14 @@ public class TenantFrameworkServiceImpl implements TenantFrameworkService {
         }
     }
 
+    @Override
+    public void invalidate(Long id) {
+        if (id != null) {
+            validTenantCache.invalidate(id);
+        } else {
+            validTenantCache.invalidateAll();
+        }
+        getTenantIdsCache.invalidateAll();
+    }
+
 }
