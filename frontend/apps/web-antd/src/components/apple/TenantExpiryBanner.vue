@@ -6,13 +6,15 @@
  * - 支持关闭（按「租户 + 当日日期」记住，当天不再打扰，次日自动重新弹出）
  * - 点击「扫码续费」弹出客服微信二维码与微信号 Dove1038（支持一键复制）
  */
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import { IconifyIcon } from '@vben/icons';
 import { useAccessStore, useUserStore } from '@vben/stores';
 
 import { Button, message, Modal } from 'ant-design-vue';
 import dayjs from 'dayjs';
+
+import { toDate } from '#/utils/datetime';
 
 const props = defineProps<{
   /** 平台「进入客户后台」排查态时隐藏，避免打扰平台运营 */
@@ -45,18 +47,16 @@ function syncDismissed() {
 const rawExpireTime = computed(() => (userStore.userInfo as any)?.tenantExpireTime);
 const isPlatformTenant = computed(() => Boolean((userStore.userInfo as any)?.tenantPlatform));
 
+const expireDate = computed(() => toDate(rawExpireTime.value));
+
 const daysLeft = computed<number | null>(() => {
-  if (!rawExpireTime.value) return null;
-  const exp = dayjs(rawExpireTime.value);
-  if (!exp.isValid()) return null;
-  return exp.endOf('day').diff(dayjs(nowTick.value).endOf('day'), 'day');
+  if (!expireDate.value) return null;
+  return expireDate.value.endOf('day').diff(dayjs(nowTick.value).endOf('day'), 'day');
 });
 
-const expireDateText = computed(() => {
-  if (!rawExpireTime.value) return '';
-  const exp = dayjs(rawExpireTime.value);
-  return exp.isValid() ? exp.format('YYYY-MM-DD') : '';
-});
+const expireDateText = computed(() =>
+  expireDate.value ? expireDate.value.format('YYYY-MM-DD') : '',
+);
 
 const visible = computed(() => {
   if (props.isPlatformVisit || isPlatformTenant.value) return false;
@@ -99,8 +99,9 @@ async function copyWechat() {
   }
 }
 
+watch(storageKey, syncDismissed, { immediate: true });
+
 onMounted(() => {
-  syncDismissed();
   tickTimer = setInterval(() => {
     nowTick.value = Date.now();
   }, 60_000);

@@ -45,6 +45,11 @@ public class ChannelTenantCleanupService {
         if (tenantId == null) {
             return new CleanupResult(0, false, 0);
         }
+        TenantDO tenant = TenantUtils.executeIgnore(() -> tenantMapper.selectById(tenantId));
+        if (tenant != null && TenantDO.PACKAGE_ID_SYSTEM.equals(tenant.getPackageId())) {
+            log.warn("[releaseTenantChannels][拒绝释放平台内置租户 {} 的渠道资源]", tenantId);
+            return new CleanupResult(0, false, 0);
+        }
         ChannelSocialApiService.ReleaseResult social = channelSocialApiService.releaseTenantResources(tenantId);
         int evo = channelEvolutionService.releaseTenantInstances(tenantId);
         if (social.accounts() > 0 || social.brandDeleted() || evo > 0) {
