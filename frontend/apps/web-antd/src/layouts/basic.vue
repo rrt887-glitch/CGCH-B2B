@@ -14,6 +14,7 @@ import { Avatar, Dropdown, Menu, MenuItem, Tooltip } from 'ant-design-vue';
 
 import { exitTenant } from '#/api/system/tenant-visit';
 import { ApCommandPalette } from '#/components/apple';
+import TenantExpiryBanner from '#/components/apple/TenantExpiryBanner.vue';
 import { router } from '#/router';
 import { useAuthStore } from '#/store';
 import { useSlidingIndicator } from '#/utils/motion';
@@ -315,6 +316,7 @@ function onUserMenu({ key }: { key: number | string }) {
           退出客户后台
         </button>
       </div>
+      <TenantExpiryBanner :is-platform-visit="!!visit" />
       <RouterView v-slot="{ Component, route: r }">
         <div v-if="Component" class="cgch-view">
           <!-- 核心板块（看板/会话/CRM/邮件/设置）缓存：切换 tab 不再整页重建、不重复拉数据、不丢草稿 -->

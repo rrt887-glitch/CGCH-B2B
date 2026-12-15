@@ -71,6 +71,8 @@ public class AuthController {
 
     @Resource
     private SecurityProperties securityProperties;
+    @Resource
+    private cn.iocoder.yudao.module.system.service.tenant.TenantService tenantService;
 
     @PostMapping("/login")
     @PermitAll
@@ -110,12 +112,14 @@ public class AuthController {
             return success(null);
         }
         Set<Long> roleIds = permissionService.getUserRoleIdListByUserId(userId);
+        Long tenantId = cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder.getTenantId();
         if (CollUtil.isEmpty(roleIds)) {
-            return success(AuthConvert.INSTANCE.convert(user, Collections.emptyList(), Collections.emptyList()));
+            AuthPermissionInfoRespVO empty = AuthConvert.INSTANCE.convert(user, Collections.emptyList(), Collections.emptyList());
+            attachTenantExpiry(empty, tenantId);
+            return success(empty);
         }
 
         // 缓存菜单树，但使用当前角色分配作为缓存键，不复用旧角色对应的菜单。
-        Long tenantId = cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder.getTenantId();
         String cacheKey = tenantId + ":" + userId + ":" + new TreeSet<>(roleIds);
         Cache cache = null;
         try {
@@ -125,6 +129,7 @@ public class AuthController {
                 AuthPermissionInfoRespVO cachedVo = JsonUtils.parseObject(cached, AuthPermissionInfoRespVO.class);
                 if (cachedVo != null) {
                     cachedVo.setUser(BeanUtils.toBean(user, AuthPermissionInfoRespVO.UserVO.class));
+                    attachTenantExpiry(cachedVo, tenantId);
                     return success(cachedVo);
                 }
             }
@@ -144,7 +149,25 @@ public class AuthController {
                 log.warn("[getPermissionInfo][写缓存失败] {}", e.getMessage());
             }
         }
+        attachTenantExpiry(result, tenantId);
         return success(result);
+    }
+
+    /** 实时附加租户到期时间与平台标识（不依赖菜单快照缓存，续费改到期日后刷新即刻消失） */
+    private void attachTenantExpiry(AuthPermissionInfoRespVO resp, Long tenantId) {
+        if (resp == null || resp.getUser() == null || tenantId == null) {
+            return;
+        }
+        try {
+            cn.iocoder.yudao.module.system.dal.dataobject.tenant.TenantDO tenant = tenantService.getTenant(tenantId);
+            if (tenant != null) {
+                resp.getUser().setTenantExpireTime(tenant.getExpireTime());
+                resp.getUser().setTenantPlatform(
+                        cn.iocoder.yudao.module.system.dal.dataobject.tenant.TenantDO.PACKAGE_ID_SYSTEM.equals(tenant.getPackageId()));
+            }
+        } catch (Exception e) {
+            log.debug("[attachTenantExpiry][读取租户 {} 到期时间失败] {}", tenantId, e.getMessage());
+        }
     }
 
     @PostMapping("/register")

@@ -53,6 +53,12 @@ public class AuthPermissionInfoRespVO {
         @Schema(description = "用户邮箱", example = "yudao@iocoder.cn")
         private String email;
 
+        @Schema(description = "所属租户到期时间（用于前端 30 天内顶部倒计时续费提醒）")
+        private java.time.LocalDateTime tenantExpireTime;
+
+        @Schema(description = "是否为平台内置租户")
+        private Boolean tenantPlatform;
+
     }
 
     @Schema(description = "管理后台 - 登录用户的菜单信息 Response VO")
