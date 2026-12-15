@@ -12,6 +12,7 @@ import {
   computed,
   defineAsyncComponent,
   h,
+  nextTick,
   onActivated,
   onBeforeUnmount,
   onDeactivated,
@@ -33,6 +34,7 @@ import { useUserStore } from '@vben/stores';
 
 import {
   AutoComplete,
+  Checkbox,
   DatePicker,
   Drawer,
   Empty,
@@ -59,10 +61,13 @@ import { getCluePage } from '#/api/crm/clue';
 import {
   createCustomer,
   exportCustomer,
+  exportImportFailureExcel,
+  getCustomerListPref,
   getCustomerPage,
   importCustomer,
   importCustomerTemplate,
   putCustomerPool,
+  saveCustomerListPref,
   transferCustomer,
   updateCustomer,
   updateCustomerStage,
@@ -94,11 +99,21 @@ const CustomerDrawer = defineAsyncComponent({
   loader: () => import('./customer-drawer.vue'),
   delay: 120,
 });
+import type { CustomerColumnPrefs } from './table-columns';
+import type { CrmCustomerImportFailure } from '#/api/crm/customer';
 import {
   COMPACT_BREAKPOINT,
+  CUSTOMER_COLUMN_DEFS,
   customerTableColumns,
   customerTableScrollWidth,
+  defaultCustomerColumnPrefs,
+  isLockedColumn,
+  moveCustomerColumn,
+  normalizeCustomerColumnPrefs,
+  setCustomerColumnWidth,
+  shiftCustomerColumn,
   shouldOpenCustomerOnRowClick,
+  toggleCustomerColumnHidden,
 } from './table-columns';
 import { findDuplicateCustomers, isValidEmail, isValidPhone } from './customer-input';
 import {
@@ -338,8 +353,18 @@ const transferring = ref(false);
 const importOpen = ref(false);
 const importFile = ref<File>();
 const importFileList = ref<any[]>([]);
-const importUpdate = ref(false);
 const importing = ref(false);
+
+// 导入结果弹窗（成功 / 重复 / 格式错误 + 失败明细下载）
+const importResultOpen = ref(false);
+const importResult = ref<{
+  duplicate: number;
+  failures: CrmCustomerImportFailure[];
+  formatError: number;
+  success: number;
+  total: number;
+}>({ duplicate: 0, failures: [], formatError: 0, success: 0, total: 0 });
+const failureDownloading = ref(false);
 
 // 新建外贸客户弹窗（与标准 20 列字段对齐）
 const createOpen = ref(false);
@@ -1379,53 +1404,54 @@ async function handleDoImport() {
     message.warning('请先选择 Excel 文件');
     return;
   }
+  if (importing.value) return;
   importing.value = true;
   try {
     const result: any = await importCustomer({
       file: importFile.value,
-      updateSupport: importUpdate.value,
+      updateSupport: false,
       ownerUserId: userStore.userInfo?.id ?? 1,
     } as any);
-    const created = result?.createCustomerNames?.length || 0;
-    const updated = result?.updateCustomerNames?.length || 0;
-    const failures = Object.entries(
-      result?.failureCustomerNames || {},
-    ) as [string, string][];
+    const failures: CrmCustomerImportFailure[] = result?.failures || [];
+    const success = Number(result?.successCount ?? result?.createCustomerNames?.length ?? 0);
+    importResult.value = {
+      total: Number(result?.totalCount ?? success + failures.length),
+      success,
+      duplicate:
+        Number(result?.duplicateCount ?? failures.filter((f) => f.duplicate).length),
+      formatError:
+        Number(
+          result?.formatErrorCount ?? failures.filter((f) => !f.duplicate).length,
+        ),
+      failures,
+    };
     importOpen.value = false;
     importFile.value = undefined;
     importFileList.value = [];
     await Promise.all([loadPipeline(), refreshDemandProducts(true)]);
-    if (failures.length) {
-      Modal.warning({
-        title: `导入完成：新增 ${created}、合并更新 ${updated}、跳过/失败 ${failures.length}`,
-        content: h(
-          'div',
-          {
-            style:
-              'max-height: 260px; overflow: auto; font-size: 12.5px; line-height: 1.6;',
-          },
-          [
-            h('div', `跳过/失败 ${failures.length} 条：`),
-            h(
-              'ul',
-              { style: 'margin: 4px 0 0; padding-left: 18px;' },
-              failures
-                .slice(0, 20)
-                .map(([name, reason]) => h('li', `${name}：${reason}`)),
-            ),
-            failures.length > 20
-              ? h('div', `…还有 ${failures.length - 20} 条，请下载模板核对`)
-              : null,
-          ],
-        ),
-        okText: '知道了',
-      });
-    } else {
-      message.success(`导入完成：新增 ${created} 位、更新 ${updated} 位`);
-    }
+    importResultOpen.value = true;
   } finally {
     importing.value = false;
   }
+}
+
+/** 下载失败明细 Excel（保留原始数据 + 失败原因） */
+async function downloadImportFailures() {
+  if (!importResult.value.failures.length || failureDownloading.value) return;
+  failureDownloading.value = true;
+  try {
+    const data = await exportImportFailureExcel(importResult.value.failures);
+    downloadFileFromBlobPart({ fileName: '客户导入失败明细.xlsx', source: data });
+  } finally {
+    failureDownloading.value = false;
+  }
+}
+
+/** 点击失败明细里命中的已有客户（仅在有查看权限、返回了客户编号时） */
+function openFailureCustomer(f: CrmCustomerImportFailure) {
+  if (!f.existingCustomerId) return;
+  importResultOpen.value = false;
+  inspectCustomer(f.existingCustomerId);
 }
 
 async function handleExportCustomers() {
@@ -1483,8 +1509,181 @@ function boardCellText(record: any) {
 // BIZ-37：窄屏固定「快捷操作」列会压住勾选框，点勾选框反而打开客户详情 →
 // 窄屏不固定（跟随横向滚动），宽屏才固定；滚动宽度按列宽之和算，不写死比实际窄
 const compactTable = useMediaQuery(COMPACT_BREAKPOINT);
-const tableColumns = computed(() => customerTableColumns(compactTable.value));
+// ===== 列设置（顺序 / 显隐 / 列宽）：按登录用户保存到服务端 =====
+const columnPrefs = ref<CustomerColumnPrefs>(defaultCustomerColumnPrefs());
+const tableColumns = computed(() =>
+  customerTableColumns(compactTable.value, columnPrefs.value),
+);
 const tableScrollX = computed(() => customerTableScrollWidth(tableColumns.value));
+
+async function loadColumnPrefs() {
+  try {
+    const res: any = await getCustomerListPref();
+    columnPrefs.value = normalizeCustomerColumnPrefs(res?.config);
+  } catch {
+    // 加载失败用默认列，不打扰用户
+    columnPrefs.value = defaultCustomerColumnPrefs();
+  }
+}
+
+async function persistColumnPrefs() {
+  try {
+    await saveCustomerListPref(columnPrefs.value);
+  } catch {
+    message.warning('列设置已应用，但保存到服务器失败，刷新后会恢复默认');
+  }
+}
+
+function applyColumnPrefs(next: CustomerColumnPrefs, save = true) {
+  columnPrefs.value = normalizeCustomerColumnPrefs(next);
+  if (save) void persistColumnPrefs();
+}
+
+// 列设置弹窗
+const colModalOpen = ref(false);
+const colDraft = ref<CustomerColumnPrefs>(defaultCustomerColumnPrefs());
+const colDragKey = ref<string>();
+const draftColumnRows = computed(() =>
+  colDraft.value.order
+    .map((key) => CUSTOMER_COLUMN_DEFS.find((d) => d.key === key))
+    .filter((d): d is (typeof CUSTOMER_COLUMN_DEFS)[number] => Boolean(d)),
+);
+function openColumnSettings() {
+  colDraft.value = normalizeCustomerColumnPrefs(columnPrefs.value);
+  colModalOpen.value = true;
+}
+function toggleDraftColumn(key: string) {
+  colDraft.value = toggleCustomerColumnHidden(colDraft.value, key);
+}
+function shiftDraftColumn(key: string, delta: -1 | 1) {
+  colDraft.value = shiftCustomerColumn(colDraft.value, key, delta);
+}
+function resetDraftColumns() {
+  colDraft.value = defaultCustomerColumnPrefs();
+}
+function saveDraftColumns() {
+  applyColumnPrefs(colDraft.value);
+  colModalOpen.value = false;
+  message.success('列设置已保存');
+}
+function onColDragStart(e: DragEvent, key: string) {
+  if (isLockedColumn(key)) {
+    e.preventDefault();
+    return;
+  }
+  colDragKey.value = key;
+  e.dataTransfer?.setData('text/plain', key);
+  if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
+}
+function onColDragOver(e: DragEvent, key: string) {
+  if (!colDragKey.value || colDragKey.value === key || isLockedColumn(key)) return;
+  e.preventDefault();
+}
+function onColDrop(e: DragEvent, key: string) {
+  const from = colDragKey.value || e.dataTransfer?.getData('text/plain');
+  colDragKey.value = undefined;
+  if (!from || from === key || isLockedColumn(key)) return;
+  colDraft.value = moveCustomerColumn(colDraft.value, from, key);
+}
+
+// 表头拖拽排序：松手自动保存
+const headerDragKey = ref<string>();
+function onHeaderDragStart(e: DragEvent, key: string) {
+  if (isLockedColumn(key)) {
+    e.preventDefault();
+    return;
+  }
+  headerDragKey.value = key;
+  e.dataTransfer?.setData('text/plain', key);
+  if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
+}
+function onHeaderDragOver(e: DragEvent, key: string) {
+  if (!headerDragKey.value || headerDragKey.value === key || isLockedColumn(key)) return;
+  e.preventDefault();
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+}
+function onHeaderDrop(e: DragEvent, key: string) {
+  const from = headerDragKey.value || e.dataTransfer?.getData('text/plain');
+  headerDragKey.value = undefined;
+  if (!from || from === key || isLockedColumn(key)) return;
+  applyColumnPrefs(moveCustomerColumn(columnPrefs.value, from, key));
+}
+function onHeaderDragEnd() {
+  headerDragKey.value = undefined;
+}
+
+// 表头拖动列宽：拖动中实时生效，松手保存
+let resizeState: { key: string; startWidth: number; startX: number } | null = null;
+function startColumnResize(e: MouseEvent, key: string) {
+  const col = tableColumns.value.find((c) => c.key === key);
+  if (!col) return;
+  resizeState = { key, startX: e.clientX, startWidth: col.width };
+  window.addEventListener('mousemove', onColumnResizeMove);
+  window.addEventListener('mouseup', stopColumnResize);
+  document.body.style.cursor = 'col-resize';
+  document.body.style.userSelect = 'none';
+}
+function onColumnResizeMove(e: MouseEvent) {
+  if (!resizeState) return;
+  const width = resizeState.startWidth + (e.clientX - resizeState.startX);
+  columnPrefs.value = setCustomerColumnWidth(columnPrefs.value, resizeState.key, width);
+}
+function stopColumnResize() {
+  if (!resizeState) return;
+  window.removeEventListener('mousemove', onColumnResizeMove);
+  window.removeEventListener('mouseup', stopColumnResize);
+  document.body.style.cursor = '';
+  document.body.style.userSelect = '';
+  resizeState = null;
+  void persistColumnPrefs();
+}
+onBeforeUnmount(stopColumnResize);
+
+// ===== 列表行内操作：备注快速编辑 / 跟进小记查看历史 =====
+const remarkEditId = ref<number>();
+const remarkDraft = ref('');
+const remarkSaving = ref(false);
+const remarkInputRef = ref<any>();
+function startRemarkEdit(record: any) {
+  remarkEditId.value = record.id;
+  remarkDraft.value = record.remark || '';
+  void nextTick(() => remarkInputRef.value?.focus?.());
+}
+function cancelRemarkEdit() {
+  remarkEditId.value = undefined;
+  remarkDraft.value = '';
+}
+async function saveRemarkEdit(record: any) {
+  if (remarkSaving.value) return;
+  remarkSaving.value = true;
+  try {
+    const next = remarkDraft.value.trim();
+    await updateCustomer(
+      buildSafeCustomerPayload(record, { remark: next }) as any,
+    );
+    record.remark = next;
+    remarkEditId.value = undefined;
+    message.success('备注已保存');
+    // 编辑后同步更新客户详情中的备注
+    if (drawerOpen.value && activeCustomerId.value === record.id) {
+      (drawerRef.value as any)?.reloadOrders?.();
+    }
+  } catch {
+    // 失败提示由全局拦截器负责
+  } finally {
+    remarkSaving.value = false;
+  }
+}
+function openFollowUpHistory(record: any) {
+  inspectCustomer(record.id);
+  // 抽屉切到「跟进小记」筛选，直接看历史跟进记录
+  setTimeout(() => {
+    (drawerRef.value as any)?.focusFollowUp?.();
+  }, 120);
+}
+function followUpTimeText(v: any) {
+  return v ? dayjs(v).format('MM-DD HH:mm') : '';
+}
 
 watch(
   () => route.query,
@@ -1570,6 +1769,7 @@ function stopClockTimer() {
 
 onMounted(() => {
   window.addEventListener('keydown', onWorkbenchKeydown);
+  void loadColumnPrefs();
   if (!isSalesmind.value) {
     lastPipelineRefreshAt = Date.now();
     void loadPipeline();
@@ -2152,6 +2352,16 @@ onBeforeUnmount(() => {
             </button>
           </Popover>
 
+          <button
+            type="button"
+            class="wb-chip"
+            title="自定义列表表头顺序、显示隐藏与列宽"
+            @click="openColumnSettings"
+          >
+            <IconifyIcon icon="lucide:settings-2" class="size-3.5" />
+            <span>列设置</span>
+          </button>
+
           <div class="wb-view-seg">
             <button
               type="button"
@@ -2707,6 +2917,35 @@ onBeforeUnmount(() => {
             "
             size="middle"
           >
+            <template #headerCell="{ column }">
+              <div
+                class="wb-th"
+                :class="{
+                  'is-locked': isLockedColumn(String(column.key)),
+                  'is-dragging': headerDragKey === column.key,
+                }"
+                :draggable="!isLockedColumn(String(column.key))"
+                :title="
+                  isLockedColumn(String(column.key))
+                    ? '固定列，不可拖动'
+                    : '按住表头拖动可调整列顺序'
+                "
+                @dragstart="onHeaderDragStart($event, String(column.key))"
+                @dragover="onHeaderDragOver($event, String(column.key))"
+                @drop="onHeaderDrop($event, String(column.key))"
+                @dragend="onHeaderDragEnd"
+              >
+                <span class="wb-th__title">{{ column.title }}</span>
+                <span
+                  v-if="column.key !== 'quick'"
+                  class="wb-th__resize"
+                  title="拖动调整列宽"
+                  @mousedown.stop.prevent="startColumnResize($event, String(column.key))"
+                  @click.stop
+                />
+              </div>
+            </template>
+
             <template #emptyText>
               <Empty
                 :image="Empty.PRESENTED_IMAGE_SIMPLE"
@@ -2815,6 +3054,79 @@ onBeforeUnmount(() => {
                     {{ boardCellText(record) }}
                   </span>
                 </div>
+              </template>
+
+              <template v-else-if="column.key === 'remark'">
+                <div class="wb-cell-remark" @click.stop>
+                  <template v-if="remarkEditId === record.id">
+                    <Input.TextArea
+                      ref="remarkInputRef"
+                      v-model:value="remarkDraft"
+                      :rows="2"
+                      :maxlength="500"
+                      placeholder="填写客户备注，回车保存"
+                      class="wb-remark-input"
+                      @press-enter.prevent="saveRemarkEdit(record)"
+                      @keydown.esc.stop="cancelRemarkEdit"
+                    />
+                    <div class="mt-1 flex items-center gap-2">
+                      <button
+                        type="button"
+                        class="wb-remark-btn is-primary"
+                        :disabled="remarkSaving"
+                        @click="saveRemarkEdit(record)"
+                      >
+                        {{ remarkSaving ? '保存中…' : '保存' }}
+                      </button>
+                      <button
+                        type="button"
+                        class="wb-remark-btn"
+                        :disabled="remarkSaving"
+                        @click="cancelRemarkEdit"
+                      >
+                        取消
+                      </button>
+                    </div>
+                  </template>
+                  <button
+                    v-else
+                    type="button"
+                    class="wb-remark-view"
+                    :title="record.remark || '点击填写备注'"
+                    @click="startRemarkEdit(record)"
+                  >
+                    <span v-if="record.remark" class="wb-clamp2">{{ record.remark }}</span>
+                    <span v-else class="text-[#86868B]">—</span>
+                    <IconifyIcon
+                      icon="lucide:pencil"
+                      class="wb-remark-edit-icon size-3"
+                    />
+                  </button>
+                </div>
+              </template>
+
+              <template v-else-if="column.key === 'followup'">
+                <button
+                  type="button"
+                  class="wb-cell-followup"
+                  :title="
+                    record.latestFollowUpContent
+                      ? `${record.latestFollowUpContent}\n（点击查看全部历史跟进记录）`
+                      : '暂无跟进小记，点击查看客户跟进'
+                  "
+                  @click.stop="openFollowUpHistory(record)"
+                >
+                  <template v-if="record.latestFollowUpContent">
+                    <span class="wb-clamp2">{{ record.latestFollowUpContent }}</span>
+                    <span class="wb-followup-meta">
+                      {{ followUpTimeText(record.latestFollowUpTime) }}
+                      <template v-if="record.latestFollowUpCreator">
+                        · {{ record.latestFollowUpCreator }}
+                      </template>
+                    </span>
+                  </template>
+                  <span v-else class="text-[#86868B]">—</span>
+                </button>
               </template>
 
               <template v-else-if="column.key === 'origin'">
@@ -3327,10 +3639,193 @@ onBeforeUnmount(() => {
               <span>选择 Excel 文件（.xlsx / .xls）</span>
             </button>
           </Upload>
-          <label class="mt-1 flex cursor-pointer items-start gap-2 text-[12.5px] leading-snug text-[#3A3A3C]">
-            <input v-model="importUpdate" type="checkbox" class="mt-0.5 shrink-0" />
-            <span>遇到重复客户时合并补全资料（按电话 / WhatsApp / 邮箱 / 客户名自动判重，空白列不覆盖原资料；不勾选则自动跳过防重）</span>
-          </label>
+          <div class="mt-1 rounded-lg bg-[#F5F5F7] px-3 py-2 text-[12px] leading-relaxed text-[#48484A]">
+            <b class="text-[#1D1D1F]">导入前自动查重：</b>
+            按「客户名称 / 联系电话 / 客户邮箱」任一重复即判定为重复客户，<b>禁止导入、不覆盖已有客户资料</b>，其余正常客户继续导入。<br />
+            · 名称/邮箱忽略首尾空格与英文大小写；联系电话统一国际区号并去掉空格、括号、连接符后匹配<br />
+            · 空白字段不参与查重；查重范围覆盖公司全部客户（含其他业务员名下与公海），同一份文件内也会查重
+          </div>
+        </div>
+      </div>
+    </Modal>
+
+    <!-- 导入结果弹窗：成功 / 重复 / 格式错误 + 失败明细（可下载 Excel） -->
+    <Modal
+      v-model:open="importResultOpen"
+      title="客户导入完成"
+      :width="720"
+      :footer="null"
+      wrap-class-name="ap-modal-sheet"
+    >
+      <div class="wb-import-result">
+        <div class="wb-import-result__summary">
+          <div class="text-[13px] text-[#3A3A3C]">
+            本次共上传 <b>{{ importResult.total }}</b> 条客户数据
+          </div>
+          <div class="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-[13px]">
+            <span class="inline-flex items-center gap-1.5 text-[#248A3D]">
+              <i class="wb-dot wb-dot--green" />成功导入：<b>{{ importResult.success }}</b> 条
+            </span>
+            <span class="inline-flex items-center gap-1.5 text-[#D70015]">
+              <i class="wb-dot wb-dot--red" />重复客户：<b>{{ importResult.duplicate }}</b> 条
+            </span>
+            <span class="inline-flex items-center gap-1.5 text-[#C93400]">
+              <i class="wb-dot wb-dot--orange" />格式错误：<b>{{ importResult.formatError }}</b> 条
+            </span>
+          </div>
+        </div>
+
+        <template v-if="importResult.failures.length">
+          <div class="mb-2 mt-3 flex flex-wrap items-center justify-between gap-2">
+            <span class="text-[13px] font-semibold text-[#1D1D1F]">
+              失败明细（{{ importResult.failures.length }} 条）— 重复客户禁止导入、不覆盖已有资料
+            </span>
+            <button
+              type="button"
+              class="wb-ghost-btn !h-8"
+              :disabled="failureDownloading"
+              @click="downloadImportFailures"
+            >
+              <IconifyIcon icon="lucide:download" class="size-3.5" />
+              <span>{{ failureDownloading ? '生成中…' : '下载失败明细 Excel' }}</span>
+            </button>
+          </div>
+          <div class="wb-import-failures" role="table" aria-label="导入失败明细">
+            <div class="wb-import-failures__head" role="row">
+              <span>Excel 行号</span>
+              <span>客户名称</span>
+              <span>导入状态</span>
+              <span>失败原因</span>
+              <span>已有客户</span>
+            </div>
+            <div
+              v-for="f in importResult.failures"
+              :key="`${f.rowNo}-${f.name || ''}`"
+              class="wb-import-failures__row"
+              role="row"
+            >
+              <span class="tabular-nums text-[#6E6E73]">第{{ f.rowNo }}行</span>
+              <span class="truncate font-medium text-[#1D1D1F]" :title="f.name || ''">
+                {{ f.name || '—' }}
+              </span>
+              <span class="text-[#D70015]">{{ f.status || '导入失败' }}</span>
+              <span class="text-[#3A3A3C]">{{ f.reason }}</span>
+              <span class="min-w-0">
+                <template v-if="f.existingCustomerId">
+                  <button
+                    type="button"
+                    class="wb-link-btn"
+                    :title="`查看客户「${f.existingCustomerName || f.name || ''}」`"
+                    @click="openFailureCustomer(f)"
+                  >
+                    {{ f.existingCustomerName || '查看客户' }}
+                    <template v-if="f.existingOwnerName">
+                      （{{ f.existingOwnerName }}）
+                    </template>
+                  </button>
+                </template>
+                <span v-else class="text-[#86868B]">—</span>
+              </span>
+            </div>
+          </div>
+        </template>
+        <div v-else class="mt-4 rounded-lg bg-[#EAF9EE] px-3 py-2 text-[12.5px] text-[#1E7E34]">
+          全部数据导入成功，没有重复或格式错误。
+        </div>
+
+        <div class="mt-4 flex justify-end">
+          <button
+            type="button"
+            class="wb-import-result__done"
+            @click="importResultOpen = false"
+          >
+            完成
+          </button>
+        </div>
+      </div>
+    </Modal>
+
+    <!-- 列设置弹窗：拖拽/勾选调整字段顺序与显隐 -->
+    <Modal
+      v-model:open="colModalOpen"
+      title="自定义列表字段"
+      :width="480"
+      wrap-class-name="ap-modal-sheet"
+      :footer="null"
+    >
+      <div class="wb-colset">
+        <div class="wb-colset__tip">
+          拖动左侧手柄或用上下箭头调整顺序；勾选控制显示 / 隐藏。「客户 / 公司」与「快捷操作」为固定列，不可移动或隐藏。
+          保存后立即生效，并绑定到当前账号。
+        </div>
+        <div class="wb-colset__list">
+          <div
+            v-for="(col, idx) in draftColumnRows"
+            :key="col.key"
+            class="wb-colset__row"
+            :class="{
+              'is-locked': col.locked,
+              'is-dragging': colDragKey === col.key,
+              'is-hidden': colDraft.hidden.includes(col.key),
+            }"
+            :draggable="!col.locked"
+            @dragstart="onColDragStart($event, col.key)"
+            @dragover="onColDragOver($event, col.key)"
+            @drop="onColDrop($event, col.key)"
+            @dragend="colDragKey = undefined"
+          >
+            <span class="wb-colset__handle" :title="col.locked ? '固定列' : '拖动调整顺序'">
+              <IconifyIcon
+                :icon="col.locked ? 'lucide:lock' : 'lucide:grip-vertical'"
+                class="size-3.5"
+                :class="col.locked ? 'text-[#C93400]' : 'text-[#86868B]'"
+              />
+            </span>
+            <Checkbox
+              :checked="!colDraft.hidden.includes(col.key)"
+              :disabled="Boolean(col.locked)"
+              :aria-label="`显示 ${col.title}`"
+              @change="toggleDraftColumn(col.key)"
+            />
+            <span class="wb-colset__title">{{ col.title }}</span>
+            <span class="wb-colset__width tabular-nums">{{ colDraft.widths[col.key] }}px</span>
+            <template v-if="!col.locked">
+              <button
+                type="button"
+                class="wb-colset__arrow"
+                title="上移"
+                aria-label="上移"
+                :disabled="idx <= 1"
+                @click="shiftDraftColumn(col.key, -1)"
+              >
+                <IconifyIcon icon="lucide:chevron-up" class="size-3.5" />
+              </button>
+              <button
+                type="button"
+                class="wb-colset__arrow"
+                title="下移"
+                aria-label="下移"
+                :disabled="idx >= draftColumnRows.length - 2"
+                @click="shiftDraftColumn(col.key, 1)"
+              >
+                <IconifyIcon icon="lucide:chevron-down" class="size-3.5" />
+              </button>
+            </template>
+            <span v-else class="wb-colset__locked">固定</span>
+          </div>
+        </div>
+        <div class="wb-colset__foot">
+          <button type="button" class="wb-colset__restore" @click="resetDraftColumns">
+            恢复默认
+          </button>
+          <div class="flex items-center gap-2">
+            <button type="button" class="wb-colset__cancel" @click="colModalOpen = false">
+              取消
+            </button>
+            <button type="button" class="wb-colset__save" @click="saveDraftColumns">
+              保存
+            </button>
+          </div>
         </div>
       </div>
     </Modal>
@@ -4570,5 +5065,378 @@ onBeforeUnmount(() => {
   .wb-stage-name {
     font-size: 12px;
   }
+}
+
+/* ===== 客户列表：备注 / 跟进小记单元格 ===== */
+.wb-clamp2 {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  word-break: break-word;
+}
+
+.wb-cell-remark {
+  min-width: 0;
+  font-size: 12px;
+}
+
+.wb-remark-view {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 0 18px 0 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: #3a3a3c;
+  text-align: left;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+}
+
+.wb-remark-view:hover {
+  color: #1d1d1f;
+}
+
+.wb-remark-edit-icon {
+  position: absolute;
+  top: 2px;
+  right: 0;
+  color: #86868b;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+
+.wb-remark-view:hover .wb-remark-edit-icon {
+  opacity: 1;
+}
+
+.wb-remark-input {
+  font-size: 12px;
+}
+
+.wb-remark-btn {
+  padding: 2px 9px;
+  font-size: 11.5px;
+  color: #3a3a3c;
+  cursor: pointer;
+  background: #fff;
+  border: 0.5px solid rgb(0 0 0 / 12%);
+  border-radius: 999px;
+}
+
+.wb-remark-btn.is-primary {
+  color: #fff;
+  background: #0071e3;
+  border-color: #0071e3;
+}
+
+.wb-remark-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.wb-cell-followup {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #3a3a3c;
+  text-align: left;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+}
+
+.wb-cell-followup:hover {
+  color: #0071e3;
+}
+
+.wb-followup-meta {
+  overflow: hidden;
+  font-size: 11px;
+  color: #86868b;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ===== 表头：拖拽排序 + 列宽手柄 ===== */
+.wb-th {
+  position: relative;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  width: 100%;
+  cursor: grab;
+  user-select: none;
+}
+
+.wb-th.is-locked {
+  cursor: default;
+}
+
+.wb-th.is-dragging {
+  opacity: 0.4;
+}
+
+.wb-th__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-th__resize {
+  position: absolute;
+  top: -6px;
+  right: -10px;
+  bottom: -6px;
+  z-index: 2;
+  width: 10px;
+  cursor: col-resize;
+}
+
+.wb-th__resize::after {
+  position: absolute;
+  top: 25%;
+  right: 4px;
+  bottom: 25%;
+  width: 1px;
+  content: '';
+  background: transparent;
+  transition: background 0.15s;
+}
+
+.wb-th:hover .wb-th__resize::after,
+.wb-th__resize:hover::after {
+  background: #c7c7cc;
+}
+
+/* ===== 导入结果弹窗 ===== */
+.wb-import-result {
+  font-size: 13px;
+}
+
+.wb-import-result__summary {
+  padding: 12px 14px;
+  background: #f5f5f7;
+  border-radius: 12px;
+}
+
+.wb-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+}
+
+.wb-dot--green {
+  background: #28cd41;
+}
+
+.wb-dot--red {
+  background: #ff3b30;
+}
+
+.wb-dot--orange {
+  background: #ff9500;
+}
+
+.wb-import-failures {
+  max-height: 320px;
+  overflow: auto;
+  font-size: 12px;
+  border: 0.5px solid rgb(0 0 0 / 8%);
+  border-radius: 10px;
+}
+
+.wb-import-failures__head,
+.wb-import-failures__row {
+  display: grid;
+  grid-template-columns: 76px 120px 66px minmax(140px, 1fr) 130px;
+  gap: 8px;
+  align-items: center;
+  padding: 7px 10px;
+}
+
+.wb-import-failures__head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  font-weight: 600;
+  color: #6e6e73;
+  background: #f5f5f7;
+}
+
+.wb-import-failures__row + .wb-import-failures__row {
+  border-top: 0.5px solid rgb(0 0 0 / 6%);
+}
+
+.wb-link-btn {
+  padding: 0;
+  font-size: 12px;
+  color: #0071e3;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+}
+
+.wb-link-btn:hover {
+  text-decoration: underline;
+}
+
+.wb-import-result__done {
+  padding: 7px 20px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #fff;
+  cursor: pointer;
+  background: #0071e3;
+  border: 0;
+  border-radius: 999px;
+}
+
+/* ===== 列设置弹窗 ===== */
+.wb-colset__tip {
+  padding: 9px 11px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #48484a;
+  background: #f5f5f7;
+  border-radius: 10px;
+}
+
+.wb-colset__list {
+  max-height: 380px;
+  margin-top: 10px;
+  overflow: auto;
+  border: 0.5px solid rgb(0 0 0 / 8%);
+  border-radius: 10px;
+}
+
+.wb-colset__row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 9px 10px;
+  font-size: 13px;
+  cursor: grab;
+  background: #fff;
+  border-bottom: 0.5px solid rgb(0 0 0 / 6%);
+}
+
+.wb-colset__row:last-child {
+  border-bottom: 0;
+}
+
+.wb-colset__row.is-locked {
+  cursor: default;
+  background: #fafafa;
+}
+
+.wb-colset__row.is-dragging {
+  opacity: 0.45;
+}
+
+.wb-colset__row.is-hidden .wb-colset__title {
+  color: #86868b;
+}
+
+.wb-colset__handle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+}
+
+.wb-colset__title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 500;
+  color: #1d1d1f;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-colset__width {
+  flex: none;
+  font-size: 11px;
+  color: #86868b;
+}
+
+.wb-colset__arrow {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  color: #48484a;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+}
+
+.wb-colset__arrow:hover:not(:disabled) {
+  background: rgb(0 0 0 / 6%);
+}
+
+.wb-colset__arrow:disabled {
+  cursor: not-allowed;
+  opacity: 0.3;
+}
+
+.wb-colset__locked {
+  flex: none;
+  padding: 0 4px;
+  font-size: 11px;
+  color: #c93400;
+}
+
+.wb-colset__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 12px;
+}
+
+.wb-colset__restore {
+  padding: 0;
+  font-size: 12.5px;
+  color: #0071e3;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+}
+
+.wb-colset__restore:hover {
+  text-decoration: underline;
+}
+
+.wb-colset__cancel,
+.wb-colset__save {
+  padding: 6px 16px;
+  font-size: 13px;
+  cursor: pointer;
+  border: 0;
+  border-radius: 999px;
+}
+
+.wb-colset__cancel {
+  color: #3a3a3c;
+  background: #f2f2f7;
+}
+
+.wb-colset__save {
+  font-weight: 600;
+  color: #fff;
+  background: #0071e3;
 }
 </style>

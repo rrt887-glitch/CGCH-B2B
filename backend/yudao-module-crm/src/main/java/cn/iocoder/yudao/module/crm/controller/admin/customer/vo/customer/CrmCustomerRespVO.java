@@ -110,6 +110,15 @@ public class CrmCustomerRespVO {
     @ExcelProperty("备注")
     private String remark;
 
+    @Schema(description = "最新一条跟进小记内容（客户列表展示）")
+    private String latestFollowUpContent;
+
+    @Schema(description = "最新一条跟进小记时间（客户列表展示）")
+    private LocalDateTime latestFollowUpTime;
+
+    @Schema(description = "最新一条跟进小记的跟进人昵称（客户列表展示）")
+    private String latestFollowUpCreator;
+
     @Schema(description = "创建时间", requiredMode = Schema.RequiredMode.REQUIRED)
     @ExcelProperty("创建时间")
     private LocalDateTime createTime;

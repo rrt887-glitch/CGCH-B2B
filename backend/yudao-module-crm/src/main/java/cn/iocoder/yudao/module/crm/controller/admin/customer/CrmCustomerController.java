@@ -35,6 +35,7 @@ import org.springframework.web.bind.annotation.*;
 import java.io.IOException;
 import java.time.LocalDateTime;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
@@ -61,6 +62,8 @@ public class CrmCustomerController {
     private DeptApi deptApi;
     @Resource
     private AdminUserApi adminUserApi;
+    @Resource
+    private cn.iocoder.yudao.module.crm.dal.mysql.followup.CrmFollowUpRecordMapper followUpRecordMapper;
 
     @PostMapping("/create")
     @Operation(summary = "创建客户")
@@ -177,7 +180,7 @@ public class CrmCustomerController {
         // 1.2 获取距离进入公海的时间
         Map<Long, Long> poolDayMap = getPoolDayMap(list);
         // 2. 转换成 VO
-        return BeanUtils.toBean(list, CrmCustomerRespVO.class, customerVO -> {
+        List<CrmCustomerRespVO> result = BeanUtils.toBean(list, CrmCustomerRespVO.class, customerVO -> {
             customerVO.setAreaName(AreaUtils.format(customerVO.getAreaId()));
             // 2.1 设置创建人、负责人名称
             MapUtils.findAndThen(userMap, NumberUtils.parseLong(customerVO.getCreator()),
@@ -191,6 +194,63 @@ public class CrmCustomerController {
                 customerVO.setPoolDay(poolDayMap.get(customerVO.getId()));
             }
         });
+        // 2.3 批量补「最新一条跟进小记」（列表展示用，一次查询取每个客户最新一条）
+        fillLatestFollowUps(result);
+        return result;
+    }
+
+    /** 客户列表「跟进小记」列：批量取每个客户最新一条跟进记录（含跟进时间与跟进人） */
+    private void fillLatestFollowUps(List<CrmCustomerRespVO> customers) {
+        if (CollUtil.isEmpty(customers)) {
+            return;
+        }
+        List<Long> ids = customers.stream().map(CrmCustomerRespVO::getId).filter(java.util.Objects::nonNull).toList();
+        if (ids.isEmpty()) {
+            return;
+        }
+        List<cn.iocoder.yudao.module.crm.dal.dataobject.followup.CrmFollowUpRecordDO> records =
+                followUpRecordMapper.selectList(new cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX<
+                        cn.iocoder.yudao.module.crm.dal.dataobject.followup.CrmFollowUpRecordDO>()
+                        .eq(cn.iocoder.yudao.module.crm.dal.dataobject.followup.CrmFollowUpRecordDO::getBizType,
+                                cn.iocoder.yudao.module.crm.enums.common.CrmBizTypeEnum.CRM_CUSTOMER.getType())
+                        .in(cn.iocoder.yudao.module.crm.dal.dataobject.followup.CrmFollowUpRecordDO::getBizId, ids)
+                        .orderByDesc(cn.iocoder.yudao.module.crm.dal.dataobject.followup.CrmFollowUpRecordDO::getId));
+        Map<Long, cn.iocoder.yudao.module.crm.dal.dataobject.followup.CrmFollowUpRecordDO> latest = new LinkedHashMap<>();
+        if (CollUtil.isNotEmpty(records)) {
+            for (cn.iocoder.yudao.module.crm.dal.dataobject.followup.CrmFollowUpRecordDO r : records) {
+                latest.putIfAbsent(r.getBizId(), r);
+            }
+        }
+        if (latest.isEmpty()) {
+            return;
+        }
+        // 跟进人昵称（creator 为用户编号字符串；系统自动记录可能为空）
+        java.util.Set<Long> creatorIds = latest.values().stream()
+                .map(r -> NumberUtils.parseLong(r.getCreator()))
+                .filter(java.util.Objects::nonNull)
+                .collect(java.util.stream.Collectors.toSet());
+        Map<Long, AdminUserRespDTO> followUsers = creatorIds.isEmpty() ? Map.of() : adminUserApi.getUserMap(creatorIds);
+        for (CrmCustomerRespVO vo : customers) {
+            cn.iocoder.yudao.module.crm.dal.dataobject.followup.CrmFollowUpRecordDO r = latest.get(vo.getId());
+            if (r == null) {
+                continue;
+            }
+            vo.setLatestFollowUpContent(r.getContent());
+            vo.setLatestFollowUpTime(r.getCreateTime());
+            Long uid = NumberUtils.parseLong(r.getCreator());
+            vo.setLatestFollowUpCreator(uid == null ? "系统" : followUsers.getOrDefault(uid, null) == null
+                    ? "系统" : followUsers.get(uid).getNickname());
+        }
+    }
+
+    @PostMapping("/import-failure-excel")
+    @Operation(summary = "导出客户导入失败明细 Excel")
+    @PreAuthorize("@ss.hasPermission('crm:customer:import')")
+    @ApiAccessLog(operateType = EXPORT)
+    public void exportImportFailureExcel(@RequestBody List<CrmCustomerImportFailureVO> rows,
+                                         HttpServletResponse response) throws IOException {
+        List<CrmCustomerImportFailureVO> list = rows == null ? List.of() : rows;
+        ExcelUtils.write(response, "客户导入失败明细.xlsx", "失败明细", CrmCustomerImportFailureVO.class, list);
     }
 
     @GetMapping("/put-pool-remind-page")

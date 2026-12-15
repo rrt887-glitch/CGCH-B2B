@@ -1372,6 +1372,10 @@ watch(loading, (isLoading) => {
 });
 
 defineExpose({
+  /** 列表点「跟进小记」时，把抽屉切到只看跟进记录 */
+  focusFollowUp: () => {
+    streamFilter.value = 'followup';
+  },
   reloadOrders: () => {
     if (detail.value?.id) void loadOrders(detail.value.id);
     if (detail.value?.id) void loadCustomerAll(detail.value.id);

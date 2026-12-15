@@ -45,6 +45,9 @@ export namespace CrmCustomerApi {
     formSource?: string; // 表单来源
     stage?: number; // 客户阶段
     starred?: boolean; // 星标关注
+    latestFollowUpContent?: string; // 最新一条跟进小记内容
+    latestFollowUpTime?: Date | string; // 最新一条跟进小记时间
+    latestFollowUpCreator?: string; // 最新一条跟进小记的跟进人
   }
 
   /** 客户导入请求 */
@@ -95,13 +98,37 @@ export function importCustomerTemplate() {
   return requestClient.download('/crm/customer/get-import-template');
 }
 
+/** 客户导入失败明细（导入结果与失败明细 Excel 导出共用） */
+export interface CrmCustomerImportFailure {
+  rowNo: number;
+  name?: string;
+  companyName?: string;
+  mobile?: string;
+  telephone?: string;
+  whatsapp?: string;
+  email?: string;
+  status?: string;
+  reason: string;
+  duplicate?: boolean;
+  /** 重复时命中的已有客户（仅在有查看权限时返回） */
+  existingCustomerId?: number;
+  existingCustomerName?: string;
+  existingOwnerName?: string;
+}
+
 export interface CrmCustomerImportRespVO {
   /** 新增成功的客户名称 */
   createCustomerNames: string[];
-  /** 覆盖更新成功的客户名称 */
+  /** 更新成功的客户名称（重复客户已改为禁止导入，保留兼容） */
   updateCustomerNames: string[];
-  /** 失败客户：名称 → 原因 */
+  /** 失败客户：名称 → 原因（兼容旧版） */
   failureCustomerNames: Record<string, string>;
+  /** 导入失败明细（按原始 Excel 行号顺序） */
+  failures?: CrmCustomerImportFailure[];
+  totalCount?: number;
+  successCount?: number;
+  duplicateCount?: number;
+  formatErrorCount?: number;
 }
 
 /** 导入客户 */
@@ -110,6 +137,31 @@ export function importCustomer(data: CrmCustomerApi.CustomerImportReqVO) {
     '/crm/customer/import',
     data,
   );
+}
+
+/** 导出客户导入失败明细 Excel */
+export function exportImportFailureExcel(rows: CrmCustomerImportFailure[]) {
+  return requestClient.download('/crm/customer/import-failure-excel', {
+    method: 'POST',
+    data: rows,
+  });
+}
+
+/** 客户列表「列设置」个人配置 */
+export interface CrmCustomerColumnPrefs {
+  order: string[];
+  hidden: string[];
+  widths: Record<string, number>;
+}
+
+export function getCustomerListPref() {
+  return requestClient.get<{ config: CrmCustomerColumnPrefs }>(
+    '/crm/customer-list-pref/get',
+  );
+}
+
+export function saveCustomerListPref(config: CrmCustomerColumnPrefs) {
+  return requestClient.put<boolean>('/crm/customer-list-pref/save', { config });
 }
 
 /** 获取客户精简信息列表 */
