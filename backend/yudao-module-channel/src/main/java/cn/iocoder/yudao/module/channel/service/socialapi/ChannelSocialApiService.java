@@ -329,7 +329,8 @@ public class ChannelSocialApiService {
                 }
                 try {
                     SocialApiClient.deleteBrand(props, brandId);
-                    brandMapper.deleteById(brand.getId());
+                    // 该表主键是 tenant_id（一个租户一行），没有 id 字段
+                    brandMapper.deleteById(brand.getTenantId());
                     brandDeleted = true;
                     log.info("[releaseTenantResources][租户 {} 已释放 SocialAPI 品牌 {} 及 {} 个账号]",
                             tenantId, brandId, releasedAccounts);
