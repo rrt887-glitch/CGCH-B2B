@@ -14,7 +14,7 @@ import type {
 
 import { onMounted, reactive, ref } from 'vue';
 
-import { Alert, Button, DatePicker, Form, FormItem, Input, InputNumber, InputPassword, message, Modal, Select, Switch, Table, Tag } from 'ant-design-vue';
+import { Alert, Button, DatePicker, Form, FormItem, Input, InputNumber, InputPassword, message, Modal, Popconfirm, Select, Switch, Table, Tag } from 'ant-design-vue';
 import dayjs from 'dayjs';
 
 import {
@@ -24,6 +24,7 @@ import {
   getEvolutionProxy,
   getTenantConsolePage,
   getTenantPackageSimpleList,
+  releaseTenantChannels,
   resetTenantAdminPassword,
   saveEvolutionProxy,
   testEvolutionProxy,
@@ -81,6 +82,25 @@ const resetPwdOpen = ref(false);
 const resetPwdRow = ref<TenantConsoleRow | null>(null);
 const resetPwdText = ref('');
 const resetPwdSaving = ref(false);
+
+const releasingId = ref<number | null>(null);
+async function doReleaseChannels(row: TenantConsoleRow) {
+  releasingId.value = row.id;
+  try {
+    const r = await releaseTenantChannels(row.id);
+    const parts: string[] = [];
+    if (r?.socialAccounts) parts.push(`SocialAPI 账号 ${r.socialAccounts} 个`);
+    if (r?.socialBrandDeleted) parts.push('SocialAPI 品牌已删');
+    if (r?.evolutionInstances) parts.push(`WhatsApp 实例 ${r.evolutionInstances} 个`);
+    message.success(
+      parts.length
+        ? `已释放「${row.name}」的外部渠道：${parts.join('、')}`
+        : `「${row.name}」暂无占用的外部托管渠道资源`,
+    );
+  } finally {
+    releasingId.value = null;
+  }
+}
 
 function genStrongPassword() {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
@@ -382,7 +402,7 @@ const columns = [
   { title: '套餐', dataIndex: 'packageName', width: 140 },
   { title: '到期', dataIndex: 'expireTime', width: 130 },
   { title: '启用', dataIndex: 'status', width: 80 },
-  { title: '操作', key: 'actions', width: 290 },
+  { title: '操作', key: 'actions', width: 340 },
 ];
 
 onMounted(async () => {
@@ -460,6 +480,16 @@ onMounted(async () => {
             <Button type="link" size="small" :disabled="record.status !== 0" @click="openEnter(record)">进入后台</Button>
             <Button type="link" size="small" @click="openResetPwd(record as any)">重置密码</Button>
             <Button type="link" size="small" @click="openProxy(record)">出口代理</Button>
+            <Popconfirm
+              v-if="record.status !== 0 || expired(record)"
+              :title="`释放「${record.name}」的 SocialAPI 品牌/账号与 WhatsApp 实例？`"
+              description="释放后可回收平台托管槽位与内存（历史会话和客户档案仍保留）；客户续费后需重新授权绑定。"
+              ok-text="确认释放"
+              cancel-text="取消"
+              @confirm="doReleaseChannels(record as any)"
+            >
+              <Button type="link" size="small" :loading="releasingId === record.id">释放渠道</Button>
+            </Popconfirm>
             <Button type="link" size="small" danger @click="openDelete(record)">删除</Button>
           </div>
           <span v-else class="text-xs text-[#6E6E73]">平台自己</span>

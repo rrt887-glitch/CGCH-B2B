@@ -36,6 +36,8 @@ public class ChannelSocialApiController {
     @Resource
     private ChannelSocialApiService channelSocialApiService;
     @Resource
+    private cn.iocoder.yudao.module.channel.service.tenant.ChannelTenantCleanupService channelTenantCleanupService;
+    @Resource
     private ChannelSocialApiProperties props;
 
     @PostMapping("/connect")
@@ -112,5 +114,13 @@ public class ChannelSocialApiController {
     @PreAuthorize("@ss.hasRole('super_admin')")
     public CommonResult<Long> bind(@RequestParam("accountId") String accountId) {
         return success(channelSocialApiService.bindAccount(accountId, getLoginUserId()));
+    }
+
+    @PostMapping("/release-tenant")
+    @Operation(summary = "手动释放指定租户的 SocialAPI（账号/品牌）与 Evolution 实例资源（平台售后/停服回收）")
+    @PreAuthorize("@ss.hasPermission('system:tenant:update')")
+    public CommonResult<cn.iocoder.yudao.module.channel.service.tenant.ChannelTenantCleanupService.CleanupResult> releaseTenant(
+            @RequestParam("tenantId") Long tenantId) {
+        return success(channelTenantCleanupService.releaseTenantChannels(tenantId));
     }
 }

@@ -333,6 +333,7 @@ public class TenantServiceImpl implements TenantService {
         if (tenantFrameworkService != null) {
             tenantFrameworkService.invalidate(id);
         }
+        applicationEventPublisher.publishEvent(new cn.iocoder.yudao.module.system.api.tenant.TenantDeletedEvent(id));
     }
 
     @Override
@@ -345,6 +346,8 @@ public class TenantServiceImpl implements TenantService {
         if (tenantFrameworkService != null) {
             tenantFrameworkService.invalidate(null);
         }
+        ids.forEach(id -> applicationEventPublisher.publishEvent(
+                new cn.iocoder.yudao.module.system.api.tenant.TenantDeletedEvent(id)));
     }
 
     private TenantDO validateUpdateTenant(Long id) {

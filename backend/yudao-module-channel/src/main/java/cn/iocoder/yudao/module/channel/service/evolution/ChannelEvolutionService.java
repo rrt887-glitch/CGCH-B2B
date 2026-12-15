@@ -277,6 +277,39 @@ public class ChannelEvolutionService {
         return result[0];
     }
 
+    /**
+     * 释放指定租户在 Evolution 里的所有 WhatsApp 实例（释放服务器内存，保留本地历史会话）。
+     * 用于：租户到期超 15 天宽限期、删除租户、或平台运营手动点击「释放渠道」。
+     */
+    public int releaseTenantInstances(Long tenantId) {
+        if (!enabled() || tenantId == null) {
+            return 0;
+        }
+        return TenantUtils.execute(tenantId, () -> {
+            int count = 0;
+            java.util.List<ChannelWaAccountDO> accounts = accountMapper.selectList();
+            if (accounts != null) {
+                for (ChannelWaAccountDO a : accounts) {
+                    if (!a.isEvolution()) {
+                        continue;
+                    }
+                    boolean activeLocal = Boolean.TRUE.equals(a.getEnabled())
+                            || !ChannelWaAccountDO.CONN_CLOSE.equals(a.getConnState());
+                    if (activeLocal && StrUtil.isNotBlank(a.getPhoneNumberId())) {
+                        quietDelete(a.getPhoneNumberId());
+                        accountMapper.updateById(new ChannelWaAccountDO().setId(a.getId())
+                                .setEnabled(false).setConnState(ChannelWaAccountDO.CONN_CLOSE));
+                        count++;
+                    }
+                }
+            }
+            if (count > 0) {
+                log.info("[releaseTenantInstances][租户 {} 已释放 {} 个 Evolution WhatsApp 实例]", tenantId, count);
+            }
+            return count;
+        });
+    }
+
     private void quietDelete(String instance) {
         try {
             EvolutionClient.deleteInstance(cfg(), instance);

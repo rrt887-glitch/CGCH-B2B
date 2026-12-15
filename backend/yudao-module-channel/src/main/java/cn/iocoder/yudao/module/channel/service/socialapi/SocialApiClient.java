@@ -88,6 +88,20 @@ public class SocialApiClient {
         }
     }
 
+    /** 删除品牌（租户到期超宽限期或删除时释放 SocialAPI 托管品牌，404 视为已删除） */
+    public static void deleteBrand(ChannelSocialApiProperties cfg, String brandId) {
+        if (StrUtil.isBlank(brandId)) {
+            return;
+        }
+        try {
+            call(cfg, "DELETE", "/v1/brands/" + brandId, null);
+        } catch (SocialApiException e) {
+            if (!StrUtil.contains(e.getMessage(), "(404)")) {
+                throw e;
+            }
+        }
+    }
+
     /** 列出全部品牌（SocialAPI 没有单查接口，只能列表后比对） */
     public static JsonNode listBrands(ChannelSocialApiProperties cfg) {
         return call(cfg, "GET", "/v1/brands", null);

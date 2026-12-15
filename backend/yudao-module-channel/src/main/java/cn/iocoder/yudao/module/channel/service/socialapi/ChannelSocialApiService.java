@@ -267,6 +267,81 @@ public class ChannelSocialApiService {
         };
     }
 
+    public record ReleaseResult(int accounts, boolean brandDeleted) {}
+
+    /**
+     * 释放指定租户在 SocialAPI 占用的全部托管账号与品牌（Brand），保留本地历史会话记录。
+     * 用于：租户到期超 15 天宽限期自动回收、删除租户、或平台运营手动点击「释放渠道」。
+     */
+    public ReleaseResult releaseTenantResources(Long tenantId) {
+        if (!props.ready() || tenantId == null) {
+            return new ReleaseResult(0, false);
+        }
+        return TenantUtils.execute(tenantId, () -> {
+            int releasedAccounts = 0;
+            java.util.Set<String> disconnectedIds = new java.util.HashSet<>();
+            // 1. 断开本地记录的 SocialAPI 渠道账号，并标记本地账号停用（保留历史会话可查）
+            List<ChannelWaAccountDO> localAccounts = accountMapper.selectList();
+            if (localAccounts != null) {
+                for (ChannelWaAccountDO a : localAccounts) {
+                    if (!a.isSocialApi()) {
+                        continue;
+                    }
+                    boolean activeLocal = Boolean.TRUE.equals(a.getEnabled())
+                            || !ChannelWaAccountDO.CONN_CLOSE.equals(a.getConnState());
+                    if (activeLocal && StrUtil.isNotBlank(a.getPhoneNumberId())) {
+                        try {
+                            SocialApiClient.disconnect(props, a.getPhoneNumberId());
+                            releasedAccounts++;
+                            disconnectedIds.add(a.getPhoneNumberId());
+                        } catch (Exception e) {
+                            log.info("[releaseTenantResources][租户 {} 断开账号 {}] {}",
+                                    tenantId, a.getPhoneNumberId(), e.getMessage());
+                        }
+                        accountMapper.updateById(new ChannelWaAccountDO().setId(a.getId())
+                                .setEnabled(false).setConnState(ChannelWaAccountDO.CONN_CLOSE));
+                    }
+                }
+            }
+            // 2. 清理该租户在 SocialAPI 的 Brand（先断开该 Brand 下残余远端账号，再删 Brand 与本地映射）
+            boolean brandDeleted = false;
+            ChannelSocialApiBrandDO brand = brandMapper.selectCurrent();
+            if (brand != null && StrUtil.isNotBlank(brand.getBrandId())) {
+                String brandId = brand.getBrandId();
+                try {
+                    JsonNode remoteAccs = SocialApiClient.listAccounts(props, brandId);
+                    JsonNode arr = remoteAccs.isArray() ? remoteAccs : remoteAccs.path("data");
+                    if (arr.isArray()) {
+                        for (JsonNode item : arr) {
+                            String aid = StrUtil.trim(item.path("id").asText(""));
+                            if (StrUtil.isNotBlank(aid) && disconnectedIds.add(aid)) {
+                                try {
+                                    SocialApiClient.disconnect(props, aid);
+                                    releasedAccounts++;
+                                } catch (Exception ignored) {
+                                }
+                            }
+                        }
+                    }
+                } catch (Exception e) {
+                    log.info("[releaseTenantResources][租户 {} 拉取品牌 {} 残余账号失败] {}",
+                            tenantId, brandId, e.getMessage());
+                }
+                try {
+                    SocialApiClient.deleteBrand(props, brandId);
+                    brandMapper.deleteById(brand.getId());
+                    brandDeleted = true;
+                    log.info("[releaseTenantResources][租户 {} 已释放 SocialAPI 品牌 {} 及 {} 个账号]",
+                            tenantId, brandId, releasedAccounts);
+                } catch (Exception e) {
+                    log.warn("[releaseTenantResources][租户 {} 删除品牌 {} 失败] {}",
+                            tenantId, brandId, e.getMessage());
+                }
+            }
+            return new ReleaseResult(releasedAccounts, brandDeleted);
+        });
+    }
+
     /** 绑定（或更新）一个 SocialAPI 账号到本租户（严格校验跨租户归属，防劫持） */
     public Long bindAccount(String accountId, Long userId) {
         Long currentTenantId = TenantContextHolder.getTenantId();

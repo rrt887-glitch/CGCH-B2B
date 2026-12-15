@@ -43,6 +43,20 @@ export const updateTenant = (data: any) => requestClient.put('/system/tenant/upd
 export const resetTenantAdminPassword = (id: number, password: string) =>
   requestClient.put('/system/tenant/reset-admin-password', { id, password }, PLATFORM);
 
+export interface TenantChannelReleaseResult {
+  evolutionInstances: number;
+  socialAccounts: number;
+  socialBrandDeleted: boolean;
+}
+
+/** 手动释放指定租户的 SocialAPI（账号/品牌）与 Evolution WhatsApp 实例资源 */
+export const releaseTenantChannels = (tenantId: number) =>
+  requestClient.post<TenantChannelReleaseResult>(
+    '/channel/socialapi/release-tenant',
+    null,
+    { params: { tenantId }, ...PLATFORM },
+  );
+
 /** 删除客户（软删除：客户从此不能登录、不再出现在列表；业务数据仍保留在库里） */
 export const deleteTenant = (id: number) => requestClient.delete(`/system/tenant/delete?id=${id}`, PLATFORM);
 
