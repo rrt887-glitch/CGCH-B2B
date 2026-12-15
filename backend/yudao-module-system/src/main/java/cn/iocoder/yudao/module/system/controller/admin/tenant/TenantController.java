@@ -96,13 +96,19 @@ public class TenantController {
         return success(true);
     }
 
-    public record ResetAdminPwdReq(Long id, String password) {}
+    public record ResetAdminPwdReq(
+            @jakarta.validation.constraints.NotNull(message = "租户编号不能为空") Long id,
+            @jakarta.validation.constraints.NotBlank(message = "新密码不能为空")
+            @jakarta.validation.constraints.Pattern(
+                    regexp = cn.iocoder.yudao.module.system.util.PasswordPolicy.REGEX,
+                    message = cn.iocoder.yudao.module.system.util.PasswordPolicy.MESSAGE)
+            String password) {}
 
     @PutMapping("/reset-admin-password")
     @Operation(summary = "重置租户管理员登录密码（平台售后使用）")
     @PreAuthorize("@ss.hasPermission('system:tenant:update')")
-    public CommonResult<Boolean> resetTenantAdminPassword(@RequestBody ResetAdminPwdReq req) {
-        tenantService.resetTenantAdminPassword(req == null ? null : req.id(), req == null ? null : req.password());
+    public CommonResult<Boolean> resetTenantAdminPassword(@Valid @RequestBody ResetAdminPwdReq req) {
+        tenantService.resetTenantAdminPassword(req.id(), req.password());
         return success(true);
     }
 

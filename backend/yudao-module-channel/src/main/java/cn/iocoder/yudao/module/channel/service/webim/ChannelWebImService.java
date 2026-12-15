@@ -54,9 +54,20 @@ public class ChannelWebImService {
             return;
         }
         String key = "cgch:webim:rl:" + action + ":" + ip;
-        Long count = stringRedisTemplate.opsForValue().increment(key);
-        if (count != null && count == 1L) {
-            stringRedisTemplate.expire(key, java.time.Duration.ofMinutes(1));
+        Long count;
+        try {
+            count = stringRedisTemplate.opsForValue().increment(key);
+            if (count != null && count == 1L) {
+                stringRedisTemplate.expire(key, java.time.Duration.ofMinutes(1));
+            } else if (count != null && count % 10 == 0) {
+                Long ttl = stringRedisTemplate.getExpire(key);
+                if (ttl != null && ttl < 0) {
+                    stringRedisTemplate.expire(key, java.time.Duration.ofMinutes(1));
+                }
+            }
+        } catch (Exception e) {
+            log.debug("[checkIpRateLimit][Redis 限流检查降级放行] {}", e.getMessage());
+            return;
         }
         if (count != null && count > maxPerMinute) {
             throw exception(AI_LLM_FAIL, "请求过于频繁，请稍后再试");

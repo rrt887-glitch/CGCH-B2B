@@ -141,6 +141,9 @@ public class TenantServiceImpl implements TenantService {
             // 通知其他模块准备新公司的初始数据
             applicationEventPublisher.publishEvent(new TenantCreatedEvent(tenant.getId(), userId));
         });
+        if (tenantFrameworkService != null) {
+            tenantFrameworkService.invalidate(tenant.getId());
+        }
         return tenant.getId();
     }
 
@@ -327,6 +330,9 @@ public class TenantServiceImpl implements TenantService {
         validateUpdateTenant(id);
         // 删除
         tenantMapper.deleteById(id);
+        if (tenantFrameworkService != null) {
+            tenantFrameworkService.invalidate(id);
+        }
     }
 
     @Override
@@ -336,6 +342,9 @@ public class TenantServiceImpl implements TenantService {
 
         // 2. 批量删除
         tenantMapper.deleteByIds(ids);
+        if (tenantFrameworkService != null) {
+            tenantFrameworkService.invalidate(null);
+        }
     }
 
     private TenantDO validateUpdateTenant(Long id) {
