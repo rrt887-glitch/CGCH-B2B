@@ -204,7 +204,9 @@ public class ChannelWebImService {
 
     /** 访客窗口轮询：返回编号大于 after 的消息，并把发给访客的消息标记为已读 */
     public List<VisitorMessage> messages(String key, String origin, String visitorId, Long after) {
-        checkIpRateLimit("poll", 120);
+        // 访客端每 3 秒轮询一次（20 次/分钟/访客）；120/分钟/IP 在办公室 NAT 等共享出口下容易误伤，
+        // 放宽到 300/分钟/IP（约 15 个同时在线访客），仍能挡住脚本刷接口。
+        checkIpRateLimit("poll", 300);
         ChannelWaAccountDO a = site(key, origin);
         if (visitorId == null || !visitorId.matches(VISITOR_PATTERN)) {
             return List.of();

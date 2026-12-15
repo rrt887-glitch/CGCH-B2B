@@ -22,8 +22,13 @@ public class ChannelTenantGuard {
         try {
             tenantFrameworkService.validTenant(tenantId);
             return true;
-        } catch (Exception ignored) {
+        } catch (cn.iocoder.yudao.framework.common.exception.ServiceException ex) {
+            // 明确的"租户不存在/已停用/已到期"：按停用处理
             return false;
+        } catch (Exception ex) {
+            // 缓存/数据库抖动等基础设施异常：不判定为停用（fail-open），
+            // 否则外部 Webhook 会被静默丢弃且 Evolution 不会重试，导致客户消息丢失
+            return true;
         }
     }
 
