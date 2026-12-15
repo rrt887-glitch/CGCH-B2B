@@ -563,9 +563,14 @@ jobs:
               with smtplib.SMTP('127.0.0.1', 3025) as s:
                   s.send_message(m)
               time.sleep(1)
-              call('POST', f'/channel/mail-account/sync?id={acct}')
-              page = call('GET', f'/channel/mail-message/page?pageNo=1&pageSize=20&accountId={acct}&keyword={urllib.parse.quote(subject)}')
-              return page['list'][0]
+              # 收信同步是异步落库：轮询最多 6 次（约 6 秒），避免 CI 偶发时序抖动误报
+              for _ in range(6):
+                  call('POST', f'/channel/mail-account/sync?id={acct}')
+                  page = call('GET', f'/channel/mail-message/page?pageNo=1&pageSize=20&accountId={acct}&keyword={urllib.parse.quote(subject)}')
+                  if page['list']:
+                      return page['list'][0]
+                  time.sleep(1)
+              raise AssertionError('邮件未同步进来：' + subject)
           import urllib.parse
           mm = inquiry('prospect@newbuyer.example', 'Question about MOQ', 'Hi, what is your MOQ for the hair dryer?')
           d = call('POST', f"/channel/ai/draft/mail?messageId={mm['id']}")
