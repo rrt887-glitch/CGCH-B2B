@@ -100,8 +100,8 @@ public class TenantController {
             @jakarta.validation.constraints.NotNull(message = "租户编号不能为空") Long id,
             @jakarta.validation.constraints.NotBlank(message = "新密码不能为空")
             @jakarta.validation.constraints.Pattern(
-                    regexp = cn.iocoder.yudao.module.system.util.PasswordPolicy.REGEX,
-                    message = cn.iocoder.yudao.module.system.util.PasswordPolicy.MESSAGE)
+                    regexp = cn.iocoder.yudao.module.system.enums.PasswordPolicy.REGEX,
+                    message = cn.iocoder.yudao.module.system.enums.PasswordPolicy.MESSAGE)
             String password) {}
 
     @PutMapping("/reset-admin-password")
