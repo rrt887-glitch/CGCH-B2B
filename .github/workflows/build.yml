@@ -2864,6 +2864,11 @@ jobs:
         working-directory: backend
         run: mvn -B -ntp -pl yudao-framework/yudao-common -am test -DfailIfNoTests=false -Daether.connector.http.retryHandler.count=5 2>&1 | tee ../unittest.log; exit ${PIPESTATUS[0]}
 
+      # 业务模块关键纯单测（不依赖数据库/Redis）：客户导入查重、令牌刷新、登录、租户等
+      - name: 跑 crm/system 关键单元测试
+        working-directory: backend
+        run: mvn -B -ntp -pl yudao-module-crm,yudao-module-system -am test -Dtest='CrmCustomerImportDedupeTest,OAuth2TokenServiceImplTest,AdminAuthServiceImplTest,TenantServiceImplTest,CrmReceivablePlanServiceImplTest' -Dsurefire.failIfNoSpecifiedTests=false -DfailIfNoTests=false -Daether.connector.http.retryHandler.count=5 2>&1 | tee ../unittest-modules.log; exit ${PIPESTATUS[0]}
+
   evolution:
     name: Evolution API 实机兼容性检查
     runs-on: ubuntu-latest

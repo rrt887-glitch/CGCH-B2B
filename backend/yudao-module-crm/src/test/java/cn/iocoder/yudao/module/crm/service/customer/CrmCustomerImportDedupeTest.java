@@ -71,4 +71,12 @@ class CrmCustomerImportDedupeTest {
         assertEquals("与本次导入文件第5行邮箱、第8行联系电话重复",
                 CrmCustomerServiceImpl.fileDuplicateReason(multi));
     }
+
+    @Test
+    void 同名但公司名不同不按名称判重() {
+        assertTrue(CrmCustomerServiceImpl.isDifferentCompany("Acme Trading Ltd", "Beta Imports GmbH"));
+        assertFalse(CrmCustomerServiceImpl.isDifferentCompany("Acme Trading Ltd", "  acme trading ltd "));
+        assertFalse(CrmCustomerServiceImpl.isDifferentCompany("Acme Trading Ltd", ""));
+        assertFalse(CrmCustomerServiceImpl.isDifferentCompany(null, "Beta Imports GmbH"));
+    }
 }

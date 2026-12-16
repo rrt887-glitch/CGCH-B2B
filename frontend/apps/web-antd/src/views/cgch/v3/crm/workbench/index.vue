@@ -3699,7 +3699,7 @@ onBeforeUnmount(() => {
               <span>已有客户</span>
             </div>
             <div
-              v-for="f in importResult.failures"
+              v-for="f in importResult.failures.slice(0, 200)"
               :key="`${f.rowNo}-${f.name || ''}`"
               class="wb-import-failures__row"
               role="row"
@@ -3726,6 +3726,12 @@ onBeforeUnmount(() => {
                 </template>
                 <span v-else class="text-[#86868B]">—</span>
               </span>
+            </div>
+            <div
+              v-if="importResult.failures.length > 200"
+              class="px-2 pt-1.5 text-[12px] text-[#86868B]"
+            >
+              共 {{ importResult.failures.length }} 条失败明细，列表仅显示前 200 条；完整明细请点上方「下载失败明细 Excel」。
             </div>
           </div>
         </template>

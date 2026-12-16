@@ -644,6 +644,11 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
             List<String> existingFields = new ArrayList<>();
             CrmCustomerDO existCustomer = null;
             CrmCustomerDO hitName = nameKey == null ? null : existingByName.get(nameKey);
+            // 同名但公司名都填写且不同：视为两家不同公司（国外常见同名联系人），不按名称判重；
+            // 电话/邮箱仍然照常判重，避免把真正的重复客户漏掉
+            if (hitName != null && isDifferentCompany(hitName.getCompanyName(), importCustomer.getCompanyName())) {
+                hitName = null;
+            }
             if (hitName != null) {
                 existingFields.add("客户名称");
                 existCustomer = hitName;
@@ -752,6 +757,12 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
      * 与已有客户重复时的原因：单字段「客户邮箱已存在」，多字段「联系电话、邮箱均已存在」。
      * 字段顺序固定为 客户名称 -> 联系电话 -> 客户邮箱。
      */
+    /** 两家客户的公司名是否都填写且不同（同名不同公司不按名称判重） */
+    static boolean isDifferentCompany(String companyA, String companyB) {
+        return StrUtil.isNotBlank(companyA) && StrUtil.isNotBlank(companyB)
+                && !StrUtil.trim(companyA).equalsIgnoreCase(StrUtil.trim(companyB));
+    }
+
     static String existingDuplicateReason(List<String> fields) {
         if (fields.size() == 1) {
             String f = fields.get(0);
