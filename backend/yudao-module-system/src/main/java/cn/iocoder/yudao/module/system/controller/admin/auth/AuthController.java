@@ -96,6 +96,7 @@ public class AuthController {
 
     @PostMapping("/refresh-token")
     @PermitAll
+    @TenantIgnore // 刷新令牌本身已携带所属租户，避免旧缓存未带 tenant-id 请求头时刷新被拦截
     @Operation(summary = "刷新令牌")
     @Parameter(name = "refreshToken", description = "刷新令牌", required = true)
     public CommonResult<AuthLoginRespVO> refreshToken(@RequestParam("refreshToken") String refreshToken) {

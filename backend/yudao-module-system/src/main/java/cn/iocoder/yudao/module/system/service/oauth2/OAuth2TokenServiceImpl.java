@@ -29,6 +29,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -43,6 +44,12 @@ import static cn.iocoder.yudao.framework.common.util.collection.CollectionUtils.
  */
 @Service
 public class OAuth2TokenServiceImpl implements OAuth2TokenService {
+
+    /**
+     * 刷新访问令牌时，对仍有效的旧访问令牌保留的宽限秒数。
+     * 避免同一账号多标签页或并发慢请求同时刷新时，后一次刷新立刻删掉前一次刚签发的令牌导致互踢登出。
+     */
+    private static final long REFRESH_GRACE_SECONDS = 60L;
 
     @Resource
     private OAuth2AccessTokenMapper oauth2AccessTokenMapper;
@@ -83,21 +90,52 @@ public class OAuth2TokenServiceImpl implements OAuth2TokenService {
             throw exception0(GlobalErrorCodeConstants.BAD_REQUEST.getCode(), "刷新令牌的客户端编号不正确");
         }
 
-        // 移除相关的访问令牌
-        List<OAuth2AccessTokenDO> accessTokenDOs = oauth2AccessTokenMapper.selectListByRefreshToken(refreshToken);
-        if (CollUtil.isNotEmpty(accessTokenDOs)) {
-            oauth2AccessTokenMapper.deleteByIds(convertSet(accessTokenDOs, OAuth2AccessTokenDO::getId));
-            oauth2AccessTokenRedisDAO.deleteList(convertSet(accessTokenDOs, OAuth2AccessTokenDO::getAccessToken));
-        }
+        // 在刷新令牌所属租户上下文中清理/缩短旧令牌并签发新令牌，避免租户上下文缺失或切换导致漏处理
+        Long refreshTenantId = refreshTokenDO.getTenantId();
+        OAuth2AccessTokenDO[] result = new OAuth2AccessTokenDO[1];
+        Runnable doRefresh = () -> {
+            List<OAuth2AccessTokenDO> accessTokenDOs = oauth2AccessTokenMapper.selectListByRefreshToken(refreshToken);
 
-        // 已过期的情况下，删除刷新令牌
-        if (DateUtils.isExpired(refreshTokenDO.getExpiresTime())) {
-            oauth2RefreshTokenMapper.deleteById(refreshTokenDO.getId());
-            throw exception0(GlobalErrorCodeConstants.UNAUTHORIZED.getCode(), "刷新令牌已过期");
-        }
+            // 已过期的情况下，删除刷新令牌及其关联的访问令牌
+            if (DateUtils.isExpired(refreshTokenDO.getExpiresTime())) {
+                if (CollUtil.isNotEmpty(accessTokenDOs)) {
+                    oauth2AccessTokenMapper.deleteByIds(convertSet(accessTokenDOs, OAuth2AccessTokenDO::getId));
+                    oauth2AccessTokenRedisDAO.deleteList(convertSet(accessTokenDOs, OAuth2AccessTokenDO::getAccessToken));
+                }
+                oauth2RefreshTokenMapper.deleteById(refreshTokenDO.getId());
+                throw exception0(GlobalErrorCodeConstants.UNAUTHORIZED.getCode(), "刷新令牌已过期");
+            }
 
-        // 创建访问令牌
-        return createOAuth2AccessToken(refreshTokenDO, clientDO);
+            // 处理旧访问令牌：已过期的立刻清理；仍有效的缩短为短暂宽限期，防止多标签页/并发刷新互踢
+            if (CollUtil.isNotEmpty(accessTokenDOs)) {
+                LocalDateTime graceExpireTime = LocalDateTime.now().plusSeconds(REFRESH_GRACE_SECONDS);
+                List<Long> expiredIds = new ArrayList<>();
+                List<String> expiredTokens = new ArrayList<>();
+                for (OAuth2AccessTokenDO oldToken : accessTokenDOs) {
+                    if (DateUtils.isExpired(oldToken.getExpiresTime())) {
+                        expiredIds.add(oldToken.getId());
+                        expiredTokens.add(oldToken.getAccessToken());
+                    } else if (oldToken.getExpiresTime().isAfter(graceExpireTime)) {
+                        oldToken.setExpiresTime(graceExpireTime);
+                        oauth2AccessTokenMapper.updateById(oldToken);
+                        oauth2AccessTokenRedisDAO.set(oldToken);
+                    }
+                }
+                if (CollUtil.isNotEmpty(expiredIds)) {
+                    oauth2AccessTokenMapper.deleteByIds(expiredIds);
+                    oauth2AccessTokenRedisDAO.deleteList(expiredTokens);
+                }
+            }
+
+            // 创建访问令牌
+            result[0] = createOAuth2AccessToken(refreshTokenDO, clientDO);
+        };
+        if (refreshTenantId != null) {
+            TenantUtils.execute(refreshTenantId, doRefresh);
+        } else {
+            doRefresh.run();
+        }
+        return result[0];
     }
 
     @Override
@@ -147,11 +185,25 @@ public class OAuth2TokenServiceImpl implements OAuth2TokenService {
         if (accessTokenDO == null) {
             return null;
         }
-        oauth2AccessTokenMapper.deleteById(accessTokenDO.getId());
-        oauth2AccessTokenRedisDAO.delete(accessToken);
-        // 删除刷新令牌
-        oauth2RefreshTokenMapper.deleteByRefreshToken(accessTokenDO.getRefreshToken());
-        oauth2AccessTokenRedisDAO.delete(accessTokenDO.getRefreshToken());
+        // 删除访问令牌（含同一刷新令牌在宽限期内的旧访问令牌，确保显式登出立刻全部失效）
+        Runnable removeTokens = () -> {
+            List<OAuth2AccessTokenDO> siblingTokens = oauth2AccessTokenMapper.selectListByRefreshToken(accessTokenDO.getRefreshToken());
+            if (CollUtil.isNotEmpty(siblingTokens)) {
+                oauth2AccessTokenMapper.deleteByIds(convertSet(siblingTokens, OAuth2AccessTokenDO::getId));
+                oauth2AccessTokenRedisDAO.deleteList(convertSet(siblingTokens, OAuth2AccessTokenDO::getAccessToken));
+            } else {
+                oauth2AccessTokenMapper.deleteById(accessTokenDO.getId());
+                oauth2AccessTokenRedisDAO.delete(accessToken);
+            }
+            // 删除刷新令牌
+            oauth2RefreshTokenMapper.deleteByRefreshToken(accessTokenDO.getRefreshToken());
+            oauth2AccessTokenRedisDAO.delete(accessTokenDO.getRefreshToken());
+        };
+        if (accessTokenDO.getTenantId() != null) {
+            TenantUtils.execute(accessTokenDO.getTenantId(), removeTokens);
+        } else {
+            removeTokens.run();
+        }
         return accessTokenDO;
     }
 

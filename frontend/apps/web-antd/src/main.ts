@@ -31,6 +31,10 @@ async function initApplication() {
   if (preferences.app.defaultHomePath !== '/v3/dashboard') {
     updatePreferences({ app: { defaultHomePath: '/v3/dashboard' } });
   }
+  // 强制开启无感刷新令牌，避免旧浏览器 localStorage 缓存把 enableRefreshToken 覆盖成 false
+  if (!preferences.app.enableRefreshToken) {
+    updatePreferences({ app: { enableRefreshToken: true } });
+  }
 
   // 启动应用并挂载
   // vue应用主要逻辑及视图（静态 import：避免 entry 下载执行后才动态发现 bootstrap，多一个跨境 RTT）

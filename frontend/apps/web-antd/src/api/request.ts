@@ -6,7 +6,14 @@ import type { RequestClientOptions } from '@vben/request';
 import { isTenantEnable, useAppConfig } from '@vben/hooks';
 import { preferences } from '@vben/preferences';
 
-import { showServiceUnavailable } from '#/utils/service-fallback';
+import {
+  isChannelRealtimeConnected,
+  reconnectChannelRealtimeNow,
+} from '#/utils/channel-realtime';
+import {
+  isServiceUnavailable,
+  showServiceUnavailable,
+} from '#/utils/service-fallback';
 import {
   authenticateResponseInterceptor,
   defaultResponseInterceptor,
@@ -26,27 +33,68 @@ const { apiURL } = useAppConfig(import.meta.env, import.meta.env.PROD);
 const tenantEnable = isTenantEnable();
 const apiEncrypt = createApiEncrypt(import.meta.env);
 
+const authSyncChannel =
+  typeof BroadcastChannel === 'undefined'
+    ? null
+    : new BroadcastChannel('cgch-auth-sync');
+
+if (authSyncChannel) {
+  authSyncChannel.addEventListener('message', (event) => {
+    const data = event.data as
+      | { accessToken?: string; refreshToken?: string; type?: string }
+      | undefined;
+    if (
+      data?.type !== 'token-refreshed' ||
+      !data.accessToken ||
+      !data.refreshToken
+    ) {
+      return;
+    }
+    try {
+      const accessStore = useAccessStore();
+      if (
+        accessStore.refreshToken === data.refreshToken &&
+        accessStore.accessToken !== data.accessToken
+      ) {
+        accessStore.setAccessToken(data.accessToken);
+      }
+    } catch {
+      // Pinia 尚未初始化时忽略
+    }
+  });
+}
+
 function createRequestClient(baseURL: string, options?: RequestClientOptions) {
   const client = new RequestClient({
     ...options,
     baseURL,
   });
 
+  let isReAuthenticating = false;
+
   /**
    * 重新认证逻辑
    */
   async function doReAuthenticate() {
-    console.warn('Access token or refresh token is invalid or expired. ');
-    const accessStore = useAccessStore();
-    const authStore = useAuthStore();
-    accessStore.setAccessToken(null);
-    if (
-      preferences.app.loginExpiredMode === 'modal' &&
-      accessStore.isAccessChecked
-    ) {
-      accessStore.setLoginExpired(true);
-    } else {
-      await authStore.logout();
+    if (isReAuthenticating) {
+      return;
+    }
+    isReAuthenticating = true;
+    try {
+      console.warn('Access token or refresh token is invalid or expired. ');
+      const accessStore = useAccessStore();
+      const authStore = useAuthStore();
+      accessStore.setAccessToken(null);
+      if (
+        preferences.app.loginExpiredMode === 'modal' &&
+        accessStore.isAccessChecked
+      ) {
+        accessStore.setLoginExpired(true);
+      } else {
+        await authStore.logout();
+      }
+    } finally {
+      isReAuthenticating = false;
     }
   }
 
@@ -66,6 +114,23 @@ function createRequestClient(baseURL: string, options?: RequestClientOptions) {
       throw resp.data;
     }
     accessStore.setAccessToken(newToken);
+    const newRefreshToken = resp?.data?.data?.refreshToken;
+    if (newRefreshToken && newRefreshToken !== refreshToken) {
+      accessStore.setRefreshToken(newRefreshToken);
+    }
+    const newTenantId = resp?.data?.data?.tenantId;
+    if (newTenantId && !accessStore.tenantId) {
+      accessStore.setTenantId(newTenantId);
+    }
+    authSyncChannel?.postMessage({
+      accessToken: newToken,
+      refreshToken: newRefreshToken || refreshToken,
+      type: 'token-refreshed',
+    });
+    // 如果实时推送 WebSocket 因旧 token 过期已断线，拿到新 token 后立刻重连，不必等 30 秒退避
+    if (!isChannelRealtimeConnected()) {
+      reconnectChannelRealtimeNow();
+    }
     return newToken;
   }
 
@@ -190,8 +255,37 @@ function createRequestClient(baseURL: string, options?: RequestClientOptions) {
       client,
       doReAuthenticate,
       doRefreshToken,
-      enableRefreshToken: preferences.app.enableRefreshToken,
+      // 动态读取 preferences，避免模块在 initPreferences() 之前静态导入时捕获到默认值 false
+      enableRefreshToken: () => preferences.app.enableRefreshToken,
       formatToken,
+      getAccessToken: () => useAccessStore().accessToken,
+      isTransientRefreshError: (error) => {
+        // 业务返回了明确错误码（如 400 无效刷新令牌 / 401 已过期 / 租户停用）不算临时网络错误
+        if (
+          error &&
+          typeof error === 'object' &&
+          typeof error.code === 'number' &&
+          error.code !== 0
+        ) {
+          return false;
+        }
+        // 本地本来就没有 refreshToken，必须去登录
+        if (
+          error instanceof Error &&
+          error.message === 'Refresh token is null!'
+        ) {
+          return false;
+        }
+        // baseRequestClient 在网关 502/503/504 时会直接抛出 HTML 字符串（剥离了 response.status）
+        if (typeof error === 'string') {
+          return true;
+        }
+        return (
+          isServiceUnavailable(error) ||
+          error?.code === 'ECONNABORTED' ||
+          String(error?.message ?? '').includes('timeout')
+        );
+      },
     }),
   );
 
@@ -200,11 +294,12 @@ function createRequestClient(baseURL: string, options?: RequestClientOptions) {
     errorMessageResponseInterceptor((msg: string, error) => {
       // 这里可以根据业务进行定制,你可以拿到 error 内的信息进行定制化处理，根据不同的 code 做不同的提示，而不是直接使用 message.error 提示 msg
       // 当前mock接口返回的错误字段是 error 或者 message
-      const responseData = error?.response?.data ?? {};
+      // 兼容直接抛出业务响应体（例如 refreshToken 失败时 throw resp.data）
+      const responseData = error?.response?.data ?? error?.data ?? error ?? {};
       const errorMessage =
-        responseData?.error ?? responseData?.message ?? responseData.msg ?? '';
-      // add by 芋艿：特殊：避免 401 “账号未登录”，重复提示。因为，此时会跳转到登录界面，只需提示一次！！！
-      if (error?.data?.code === 401) {
+        responseData?.error ?? responseData?.message ?? responseData?.msg ?? '';
+      // add by 芋艿：特殊：避免 401 “账号未登录 / 刷新令牌已过期”，重复提示。因为此时会跳转到登录界面
+      if (error?.data?.code === 401 || responseData?.code === 401) {
         return;
       }
       // 网关不可用（部署窗口 502 等）：走全屏兜底，别只弹一句「内部服务器错误」

@@ -50,12 +50,16 @@ export const authenticateResponseInterceptor = ({
   doRefreshToken,
   enableRefreshToken,
   formatToken,
+  getAccessToken,
+  isTransientRefreshError,
 }: {
   client: RequestClient;
   doReAuthenticate: () => Promise<void>;
   doRefreshToken: () => Promise<string>;
-  enableRefreshToken: boolean;
+  enableRefreshToken: (() => boolean) | boolean;
   formatToken: (token: string) => null | string;
+  getAccessToken?: () => null | string;
+  isTransientRefreshError?: (error: any) => boolean;
 }): ResponseInterceptorConfig => {
   return {
     rejected: async (error) => {
@@ -64,16 +68,42 @@ export const authenticateResponseInterceptor = ({
       if (response?.status !== 401 && responseData?.code !== 401) {
         throw error;
       }
+      const refreshEnabled = isFunction(enableRefreshToken)
+        ? enableRefreshToken()
+        : enableRefreshToken;
       // 判断是否启用了 refreshToken 功能
       // 如果没有启用或者已经是重试请求了，直接跳转到重新登录
-      if (!enableRefreshToken || config.__isRetryRequest) {
+      if (!refreshEnabled || config.__isRetryRequest) {
         await doReAuthenticate();
         throw error;
       }
+
+      // 并发慢请求或其它标签页已经刷新出新 token 时，直接用最新 token 重试，避免重复刷新导致互踢
+      const latestToken = getAccessToken?.();
+      const latestAuthHeader = latestToken ? formatToken(latestToken) : null;
+      const sentAuthHeader =
+        typeof config.headers?.get === 'function'
+          ? config.headers.get('Authorization')
+          : config.headers?.Authorization;
+      if (
+        latestAuthHeader &&
+        sentAuthHeader &&
+        latestAuthHeader !== sentAuthHeader
+      ) {
+        config.__isRetryRequest = true;
+        config.headers.Authorization = latestAuthHeader;
+        return client.request(config.url, { ...config });
+      }
+
       // 如果正在刷新 token，则将请求加入队列，等待刷新完成
       if (client.isRefreshing) {
-        return new Promise((resolve) => {
+        return new Promise((resolve, reject) => {
           client.refreshTokenQueue.push((newToken: string) => {
+            if (!newToken) {
+              reject(error);
+              return;
+            }
+            config.__isRetryRequest = true;
             config.headers.Authorization = formatToken(newToken);
             resolve(client.request(config.url, { ...config }));
           });
@@ -93,11 +123,17 @@ export const authenticateResponseInterceptor = ({
         // 清空队列
         client.refreshTokenQueue = [];
 
+        error.config.headers.Authorization = formatToken(newToken);
         return client.request(error.config.url, { ...error.config });
       } catch (refreshError) {
-        // 如果刷新 token 失败，处理错误（如强制登出或跳转登录页面）
+        // 如果刷新 token 失败，直接通知队列里的请求失败（不再拿空 token 重发）
         client.refreshTokenQueue.forEach((callback) => callback(''));
         client.refreshTokenQueue = [];
+        // 网络抖动 / 超时 / 服务端部署重启 502-504 属于临时故障，不清空登录态、不踢回登录页
+        if (isTransientRefreshError?.(refreshError)) {
+          console.warn('Refresh token transient error, keeping session.');
+          throw refreshError;
+        }
         console.error('Refresh token failed, please login again.');
         await doReAuthenticate();
 

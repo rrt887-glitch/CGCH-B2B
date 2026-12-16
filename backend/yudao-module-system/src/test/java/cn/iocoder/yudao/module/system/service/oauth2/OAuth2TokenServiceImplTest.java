@@ -164,20 +164,31 @@ public class OAuth2TokenServiceImplTest extends BaseDbAndRedisUnitTest {
                         .setUserType(UserTypeEnum.ADMIN.getValue())
                         .setTenantId(TenantContextHolder.getTenantId()));
         oauth2RefreshTokenMapper.insert(refreshTokenDO);
-        // mock 数据（访问令牌）
-        OAuth2AccessTokenDO accessTokenDO = randomPojo(OAuth2AccessTokenDO.class).setRefreshToken(refreshToken)
-                .setUserType(refreshTokenDO.getUserType());
-        oauth2AccessTokenMapper.insert(accessTokenDO);
-        oauth2AccessTokenRedisDAO.set(accessTokenDO);
+        // mock 数据（已过期的旧访问令牌：刷新时应立刻清理）
+        OAuth2AccessTokenDO expiredAccessTokenDO = randomPojo(OAuth2AccessTokenDO.class).setRefreshToken(refreshToken)
+                .setUserType(refreshTokenDO.getUserType())
+                .setExpiresTime(LocalDateTime.now().minusMinutes(1));
+        oauth2AccessTokenMapper.insert(expiredAccessTokenDO);
+        oauth2AccessTokenRedisDAO.set(expiredAccessTokenDO);
+        // mock 数据（仍有效的旧访问令牌：多标签页并发刷新时应缩短为 60 秒宽限期，不立刻互踢）
+        OAuth2AccessTokenDO activeAccessTokenDO = randomPojo(OAuth2AccessTokenDO.class).setRefreshToken(refreshToken)
+                .setUserType(refreshTokenDO.getUserType())
+                .setExpiresTime(LocalDateTime.now().plusHours(1));
+        oauth2AccessTokenMapper.insert(activeAccessTokenDO);
+        oauth2AccessTokenRedisDAO.set(activeAccessTokenDO);
         // mock 数据（用户）
         AdminUserDO user = randomPojo(AdminUserDO.class);
         when(adminUserService.getUser(refreshTokenDO.getUserId())).thenReturn(user);
 
         // 调用
         OAuth2AccessTokenDO newAccessTokenDO = oauth2TokenService.refreshAccessToken(refreshToken, clientId);
-        // 断言，老的访问令牌被删除
-        assertNull(oauth2AccessTokenMapper.selectByAccessToken(accessTokenDO.getAccessToken()));
-        assertNull(oauth2AccessTokenRedisDAO.get(accessTokenDO.getAccessToken()));
+        // 断言，已过期的老访问令牌被立刻删除
+        assertNull(oauth2AccessTokenMapper.selectByAccessToken(expiredAccessTokenDO.getAccessToken()));
+        assertNull(oauth2AccessTokenRedisDAO.get(expiredAccessTokenDO.getAccessToken()));
+        // 断言，仍有效的老访问令牌缩短为宽限期（<= 65 秒）
+        OAuth2AccessTokenDO graceTokenDO = oauth2AccessTokenMapper.selectByAccessToken(activeAccessTokenDO.getAccessToken());
+        assertNotNull(graceTokenDO);
+        assertTrue(graceTokenDO.getExpiresTime().isBefore(LocalDateTime.now().plusSeconds(65)));
         // 断言，新的访问令牌
         OAuth2AccessTokenDO dbAccessTokenDO = oauth2AccessTokenMapper.selectByAccessToken(newAccessTokenDO.getAccessToken());
         // TODO @芋艿：expiresTime 被屏蔽，仅 win11 会复现，建议后续修复。
