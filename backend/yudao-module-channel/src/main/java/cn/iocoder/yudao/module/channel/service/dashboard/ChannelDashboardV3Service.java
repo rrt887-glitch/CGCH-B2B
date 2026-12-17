@@ -1,6 +1,8 @@
 package cn.iocoder.yudao.module.channel.service.dashboard;
 
 import cn.hutool.core.util.StrUtil;
+import cn.iocoder.yudao.framework.common.util.json.JsonUtils;
+import cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder;
 import cn.iocoder.yudao.module.channel.controller.admin.dashboard.vo.ChannelDashboardRespVO.Scope;
 import cn.iocoder.yudao.module.channel.dal.dataobject.ai.ChannelAiDraftDO;
 import cn.iocoder.yudao.module.channel.dal.dataobject.mail.ChannelMailAccountDO;
@@ -16,6 +18,9 @@ import cn.iocoder.yudao.module.channel.dal.mysql.whatsapp.ChannelWaConversationM
 import cn.iocoder.yudao.module.channel.service.lead.LeadNoiseFilter;
 import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
 import jakarta.annotation.Resource;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
@@ -33,7 +38,12 @@ import java.util.*;
  * </ul>
  */
 @Service
+@Slf4j
 public class ChannelDashboardV3Service {
+
+    /** 看板 v3 短期缓存时长（秒）：压测中该聚合接口为主要 CPU 消耗源，30 秒短缓存兼顾实时性与高并发性能 */
+    private static final Duration OVERVIEW_CACHE_TTL = Duration.ofSeconds(30);
+    private static final String OVERVIEW_CACHE_PREFIX = "cgch:dashboard:v3:";
 
     public static final List<String> INTENTS = List.of("sales", "after_sales", "business", "invalid");
     /** 需要人工支持的分类：草稿原因 → 看板分类 */
@@ -55,12 +65,52 @@ public class ChannelDashboardV3Service {
     private ChannelMailMessageMapper channelMailMessageMapper;
     @Resource
     private ChannelWaConversationMapper channelWaConversationMapper;
+    @Autowired(required = false)
+    private StringRedisTemplate stringRedisTemplate;
 
     private record Conv(String intent, boolean aiReplied, boolean aiWithin1h, boolean customerBack24h, boolean multiRound) {
     }
 
     public Map<String, Object> overview(Long loginUserId, LocalDate startDate, LocalDate endDate) {
         Scope scope = channelDashboardService.resolveScope(loginUserId, null);
+        String cacheKey = buildOverviewCacheKey(scope, loginUserId, startDate, endDate);
+        if (cacheKey != null && stringRedisTemplate != null) {
+            try {
+                String cached = stringRedisTemplate.opsForValue().get(cacheKey);
+                if (StrUtil.isNotBlank(cached)) {
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> parsed = JsonUtils.parseObject(cached, Map.class);
+                    if (parsed != null) {
+                        return parsed;
+                    }
+                }
+            } catch (Exception e) {
+                log.debug("[overview][读取看板缓存失败，降级直查] key={} err={}", cacheKey, e.getMessage());
+            }
+        }
+        Map<String, Object> r = computeOverview(scope, startDate, endDate);
+        if (cacheKey != null && stringRedisTemplate != null) {
+            try {
+                stringRedisTemplate.opsForValue().set(cacheKey, JsonUtils.toJsonString(r), OVERVIEW_CACHE_TTL);
+            } catch (Exception e) {
+                log.debug("[overview][写入看板缓存失败] key={} err={}", cacheKey, e.getMessage());
+            }
+        }
+        return r;
+    }
+
+    private String buildOverviewCacheKey(Scope scope, Long loginUserId, LocalDate startDate, LocalDate endDate) {
+        Long tenantId = TenantContextHolder.getTenantId();
+        if (tenantId == null) {
+            return null;
+        }
+        String scopePart = scope.isAll()
+                ? "all"
+                : ("u:" + loginUserId + ":" + new TreeSet<>(scope.getUserIds()));
+        return OVERVIEW_CACHE_PREFIX + tenantId + ":" + scopePart + ":" + startDate + ":" + endDate;
+    }
+
+    private Map<String, Object> computeOverview(Scope scope, LocalDate startDate, LocalDate endDate) {
         Set<Long> users = scope.isAll() ? null : new HashSet<>(scope.getUserIds());
         List<Long> mailAccounts = users == null ? null : owned(channelMailAccountMapper.selectList().stream()
                 .map(a -> Map.entry(a.getId(), Objects.requireNonNullElse(a.getUserId(), -1L))).toList(), users);
