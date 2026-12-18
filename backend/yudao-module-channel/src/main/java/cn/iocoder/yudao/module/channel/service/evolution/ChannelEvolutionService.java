@@ -1286,11 +1286,11 @@ public class ChannelEvolutionService {
         return d.length() >= 6 && d.chars().allMatch(Character::isDigit);
     }
 
-    /** 阅后即焚、限时消息、动态贴纸、评论/艾特包装等外层壳里取出真正的消息 */
+    /** 阅后即焚、限时消息、动态贴纸、评论/艾特/AI转发包装等外层壳里取出真正的消息 */
     private static final java.util.List<String> WRAPPERS = java.util.List.of("ephemeralMessage", "viewOnceMessage",
             "viewOnceMessageV2", "viewOnceMessageV2Extension", "documentWithCaptionMessage", "editedMessage",
-            "lottieStickerMessage", "associatedChildMessage", "botInvokeMessage", "groupMentionedMessage",
-            "commentMessage");
+            "lottieStickerMessage", "associatedChildMessage", "botInvokeMessage", "botForwardedMessage",
+            "groupMentionedMessage", "commentMessage");
 
     /** Evolution（Baileys）消息转成 Meta 消息结构；不需要入库的消息（协议消息、投票等）返回 null */
     static ObjectNode toMeta(JsonNode d, String customer) {
@@ -1303,7 +1303,11 @@ public class ChannelEvolutionService {
             }
             JsonNode wrapped = msg.path(type).path("message");
             if (wrapped.isMissingNode() || !wrapped.isObject()) {
-                break;
+                // lottieStickerMessage 本身在下方 switch 里可作为贴纸处理；其余空壳包装（无内层 message）直接静默忽略，避免落入「特殊消息」废气泡
+                if ("lottieStickerMessage".equals(type)) {
+                    break;
+                }
+                return null;
             }
             msg = wrapped;
             // editedMessage 内层常见 protocolMessage.editedMessage 嵌套
@@ -1313,7 +1317,8 @@ public class ChannelEvolutionService {
             String inner = null;
             for (java.util.Iterator<String> it = msg.fieldNames(); it.hasNext(); ) {
                 String f = it.next();
-                if (!"messageContextInfo".equals(f)) {
+                // 群聊包装壳内常伴随 messageContextInfo / senderKeyDistributionMessage，必须跳过才能取到真正的正文/媒体字段
+                if (!"messageContextInfo".equals(f) && !"senderKeyDistributionMessage".equals(f)) {
                     inner = f;
                     break;
                 }
@@ -1486,13 +1491,22 @@ public class ChannelEvolutionService {
                 }
                 text(o, sb.toString());
             }
+            // WhatsApp 频道邀请卡片
+            case "newsletterAdminInviteMessage", "newsletterFollowerInviteMessageV2" -> {
+                JsonNode inv = msg.path(type);
+                String nName = StrUtil.blankToDefault(inv.path("newsletterName").asText(null), "WhatsApp 频道");
+                String cap = StrUtil.trimToEmpty(inv.path("caption").asText(""));
+                text(o, StrUtil.isNotBlank(cap) ? "[频道邀请] " + nName + "\n" + cap : "[频道邀请] " + nName);
+            }
             // 语音 / 视频通话记录
             case "call", "callLogMesssage", "callLogMessage", "bcallMessage" -> text(o, "[语音/视频通话]");
-            // 纯协议、相册头、加密回执类消息：静默忽略，不产生空白或报错气泡
+            // 纯协议、相册头、群动态提醒、加密子回执类消息：静默忽略，不产生空白或报错气泡
             case "protocolMessage", "senderKeyDistributionMessage", "messageContextInfo", "pollUpdateMessage",
                  "keepInChatMessage", "pinInChatMessage", "albumMessage", "encReactionMessage",
-                 "encEventResponseMessage", "eventResponseMessage", "statusMentionMessage",
-                 "requestPhoneNumberMessage", "sharePhoneNumberMessage", "unknown", "" -> {
+                 "encEventResponseMessage", "eventResponseMessage", "encCommentMessage",
+                 "statusMentionMessage", "groupStatusMentionMessage", "groupStatusMessage", "groupStatusMessageV2",
+                 "secretEncryptedMessage", "stickerSyncRmrMessage", "messageHistoryBundle", "messageHistoryNotice",
+                 "limitSharingMessage", "requestPhoneNumberMessage", "sharePhoneNumberMessage", "unknown", "" -> {
                 return null;
             }
             default -> {
