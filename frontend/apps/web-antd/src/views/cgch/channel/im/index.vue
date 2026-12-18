@@ -76,6 +76,11 @@ import {
   onChannelRealtime,
   reconnectChannelRealtimeNow,
 } from '#/utils/channel-realtime';
+import {
+  isValidNewChatPhone,
+  normalizeNewChatPhone,
+  pickConversationTitle,
+} from './new-chat';
 import { friendlyMessagePreview } from './preview';
 import { followUpSummaryText } from './follow-up';
 import { conversationEmptyDescription } from './list-empty';
@@ -181,7 +186,13 @@ const props = defineProps<{
   openId?: number;
   view?: 'mine' | 'team';
 }>();
-const emit = defineEmits<{ changed: [] }>();
+const emit = defineEmits<{
+  changed: [];
+  /** 新建会话后通知会话页：切回「我的」、清空等级/群聊/优先级筛选、必要时切到发送账号 */
+  'focus-new-conversation': [
+    payload: { accountId?: number; switchAccount: boolean },
+  ];
+}>();
 
 const router = useRouter();
 const route = useRoute();
@@ -2513,9 +2524,9 @@ const filterCountry = (input: string, option: any) =>
 /** WhatsApp 群成员上限（2023 起官方上限 1024；如产品另有口径，只改这里） */
 const GROUP_MAX_MEMBERS = 1024;
 
-/** 区号 + 号码 → 纯数字 */
+/** 区号 + 号码 → 纯数字（输入本身带 + / 00 国际前缀时不再重复拼区号） */
 function phoneDigits(code: string, phone: string) {
-  return `${code}${phone}`.replaceAll(/\D/g, '');
+  return normalizeNewChatPhone(code, phone);
 }
 
 async function startChatFromContact(payload: { digits: string; name: string }) {
@@ -2548,6 +2559,69 @@ function openNewChat() {
   newOpen.value = true;
 }
 
+/** 把焦点放到聊天输入框，用户可以直接开始打字 */
+const listScrollRef = ref<HTMLElement>();
+function focusComposer() {
+  const el = document.querySelector<HTMLTextAreaElement>('.im-composer textarea');
+  if (!el || el.disabled) return;
+  el.focus();
+  // 部分浏览器在弹窗刚关闭时会抢回焦点，延后一帧再聚焦一次
+  setTimeout(() => {
+    if (document.activeElement !== el && !el.disabled) el.focus();
+  }, 80);
+}
+
+/**
+ * 新建会话成功后的收口（会话管理优化）：
+ * 1) 关弹窗（调用方已关）；2) 清掉会遮挡新会话的筛选（搜索词 / 未读·收藏·归档·团队 / 状态）；
+ * 3) 当前选中账号与发送账号不一致时切到发送账号；4) 会话页切回「我的」并清等级/群聊/优先级筛选；
+ * 5) 刷新列表 → 把新会话置顶 → 自动打开 → 聚焦输入框。已存在相同会话时同样直接打开原会话。
+ */
+async function focusNewConversation(id: number, sentAccountId?: number) {
+  // 2) 清本地筛选
+  keyword.value = '';
+  searchedKeyword.value = '';
+  listFilter.value = 'all';
+  statusFilter.value = 'open'; // 新建会话状态为空，按「进行中」展示
+
+  // 3) 账号：只有当前明确选中了某个号码且与发送号码不一致时才切换；「全部账号」保持全部
+  const switchAccount =
+    accountId.value != null &&
+    sentAccountId != null &&
+    accountId.value !== sentAccountId;
+  if (switchAccount) {
+    accountId.value = sentAccountId;
+  }
+
+  // 4) 通知会话页：切「我的」、清筛选、必要时切到发送账号
+  emit('focus-new-conversation', {
+    accountId: sentAccountId,
+    switchAccount,
+  });
+  await nextTick();
+
+  // 5) 刷新第一页并找到新会话（后端已把空会话按创建时间排在顶部；这里再保证本地置顶）
+  await loadConversations(true);
+  let conv = conversations.value.find((x) => x.id === id);
+  if (!conv) {
+    // 兜底：按编号直接取（避免列表分页/筛选边界导致找不到）
+    conv = await getWaConversation(id, { showErrorMessage: false }).catch(
+      () => undefined,
+    );
+  }
+  if (!conv) {
+    message.success('会话已创建，但列表刷新稍慢，请稍后在列表顶部查看');
+    return;
+  }
+  conversations.value = [conv, ...conversations.value.filter((x) => x.id !== id)];
+  await nextTick();
+  // 列表滚到顶部，保证新会话肉眼可见（列表很长时用户可能停在中间）
+  if (listScrollRef.value) listScrollRef.value.scrollTop = 0;
+  await openConversation(conv);
+  await nextTick();
+  focusComposer();
+}
+
 async function confirmNewChat() {
   if (!newPhone.value.trim()) {
     newPhoneError.value = '请先填写客户电话号码';
@@ -2555,7 +2629,7 @@ async function confirmNewChat() {
     return;
   }
   const to = phoneDigits(newCountry.value, newPhone.value);
-  if (to.length < 8 || to.length > 15) {
+  if (!isValidNewChatPhone(to)) {
     newPhoneError.value = '电话号码格式不正确（含国家/地区码后应为 8~15 位数字）';
     message.warning('请填写正确的电话号码（含国家/地区码）');
     return;
@@ -2565,13 +2639,21 @@ async function confirmNewChat() {
     message.warning('请选择发送号码');
     return;
   }
+  if (newSending.value) return;
   newSending.value = true;
   try {
     const id = await createWaConversation(newForm.accountId, to);
     newOpen.value = false;
-    await loadConversations(true);
-    const conv = conversations.value.find((x) => x.id === id);
-    if (conv) await openConversation(conv);
+    await focusNewConversation(id, newForm.accountId);
+  } catch (error: any) {
+    // 创建失败：明确提示具体原因，保留弹窗与已输入内容
+    const reason =
+      error?.response?.data?.msg ||
+      error?.msg ||
+      error?.message ||
+      '创建会话失败，请稍后重试';
+    newPhoneError.value = String(reason);
+    message.error(String(reason));
   } finally {
     newSending.value = false;
   }
@@ -2684,7 +2766,8 @@ const MEDIA_LABEL: Record<string, string> = {
   sticker: '表情',
 };
 const initials = (c: ChannelWaApi.Conversation) => {
-  const raw = (c.remarkName || cleanText(c.profileName) || c.customerName || c.waId || '?').trim();
+  // 已关联 CRM 客户优先用客户名称/头像首字母（其次 WhatsApp 昵称，最后号码）
+  const raw = (c.remarkName || cleanText(c.customerName) || cleanText(c.profileName) || c.waId || '?').trim();
   const ch = raw.replace(/^[+\s]+/, '').slice(0, 1);
   return (ch || '?').toUpperCase();
 };
@@ -2699,7 +2782,7 @@ const AVATAR_GRADIENTS = [
   'linear-gradient(180deg, #FF5C85 0%, #FF2D55 100%)', // 玫瑰粉
 ];
 const avatarBg = (c: ChannelWaApi.Conversation) => {
-  const seed = String(c.profileName || c.waId || c.id || '');
+  const seed = String(c.remarkName || c.customerName || c.profileName || c.waId || c.id || '');
   let h = 0;
   for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) >>> 0;
   return AVATAR_GRADIENTS[h % AVATAR_GRADIENTS.length];
@@ -2744,6 +2827,19 @@ const contact = (c: ChannelWaApi.Conversation) =>
     : c.platform === 'web'
       ? `官网访客 ${c.waId.slice(-4).toUpperCase()}`
       : `${plat(c).label} 用户`);
+
+/**
+ * 会话展示名（列表/聊天窗标题）：
+ * 备注名（业务员手动设置）> 已关联 CRM 客户名称 > 未关联客户时展示完整国际电话号码（+86…）。
+ * 群聊仍优先展示群名称。
+ */
+const convTitle = (c: ChannelWaApi.Conversation) =>
+  pickConversationTitle(
+    c,
+    hiddenNumber(c) && isWa(c)
+      ? `隐藏号码联系人 ·${c.waId.replace('@lid', '').slice(-4)}`
+      : contact(c) || '未知号码',
+  );
 const hm = (t?: number | string) => fmtDateTime(t, 'HH:mm');
 const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
 </script>
@@ -2988,7 +3084,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
           </div>
         </div>
 
-        <div class="im-list-scroll flex-1 overflow-auto pb-2" role="listbox" aria-label="会话列表">
+        <div ref="listScrollRef" class="im-list-scroll flex-1 overflow-auto pb-2" role="listbox" aria-label="会话列表">
           <Spin :spinning="listLoading">
             <div
               v-if="listLoadError"
@@ -3039,7 +3135,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
             <div
               v-for="c in conversations"
               :key="c.id"
-              :aria-label="`打开会话 ${c.remarkName || cleanText(c.profileName) || c.customerName || contact(c)}`"
+              :aria-label="`打开会话 ${convTitle(c)}`"
               class="im-contact flex cursor-pointer items-start gap-3"
               :class="{ 'im-selected': current?.id === c.id }"
               role="option"
@@ -3078,7 +3174,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                       v-if="c.group"
                       icon="lucide:users"
                       class="mr-1 inline size-3.5 align-[-2px] text-[#6E6E73]"
-                    />{{ cleanText(c.remarkName || cleanText(c.profileName) || c.customerName || contact(c)) }}
+                    />{{ convTitle(c) }}
                   </span>
                   <span
                     class="shrink-0 text-[11.5px] tabular-nums"
@@ -3100,7 +3196,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                       v-if="teamView && c.handlerName"
                       class="mr-1 font-medium text-[#007AFF]"
                       >[{{ c.handlerName }}]</span
-                    >{{ friendlyMessagePreview(c.lastMessagePreview) }}
+                    >{{ friendlyMessagePreview(c.lastMessagePreview, '暂未发送消息') }}
                   </span>
                   <span
                     v-if="c.unreadCount"
@@ -3243,9 +3339,9 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                   <div class="flex min-w-0 max-w-full items-center gap-1">
                     <span
                       class="truncate text-[16px] font-bold leading-6 tracking-tight text-[#1D1D1F]"
-                      :title="cleanText(current.remarkName || contact(current))"
+                      :title="convTitle(current)"
                     >
-                      {{ cleanText(current.remarkName || contact(current)) }}
+                      {{ convTitle(current) }}
                     </span>
                     <button
                       type="button"
@@ -4544,7 +4640,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
           >
           <div class="w-full min-w-0">
             <div class="truncate text-[16px] font-bold tracking-tight text-[#1D1D1F]">
-              {{ cleanText(customer?.name || current.remarkName || contact(current)) }}
+              {{ customer?.name || convTitle(current) }}
             </div>
             <div class="mt-0.5 truncate text-[12px] text-[#86868B]">
               {{
@@ -4979,7 +5075,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                 {{ smartTime(o.lastMessageTime) }}</span
               >
               <span class="truncate text-[12.5px] text-[#1D1D1F]">{{
-                friendlyMessagePreview(o.lastMessagePreview)
+                friendlyMessagePreview(o.lastMessagePreview, '暂未发送消息')
               }}</span>
             </span>
             <span

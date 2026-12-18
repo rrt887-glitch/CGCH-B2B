@@ -109,6 +109,22 @@ function toggleLevel(n: number) {
 function clearFilters() {
   filters.value = { levels: [], highPriority: false };
 }
+
+/** 会话页里新建对话成功后：切回「我的」、清空等级/群聊/优先级筛选，必要时选中发送账号，保证新会话可见 */
+function onFocusNewConversation(payload: {
+  accountId?: number;
+  switchAccount: boolean;
+}) {
+  openId.value = undefined;
+  view.value = 'mine';
+  filters.value = { levels: [], highPriority: false };
+  if (payload?.switchAccount && payload.accountId != null) {
+    selected.value = { kind: 'im', id: payload.accountId };
+  } else if (selected.value.kind !== 'im') {
+    selected.value = { kind: 'im' };
+  }
+  void loadCounts();
+}
 const accountKey = computed(
   () => `${selected.value.kind}:${selected.value.id ?? 'all'}`,
 );
@@ -362,6 +378,7 @@ onDeactivated(() => {
           :open-id="openId"
           :view="view"
           @changed="loadCounts"
+          @focus-new-conversation="onFocusNewConversation"
         >
           <template #list-controls>
             <div class="conv-subhead">

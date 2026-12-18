@@ -14,9 +14,12 @@ const TYPE_LABELS: Record<string, string> = {
   video: '[视频]',
 };
 
-export function friendlyMessagePreview(text?: null | string): string {
+export function friendlyMessagePreview(
+  text?: null | string,
+  emptyText = '暂无消息内容',
+): string {
   const s = (text ?? '').trim();
-  if (!s) return '暂无消息内容';
+  if (!s) return emptyText;
   return s.replace(/\[(audio|contacts|document|image|location|sticker|video)\]/gi, (whole, key: string) => {
     return TYPE_LABELS[key.toLowerCase()] ?? whole;
   });

@@ -13,4 +13,12 @@ describe('会话列表摘要占位（AUD-04）', () => {
     expect(friendlyMessagePreview('')).toBe('暂无消息内容');
     expect(friendlyMessagePreview(undefined)).toBe('暂无消息内容');
   });
+
+  it('新建但未发消息的会话：摘要显示「暂未发送消息」', () => {
+    expect(friendlyMessagePreview(undefined, '暂未发送消息')).toBe(
+      '暂未发送消息',
+    );
+    expect(friendlyMessagePreview('  ', '暂未发送消息')).toBe('暂未发送消息');
+    expect(friendlyMessagePreview('[sticker]', '暂未发送消息')).toBe('[表情]');
+  });
 });

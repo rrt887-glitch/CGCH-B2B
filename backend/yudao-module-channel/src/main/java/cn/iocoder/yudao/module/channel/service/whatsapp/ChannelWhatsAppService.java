@@ -1783,19 +1783,64 @@ public class ChannelWhatsAppService {
      * 返回会话编号，前端直接打开它。
      */
     /** 发起私聊：只创建/复用会话，不发送消息 */
+    /**
+     * 发起新对话（新建会话或打开已有会话）。
+     *
+     * 规则（会话管理优化）：
+     * - 号码统一成「纯数字国际格式」参与匹配：去空格/括号/连接符、去掉 00 国际前缀；
+     * - 去重键 = 发送账号 + 客户国际号码：同账号同号码直接复用原会话（保留历史消息），不同账号各自独立；
+     * - 空会话（还没发任何消息）也要出现在左侧列表顶部：写入 last_message_time = 创建时间
+     *   （列表按 last_message_time DESC 排序，NULL 在 MySQL 里会排到最后，导致新会话"看不见"）；
+     * - 不能给本公司自有号码发起会话（否则会被当成内部会话过滤掉，建完就消失）；
+     * - 仅 WhatsApp 号码支持主动发起新对话。
+     */
     public Long createConversation(Long userId, Long accountId, String to) {
         ChannelWaAccountDO a = validateAccount(userId, accountId);
-        String digits = digits(to);
+        if (!a.isWhatsApp()) {
+            throw exception(WA_NEW_CHAT_ONLY_WHATSAPP);
+        }
+        String digits = normalizeNewChatDigits(to);
         if (digits.length() < 8 || digits.length() > 15) {
             throw exception(WA_PHONE_INVALID);
+        }
+        if (isOwnAccountNumber(digits)) {
+            throw exception(WA_PHONE_IS_OWN);
         }
         ChannelWaConversationDO conv = conversationMapper.selectByAccountIdAndWaId(a.getId(), digits);
         if (conv == null) {
             conv = ChannelWaConversationDO.builder().accountId(a.getId()).platform(platformOf(a))
-                    .waId(digits).customerId(findCustomerId(digits)).unreadCount(0).build();
+                    .waId(digits).customerId(findCustomerId(digits)).unreadCount(0)
+                    // 空会话按创建时间排在列表顶部；发出首条消息后会被真实消息时间覆盖
+                    .lastMessageTime(LocalDateTime.now())
+                    .build();
             conv = insertConversationOrGet(conv);
+        } else {
+            // 已有会话：不新建、保留全部历史消息；两种情况顺手修正，避免"创建成功却看不到"：
+            // 1) 之前被归档 → 恢复到收件箱；
+            // 2) 历史遗留的空会话（没有消息、last_message_time 为空）→ 补上当前时间使其排在列表顶部
+            boolean archived = Boolean.TRUE.equals(conv.getArchived());
+            boolean emptyLegacy = conv.getLastMessageTime() == null;
+            if (archived || emptyLegacy) {
+                ChannelWaConversationDO update = new ChannelWaConversationDO().setId(conv.getId());
+                if (archived) {
+                    update.setArchived(false);
+                }
+                if (emptyLegacy) {
+                    update.setLastMessageTime(LocalDateTime.now());
+                }
+                conversationMapper.updateById(update);
+            }
         }
         return conv.getId();
+    }
+
+    /** 新对话号码规范化：纯数字；去掉 00 国际前缀；+ 号本身由 digits 去除 */
+    static String normalizeNewChatDigits(String raw) {
+        String d = digits(raw);
+        if (d.startsWith("00") && d.length() > 9) {
+            d = d.substring(2);
+        }
+        return d;
     }
 
     public Long createGroup(Long userId,
