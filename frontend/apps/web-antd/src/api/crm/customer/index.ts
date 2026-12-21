@@ -283,7 +283,9 @@ export function mergeDuplicateCustomers(masterId: number, duplicateIds: number[]
 
 /** 一键按推荐主记录安全合并全部重复客户 */
 export function mergeAllDuplicateCustomers() {
-  return requestClient.post<{ groupCount: number; mergedCount: number }>(
-    '/crm/dedup/merge-all',
-  );
+  return requestClient.post<{
+    groupCount: number;
+    mergedCount: number;
+    skippedNameOnlyGroups?: number;
+  }>('/crm/dedup/merge-all');
 }

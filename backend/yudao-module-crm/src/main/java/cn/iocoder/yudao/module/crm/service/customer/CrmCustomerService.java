@@ -196,6 +196,17 @@ public interface CrmCustomerService {
      */
     CrmCustomerDO findDuplicateCustomerByContact(String email, String... phones);
 
+    /**
+     * 按客户名称（+ 公司规则）在当前租户全部客户（含公海）中查找已有客户，用于线索转客户兜底去重
+     *
+     * 规则与新建/导入一致：名称标准化后相等，且不属于「双方公司名都填写且不同」
+     *
+     * @param name        客户名称
+     * @param companyName 公司名称（可为空）
+     * @return 命中的已有客户，未命中返回 null
+     */
+    CrmCustomerDO findDuplicateCustomerByName(String name, String companyName);
+
     // ==================== 公海相关操作 ====================
 
     /**

@@ -12,6 +12,7 @@ import cn.iocoder.yudao.module.crm.dal.dataobject.contact.CrmContactDO;
 import cn.iocoder.yudao.module.crm.dal.dataobject.contract.CrmContractDO;
 import cn.iocoder.yudao.module.crm.dal.dataobject.customer.CrmCustomerDO;
 import cn.iocoder.yudao.module.crm.dal.dataobject.followup.CrmFollowUpRecordDO;
+import cn.iocoder.yudao.module.crm.dal.dataobject.permission.CrmOwnerRecordDO;
 import cn.iocoder.yudao.module.crm.dal.dataobject.receivable.CrmReceivableDO;
 import cn.iocoder.yudao.module.crm.dal.dataobject.receivable.CrmReceivablePlanDO;
 import cn.iocoder.yudao.module.crm.dal.mysql.business.CrmBusinessMapper;
@@ -20,6 +21,7 @@ import cn.iocoder.yudao.module.crm.dal.mysql.contact.CrmContactMapper;
 import cn.iocoder.yudao.module.crm.dal.mysql.contract.CrmContractMapper;
 import cn.iocoder.yudao.module.crm.dal.mysql.customer.CrmCustomerMapper;
 import cn.iocoder.yudao.module.crm.dal.mysql.followup.CrmFollowUpRecordMapper;
+import cn.iocoder.yudao.module.crm.dal.mysql.permission.CrmOwnerRecordMapper;
 import cn.iocoder.yudao.module.crm.dal.mysql.receivable.CrmReceivableMapper;
 import cn.iocoder.yudao.module.crm.dal.mysql.receivable.CrmReceivablePlanMapper;
 import cn.iocoder.yudao.module.crm.enums.common.CrmBizTypeEnum;
@@ -67,6 +69,8 @@ public class CrmCustomerDedupService {
     private CrmFollowUpRecordMapper followUpRecordMapper;
     @Resource
     private CrmPermissionService permissionService;
+    @Resource
+    private CrmOwnerRecordMapper ownerRecordMapper;
     @Resource
     private CrmDemandProductService demandProductService;
     @Resource
@@ -174,7 +178,13 @@ public class CrmCustomerDedupService {
             List<DuplicateCluster> clusters = clusterDuplicates(all);
             int groupCount = 0;
             int mergedCount = 0;
+            int skippedNameOnlyGroups = 0;
             for (DuplicateCluster cluster : clusters) {
+                // 一键合并只处理有电话/邮箱证据的组；仅同名的组（英文昵称重名、公司为空）误合并风险高，留给人工逐组确认
+                if (!hasContactEvidence(cluster.reasons())) {
+                    skippedNameOnlyGroups++;
+                    continue;
+                }
                 CrmCustomerDO master = pickRecommendedMaster(cluster.customers());
                 List<Long> dupIds = cluster.customers().stream()
                         .map(CrmCustomerDO::getId)
@@ -188,6 +198,7 @@ public class CrmCustomerDedupService {
             Map<String, Integer> res = new LinkedHashMap<>();
             res.put("groupCount", groupCount);
             res.put("mergedCount", mergedCount);
+            res.put("skippedNameOnlyGroups", skippedNameOnlyGroups);
             return res;
         });
     }
@@ -238,6 +249,11 @@ public class CrmCustomerDedupService {
                 .eq(CrmFollowUpRecordDO::getBizType, CrmBizTypeEnum.CRM_CUSTOMER.getType())
                 .in(CrmFollowUpRecordDO::getBizId, actualDupIds)
                 .set(CrmFollowUpRecordDO::getBizId, masterId));
+        // 负责人变更记录（含公海进出记录）也迁到主客户，保留历史
+        ownerRecordMapper.update(null, new LambdaUpdateWrapper<CrmOwnerRecordDO>()
+                .eq(CrmOwnerRecordDO::getBizType, CrmBizTypeEnum.CRM_CUSTOMER.getType())
+                .in(CrmOwnerRecordDO::getBizId, actualDupIds)
+                .set(CrmOwnerRecordDO::getBizId, masterId));
 
         // 3. 迁移外部模块（channel 会话、邮件、背调、案例等）外键到主客户
         if (CollUtil.isNotEmpty(mergeHooks)) {
@@ -398,6 +414,11 @@ public class CrmCustomerDedupService {
 
     /** 纯函数聚类：并查集找出所有重复客户分组（便于单测覆盖） */
     record DuplicateCluster(List<CrmCustomerDO> customers, List<String> reasons) {
+    }
+
+    /** 分组是否有电话/邮箱等强证据（仅同名不算；用于一键合并的安全门槛） */
+    static boolean hasContactEvidence(List<String> reasons) {
+        return reasons != null && (reasons.contains("联系电话") || reasons.contains("客户邮箱"));
     }
 
     static List<DuplicateCluster> clusterDuplicates(List<CrmCustomerDO> customers) {

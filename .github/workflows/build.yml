@@ -2871,7 +2871,7 @@ jobs:
         working-directory: backend
         run: |
           set +e
-          mvn -B -ntp -pl yudao-module-crm,yudao-module-system -am test -Dtest='CrmCustomerImportDedupeTest' -Dsurefire.failIfNoSpecifiedTests=false -DfailIfNoTests=false -Daether.connector.http.retryHandler.count=5 2>&1 | tee ../unittest-modules.log
+          mvn -B -ntp -pl yudao-module-crm,yudao-module-system -am test -Dtest='CrmCustomerImportDedupeTest,CrmCustomerDedupLogicTest' -Dsurefire.failIfNoSpecifiedTests=false -DfailIfNoTests=false -Daether.connector.http.retryHandler.count=5 2>&1 | tee ../unittest-modules.log
           code=${PIPESTATUS[0]}
           if [ "$code" -ne 0 ]; then
             grep -E 'Tests run:|FAILURE!|<<< FAILURE|<<< ERROR|\[ERROR\]' ../unittest-modules.log | tail -30 | sed 's/%/%25/g' | cut -c1-300 | awk '{printf "::error::%s%%0A", $0}'

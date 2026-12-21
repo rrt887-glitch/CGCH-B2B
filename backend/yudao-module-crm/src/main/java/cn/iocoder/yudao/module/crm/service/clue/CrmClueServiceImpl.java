@@ -194,10 +194,19 @@ public class CrmClueServiceImpl implements CrmClueService {
         cn.iocoder.yudao.module.crm.dal.dataobject.customer.CrmCustomerDO existingCustomer =
                 customerService.findDuplicateCustomerByContact(
                         clue.getEmail(), clue.getWhatsapp(), clue.getMobile(), clue.getTelephone());
+        boolean matchedByContact = existingCustomer != null;
+        // 联系方式没命中时，再按「同名 + 公司规则」复用已有客户：
+        // 否则 createCustomer 的名称查重会直接报「客户名称已存在」，线索（尤其是只有英文昵称的 WhatsApp 线索）永远无法转化
+        if (existingCustomer == null) {
+            existingCustomer = customerService.findDuplicateCustomerByName(clue.getName(), clue.getCompanyName());
+        }
         Long customerId;
         if (existingCustomer != null) {
             customerId = existingCustomer.getId();
-            backfillExistingCustomerFromClue(existingCustomer, clue);
+            if (matchedByContact) {
+                // 只有邮箱/电话匹配（证据充分）才回填空白联系方式；仅同名复用时不动对方资料，避免把两个人的联系方式混在一起
+                backfillExistingCustomerFromClue(existingCustomer, clue);
+            }
         } else {
             customerId = customerService.createCustomer(BeanUtils.toBean(clue, CrmCustomerCreateReqBO.class), userId);
         }

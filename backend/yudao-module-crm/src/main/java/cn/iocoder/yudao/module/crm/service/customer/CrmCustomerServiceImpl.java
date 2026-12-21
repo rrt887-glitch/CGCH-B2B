@@ -1000,6 +1000,26 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
         return null;
     }
 
+    @Override
+    public CrmCustomerDO findDuplicateCustomerByName(String name, String companyName) {
+        String nameKey = normalizeNameKey(name);
+        if (nameKey == null) {
+            return null;
+        }
+        List<CrmCustomerDO> nameCandidates = customerMapper.selectList(new LambdaQueryWrapperX<CrmCustomerDO>()
+                .select(CrmCustomerDO::getId, CrmCustomerDO::getName, CrmCustomerDO::getCompanyName)
+                .like(CrmCustomerDO::getName, StrUtil.trim(name))
+                .orderByDesc(CrmCustomerDO::getId)
+                .last("LIMIT 50"));
+        for (CrmCustomerDO exist : nameCandidates) {
+            if (nameKey.equals(normalizeNameKey(exist.getName()))
+                    && !isDifferentCompany(exist.getCompanyName(), companyName)) {
+                return exist;
+            }
+        }
+        return null;
+    }
+
     /** 手动新建客户前的租户全库查重（与批量导入保持一致口径：名称/联系电话/邮箱任一命中即阻止） */
     private void validateNoDuplicateCustomer(CrmCustomerDO customer) {
         String nameKey = normalizeNameKey(customer.getName());
@@ -1007,18 +1027,8 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
         List<String> phoneKeys = extractPhoneKeys(customer.getWhatsapp(), customer.getMobile(), customer.getTelephone());
         List<String> hitFields = new ArrayList<>();
 
-        if (nameKey != null) {
-            List<CrmCustomerDO> nameCandidates = customerMapper.selectList(new LambdaQueryWrapperX<CrmCustomerDO>()
-                    .select(CrmCustomerDO::getId, CrmCustomerDO::getName, CrmCustomerDO::getCompanyName)
-                    .like(CrmCustomerDO::getName, StrUtil.trim(customer.getName()))
-                    .last("LIMIT 50"));
-            for (CrmCustomerDO exist : nameCandidates) {
-                if (nameKey.equals(normalizeNameKey(exist.getName()))
-                        && !isDifferentCompany(exist.getCompanyName(), customer.getCompanyName())) {
-                    hitFields.add("客户名称");
-                    break;
-                }
-            }
+        if (nameKey != null && findDuplicateCustomerByName(customer.getName(), customer.getCompanyName()) != null) {
+            hitFields.add("客户名称");
         }
         if (!phoneKeys.isEmpty()
                 && findDuplicateCustomerByContact(null, customer.getWhatsapp(), customer.getMobile(), customer.getTelephone()) != null) {

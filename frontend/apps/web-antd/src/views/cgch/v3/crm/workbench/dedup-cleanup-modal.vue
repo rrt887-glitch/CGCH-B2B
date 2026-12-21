@@ -100,15 +100,17 @@ function handleMergeAll() {
   if (!groups.value.length || mergingAll.value) return;
   Modal.confirm({
     title: '确认一键安全合并全部重复客户？',
-    content: `将按每组「推荐保留」的主客户自动合并共 ${groups.value.length} 组（清理 ${totalRedundantCount.value} 条冗余记录）。所有聊天会话、邮件、跟进小记、联系人、商机/订单以及备注与需求产品都会完整迁移保留，不会丢失数据。`,
+    content: `将按每组「推荐保留」的主客户自动合并有「联系电话 / 客户邮箱」证据的重复组，仅同名（需人工确认）的组会跳过；共发现 ${groups.value.length} 组。所有聊天会话、邮件、跟进小记、联系人、商机/订单以及备注与需求产品都会完整迁移保留，不会丢失数据。`,
     okText: '确认合并',
     cancelText: '取消',
     async onOk() {
       mergingAll.value = true;
       try {
         const res = await mergeAllDuplicateCustomers();
+        const skipped = Number(res.skippedNameOnlyGroups || 0);
         message.success(
-          `已完成 ${res.groupCount} 组去重，共安全合并 ${res.mergedCount} 条重复客户`,
+          `已完成 ${res.groupCount} 组去重，共安全合并 ${res.mergedCount} 条重复客户` +
+            (skipped > 0 ? `；另有 ${skipped} 组仅同名，需人工确认后逐组合并` : ''),
         );
         emit('merged');
         await loadGroups();
@@ -117,6 +119,11 @@ function handleMergeAll() {
       }
     },
   });
+}
+
+/** 该组是否只有「同名」证据（没有电话/邮箱强证据）：一键合并会跳过，需人工确认 */
+function isNameOnlyGroup(g: CrmDuplicateGroup) {
+  return !g.reasons.some((r) => r === '联系电话' || r === '客户邮箱');
 }
 
 function contactSummary(c: CrmDuplicateCustomerItem) {
@@ -152,6 +159,7 @@ function contactSummary(c: CrmDuplicateCustomerItem) {
           </div>
           <div class="mt-0.5 text-[11.5px] text-[#6E6E73]">
             合并时自动补全主客户空白字段与备注，并把聊天会话、邮件、跟进小记、联系人、商机与订单全部迁移至主客户，不会丢失任何数据。
+            一键合并只自动处理有<b>电话/邮箱</b>证据的组；仅同名的组请核对后逐组人工合并。
           </div>
         </div>
         <div class="flex shrink-0 items-center gap-2">
@@ -169,6 +177,7 @@ function contactSummary(c: CrmDuplicateCustomerItem) {
             type="button"
             class="inline-flex items-center gap-1.5 rounded-lg bg-[#0071E3] px-3.5 py-1.5 text-[12.5px] font-semibold text-white hover:bg-[#0062C4] disabled:opacity-50"
             :disabled="loading || mergingAll || mergingGroupIdx !== null"
+            title="仅自动合并有联系电话/客户邮箱证据的组；仅同名的组需人工逐组确认"
             @click="handleMergeAll"
           >
             <IconifyIcon icon="lucide:sparkles" class="size-3.5" />
@@ -208,6 +217,12 @@ function contactSummary(c: CrmDuplicateCustomerItem) {
                   class="rounded-full bg-[#FFF2ED] px-2 py-0.5 text-[11px] font-medium text-[#C93400]"
                 >
                   {{ r }}重复
+                </span>
+                <span
+                  v-if="isNameOnlyGroup(group)"
+                  class="rounded-full bg-[#FFF7E6] px-2 py-0.5 text-[11px] font-medium text-[#B25E09]"
+                >
+                  仅同名 · 需人工确认
                 </span>
               </div>
               <button
