@@ -64,6 +64,8 @@ public class CrmCustomerController {
     private AdminUserApi adminUserApi;
     @Resource
     private cn.iocoder.yudao.module.crm.dal.mysql.followup.CrmFollowUpRecordMapper followUpRecordMapper;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private cn.iocoder.yudao.module.crm.service.customer.CrmCustomerLatestMessageProvider latestMessageProvider;
 
     @PostMapping("/create")
     @Operation(summary = "创建客户")
@@ -196,6 +198,8 @@ public class CrmCustomerController {
         });
         // 2.3 批量补「最新一条跟进小记」（列表展示用，一次查询取每个客户最新一条）
         fillLatestFollowUps(result);
+        // 2.4 批量补「最新信息」（最新一条聊天/来信内容，独立于需求产品和跟进小记）
+        fillLatestMessages(result);
         return result;
     }
 
@@ -241,6 +245,45 @@ public class CrmCustomerController {
             vo.setLatestFollowUpCreator(uid == null ? "系统" : followUsers.getOrDefault(uid, null) == null
                     ? "系统" : followUsers.get(uid).getNickname());
         }
+    }
+
+    /** 客户列表「最新信息」列：批量取每个客户最新一条聊天/来信内容（不与需求产品、跟进小记混淆） */
+    private void fillLatestMessages(List<CrmCustomerRespVO> customers) {
+        if (CollUtil.isEmpty(customers)) {
+            return;
+        }
+        List<Long> ids = customers.stream().map(CrmCustomerRespVO::getId).filter(java.util.Objects::nonNull).toList();
+        if (ids.isEmpty()) {
+            return;
+        }
+        Map<Long, cn.iocoder.yudao.module.crm.service.customer.CrmCustomerLatestMessageProvider.LatestMessage> latestMap =
+                latestMessageProvider == null ? Map.of() : latestMessageProvider.getLatestMessages(ids);
+        for (CrmCustomerRespVO vo : customers) {
+            cn.iocoder.yudao.module.crm.service.customer.CrmCustomerLatestMessageProvider.LatestMessage msg =
+                    latestMap.get(vo.getId());
+            if (msg != null && cn.hutool.core.util.StrUtil.isNotBlank(msg.content())) {
+                vo.setLatestMessageContent(msg.content());
+                vo.setLatestMessageTime(msg.time());
+                vo.setLatestMessageChannel(msg.channel());
+                continue;
+            }
+            // 兜底：若历史聊天进线客户尚未在会话表回填 customer_id，且 contactLastContent 不是人工跟进小记，则兜底展示
+            if (cn.hutool.core.util.StrUtil.isNotBlank(vo.getContactLastContent())
+                    && isChatOrMailSource(vo.getSource())
+                    && !java.util.Objects.equals(vo.getContactLastContent().trim(),
+                            cn.hutool.core.util.StrUtil.trim(vo.getLatestFollowUpContent()))) {
+                vo.setLatestMessageContent(vo.getContactLastContent().trim());
+                vo.setLatestMessageTime(vo.getContactLastTime());
+            }
+        }
+    }
+
+    private static boolean isChatOrMailSource(Integer source) {
+        if (source == null) {
+            return false;
+        }
+        return source == 10 || source == 11 || source == 15 || source == 16
+                || source == 17 || source == 18 || source == 19;
     }
 
     @PostMapping("/import-failure-excel")

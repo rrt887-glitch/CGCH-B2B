@@ -48,6 +48,9 @@ export namespace CrmCustomerApi {
     latestFollowUpContent?: string; // 最新一条跟进小记内容
     latestFollowUpTime?: Date | string; // 最新一条跟进小记时间
     latestFollowUpCreator?: string; // 最新一条跟进小记的跟进人
+    latestMessageContent?: string; // 最新一条聊天/来信内容
+    latestMessageTime?: Date | string; // 最新一条聊天/来信时间
+    latestMessageChannel?: string; // 最新一条聊天/来信渠道
   }
 
   /** 客户导入请求 */
@@ -239,4 +242,48 @@ export function getTodayContactCustomerCount() {
 /** 获得分配给我、待跟进的线索数量的客户数量 */
 export function getFollowCustomerCount() {
   return requestClient.get<number>('/crm/customer/follow-count');
+}
+
+export interface CrmDuplicateCustomerItem {
+  id: number;
+  name: string;
+  companyName?: string;
+  email?: string;
+  whatsapp?: string;
+  mobile?: string;
+  telephone?: string;
+  demandProduct?: string;
+  source?: number;
+  stage?: number;
+  dealStatus?: boolean;
+  ownerUserId?: number;
+  ownerUserName?: string;
+  remark?: string;
+  createTime?: Date | string;
+}
+
+export interface CrmDuplicateGroup {
+  reasons: string[];
+  recommendedMasterId: number;
+  customers: CrmDuplicateCustomerItem[];
+}
+
+/** 扫描当前企业全部历史重复客户分组（仅管理员） */
+export function getDuplicateCustomerGroups() {
+  return requestClient.get<CrmDuplicateGroup[]>('/crm/dedup/duplicate-groups');
+}
+
+/** 安全合并一组重复客户到主客户 */
+export function mergeDuplicateCustomers(masterId: number, duplicateIds: number[]) {
+  return requestClient.post<number>('/crm/dedup/merge', {
+    masterId,
+    duplicateIds,
+  });
+}
+
+/** 一键按推荐主记录安全合并全部重复客户 */
+export function mergeAllDuplicateCustomers() {
+  return requestClient.post<{ groupCount: number; mergedCount: number }>(
+    '/crm/dedup/merge-all',
+  );
 }

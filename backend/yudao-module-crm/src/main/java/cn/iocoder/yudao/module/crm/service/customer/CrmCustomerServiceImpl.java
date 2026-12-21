@@ -107,8 +107,10 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
         // 1. 校验拥有客户是否到达上限（实际负责人为当前创建人 userId）
         validateCustomerExceedOwnerLimit(userId, 1);
 
-        // 2. 插入客户（若传了需求产品 ID 列表，则自动按选项表生成标准化展示文案）
+        // 2. 插入客户（先规范化并按租户全库查重，防止手动新建或重复点击产生重复客户）
         CrmCustomerDO customer = initCustomer(createReqVO, userId);
+        normalizeCustomerContacts(customer);
+        validateNoDuplicateCustomer(customer);
         if (createReqVO.getDemandProductIds() != null) {
             List<Long> cleanIds = createReqVO.getDemandProductIds().stream().filter(Objects::nonNull).distinct().toList();
             validateDemandProductIds(cleanIds);
@@ -521,7 +523,7 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
             final int rowNo = entry.getKey();
             CrmCustomerImportExcelVO importCustomer = entry.getValue();
             // 清洗首尾空白并规范国家二字码为大写，避免匹配与展示异常
-            importCustomer.setName(StrUtil.trim(importCustomer.getName()));
+            importCustomer.setName(stripInvisible(importCustomer.getName()));
             if (importCustomer.getMobile() != null) {
                 importCustomer.setMobile(cleanPhoneText(importCustomer.getMobile()));
             }
@@ -529,7 +531,7 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
                 importCustomer.setTelephone(cleanPhoneText(importCustomer.getTelephone()));
             }
             if (importCustomer.getEmail() != null) {
-                importCustomer.setEmail(StrUtil.trim(importCustomer.getEmail()));
+                importCustomer.setEmail(stripInvisible(importCustomer.getEmail()));
             }
             if (importCustomer.getQq() != null) {
                 importCustomer.setQq(StrUtil.trim(importCustomer.getQq()));
@@ -547,7 +549,7 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
                 importCustomer.setFormSource(StrUtil.trim(importCustomer.getFormSource()));
             }
             if (importCustomer.getCompanyName() != null) {
-                importCustomer.setCompanyName(StrUtil.trim(importCustomer.getCompanyName()));
+                importCustomer.setCompanyName(stripInvisible(importCustomer.getCompanyName()));
             }
             if (importCustomer.getWebsite() != null) {
                 importCustomer.setWebsite(StrUtil.trim(importCustomer.getWebsite()));
@@ -896,14 +898,138 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
         return null;
     }
 
+    private static String stripInvisible(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        // 清理零宽字符、BOM、软连字符以及不间断空格（Facebook/Excel 导出数据中常见）
+        return raw.replaceAll("[\\u200B-\\u200D\\uFEFF\\u00AD]", "")
+                .replace('\u00A0', ' ')
+                .trim();
+    }
+
     static String normalizeEmailKey(String rawEmail) {
-        String e = StrUtil.trim(StrUtil.nullToEmpty(rawEmail)).toLowerCase(Locale.ROOT);
+        String e = stripInvisible(StrUtil.nullToEmpty(rawEmail)).toLowerCase(Locale.ROOT);
         return e.contains("@") ? e : null;
     }
 
     static String normalizeNameKey(String rawName) {
-        String n = StrUtil.trim(StrUtil.nullToEmpty(rawName)).toLowerCase(Locale.ROOT);
+        String n = stripInvisible(StrUtil.nullToEmpty(rawName))
+                .replaceAll("\\s+", " ")
+                .toLowerCase(Locale.ROOT);
         return n.isEmpty() ? null : n;
+    }
+
+    private static void normalizeCustomerContacts(CrmCustomerDO c) {
+        if (c == null) {
+            return;
+        }
+        if (c.getName() != null) {
+            c.setName(stripInvisible(c.getName()));
+        }
+        if (c.getCompanyName() != null) {
+            c.setCompanyName(stripInvisible(c.getCompanyName()));
+        }
+        if (c.getEmail() != null) {
+            c.setEmail(stripInvisible(c.getEmail()));
+        }
+        if (c.getMobile() != null) {
+            c.setMobile(cleanPhoneText(c.getMobile()));
+        }
+        if (c.getTelephone() != null) {
+            c.setTelephone(cleanPhoneText(c.getTelephone()));
+        }
+        if (c.getWhatsapp() != null) {
+            c.setWhatsapp(cleanPhoneText(c.getWhatsapp()));
+        }
+    }
+
+    @Override
+    public CrmCustomerDO findDuplicateCustomerByContact(String email, String... phones) {
+        String emailKey = normalizeEmailKey(email);
+        List<String> phoneKeys = extractPhoneKeys(phones);
+        if (emailKey == null && phoneKeys.isEmpty()) {
+            return null;
+        }
+        // 1. 先按邮箱精确命中（MySQL 默认大小写不敏感，再做二次标准化校验，过滤首尾/零宽空白差异）
+        if (emailKey != null) {
+            List<CrmCustomerDO> emailCandidates = customerMapper.selectList(new LambdaQueryWrapperX<CrmCustomerDO>()
+                    .like(CrmCustomerDO::getEmail, emailKey)
+                    .orderByDesc(CrmCustomerDO::getId)
+                    .last("LIMIT 50"));
+            for (CrmCustomerDO c : emailCandidates) {
+                if (emailKey.equals(normalizeEmailKey(c.getEmail()))) {
+                    return c;
+                }
+            }
+        }
+        // 2. 再按电话尾号拉取候选，用统一 extractPhoneKeys 做精确比对（兼容 +86/0086/本地号、手机/座机/WhatsApp 交叉）
+        if (!phoneKeys.isEmpty()) {
+            Set<String> tails = new LinkedHashSet<>();
+            for (String key : phoneKeys) {
+                if (key.length() >= 4) {
+                    tails.add(key.substring(key.length() - 4));
+                }
+            }
+            if (!tails.isEmpty()) {
+                LambdaQueryWrapperX<CrmCustomerDO> q = new LambdaQueryWrapperX<>();
+                q.and(w -> {
+                    boolean first = true;
+                    for (String tail : tails) {
+                        if (!first) {
+                            w.or();
+                        }
+                        w.likeLeft(CrmCustomerDO::getWhatsapp, tail)
+                                .or().likeLeft(CrmCustomerDO::getMobile, tail)
+                                .or().likeLeft(CrmCustomerDO::getTelephone, tail);
+                        first = false;
+                    }
+                });
+                List<CrmCustomerDO> phoneCandidates = customerMapper.selectList(q
+                        .orderByDesc(CrmCustomerDO::getId).last("LIMIT 200"));
+                Set<String> targetKeys = new HashSet<>(phoneKeys);
+                for (CrmCustomerDO c : phoneCandidates) {
+                    for (String k : extractPhoneKeys(c.getWhatsapp(), c.getMobile(), c.getTelephone())) {
+                        if (targetKeys.contains(k)) {
+                            return c;
+                        }
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    /** 手动新建客户前的租户全库查重（与批量导入保持一致口径：名称/联系电话/邮箱任一命中即阻止） */
+    private void validateNoDuplicateCustomer(CrmCustomerDO customer) {
+        String nameKey = normalizeNameKey(customer.getName());
+        String emailKey = normalizeEmailKey(customer.getEmail());
+        List<String> phoneKeys = extractPhoneKeys(customer.getWhatsapp(), customer.getMobile(), customer.getTelephone());
+        List<String> hitFields = new ArrayList<>();
+
+        if (nameKey != null) {
+            List<CrmCustomerDO> nameCandidates = customerMapper.selectList(new LambdaQueryWrapperX<CrmCustomerDO>()
+                    .select(CrmCustomerDO::getId, CrmCustomerDO::getName, CrmCustomerDO::getCompanyName)
+                    .like(CrmCustomerDO::getName, StrUtil.trim(customer.getName()))
+                    .last("LIMIT 50"));
+            for (CrmCustomerDO exist : nameCandidates) {
+                if (nameKey.equals(normalizeNameKey(exist.getName()))
+                        && !isDifferentCompany(exist.getCompanyName(), customer.getCompanyName())) {
+                    hitFields.add("客户名称");
+                    break;
+                }
+            }
+        }
+        if (!phoneKeys.isEmpty()
+                && findDuplicateCustomerByContact(null, customer.getWhatsapp(), customer.getMobile(), customer.getTelephone()) != null) {
+            hitFields.add("联系电话");
+        }
+        if (emailKey != null && findDuplicateCustomerByContact(customer.getEmail()) != null) {
+            hitFields.add("客户邮箱");
+        }
+        if (!hitFields.isEmpty()) {
+            throw new ServiceException(400, "该客户已存在（" + existingDuplicateReason(hitFields) + "），请勿重复创建");
+        }
     }
 
     /** 判断原客户名称是否仅为占位名（空、未命名客户、或纯号码/@lid），这类情况导入有真实姓名时应自动补全 */

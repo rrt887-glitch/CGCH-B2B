@@ -435,9 +435,8 @@ defineExpose({ reload: loadPool });
                   {{
                     record.demandProduct ||
                     parseDealBoard(record.remark).productQty ||
-                    parseDealBoard(record.remark).note ||
-                    record.contactLastContent ||
-                    '暂无需求摘要'
+                    parseDealBoard(record.remark).quoteTerms ||
+                    '暂无需求产品'
                   }}
                 </span>
               </div>

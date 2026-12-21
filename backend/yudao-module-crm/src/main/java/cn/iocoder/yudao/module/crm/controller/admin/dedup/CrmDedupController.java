@@ -3,22 +3,23 @@ package cn.iocoder.yudao.module.crm.controller.admin.dedup;
 import cn.hutool.core.util.StrUtil;
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
+import cn.iocoder.yudao.module.crm.controller.admin.dedup.vo.CrmCustomerMergeReqVO;
 import cn.iocoder.yudao.module.crm.controller.admin.dedup.vo.CrmDedupRespVO;
+import cn.iocoder.yudao.module.crm.controller.admin.dedup.vo.CrmDuplicateGroupRespVO;
 import cn.iocoder.yudao.module.crm.dal.dataobject.clue.CrmClueDO;
 import cn.iocoder.yudao.module.crm.dal.dataobject.customer.CrmCustomerDO;
 import cn.iocoder.yudao.module.crm.dal.mysql.clue.CrmClueMapper;
 import cn.iocoder.yudao.module.crm.dal.mysql.customer.CrmCustomerMapper;
+import cn.iocoder.yudao.module.crm.service.customer.CrmCustomerDedupService;
 import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.annotation.Resource;
+import jakarta.validation.Valid;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.validation.annotation.Validated;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RequestParam;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.*;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -43,6 +44,29 @@ public class CrmDedupController {
     private CrmCustomerMapper customerMapper;
     @Resource
     private CrmClueMapper clueMapper;
+    @Resource
+    private CrmCustomerDedupService customerDedupService;
+
+    @GetMapping("/duplicate-groups")
+    @Operation(summary = "扫描当前企业全部历史重复客户分组")
+    @PreAuthorize("@ss.hasPermission('crm:customer:update')")
+    public CommonResult<List<CrmDuplicateGroupRespVO>> getDuplicateGroups() {
+        return success(customerDedupService.scanDuplicateGroups());
+    }
+
+    @PostMapping("/merge")
+    @Operation(summary = "安全合并一组重复客户到主客户")
+    @PreAuthorize("@ss.hasPermission('crm:customer:update')")
+    public CommonResult<Integer> mergeCustomers(@Valid @RequestBody CrmCustomerMergeReqVO reqVO) {
+        return success(customerDedupService.mergeCustomers(reqVO.getMasterId(), reqVO.getDuplicateIds()));
+    }
+
+    @PostMapping("/merge-all")
+    @Operation(summary = "一键按推荐主记录安全合并全部重复客户")
+    @PreAuthorize("@ss.hasPermission('crm:customer:update')")
+    public CommonResult<Map<String, Integer>> mergeAllDuplicates() {
+        return success(customerDedupService.mergeAllDuplicates());
+    }
 
     @GetMapping("/search")
     @Operation(summary = "查重搜索")

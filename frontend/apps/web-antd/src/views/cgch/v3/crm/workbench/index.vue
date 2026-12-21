@@ -133,6 +133,9 @@ import {
 import OrdersPanel from './orders-panel.vue';
 import PoolPanel from './pool-panel.vue';
 import QuickOrderModal from './quick-order-modal.vue';
+const DedupCleanupModal = defineAsyncComponent(
+  () => import('./dedup-cleanup-modal.vue'),
+);
 const TriageDrawer = defineAsyncComponent({
   loader: () => import('./triage-drawer.vue'),
   delay: 120,
@@ -351,6 +354,7 @@ const transferring = ref(false);
 
 // 导入客户弹窗
 const importOpen = ref(false);
+const dedupCleanupOpen = ref(false);
 const importFile = ref<File>();
 const importFileList = ref<any[]>([]);
 const importing = ref(false);
@@ -1181,13 +1185,9 @@ async function handleCreateCustomer() {
   });
   if (duplicates.length) {
     const names = duplicates.map((c: any) => `「${c.name}」`).join('、');
-    Modal.confirm({
-      title: '发现可能重复的客户',
-      content: `客户列表里已有${names}，与本次填写的姓名、公司、邮箱或号码相同。仍要新建吗？重复建档后可用「同企撞单提醒」核对。`,
-      okText: '仍然创建',
-      cancelText: '返回检查',
-      onOk: () => doCreateCustomer(),
-    });
+    message.error(
+      `客户列表里已有${names}，与本次填写的姓名、公司、邮箱或号码重复，请勿重复建档`,
+    );
     return;
   }
   await doCreateCustomer();
@@ -1495,15 +1495,19 @@ function tagColorById(id: number) {
   return tags.value.find((t) => t.id === id)?.color || '#0071E3';
 }
 
-/** 商务黑板列展示的文本：优先需求产品、其次商务记录，最后来信/跟进情况，自动清洗残留 HTML 实体 */
+/** 需求产品 / 预估金额列展示的文本：只显示需求产品与商务记录，不再与聊天内容重叠覆盖 */
 function boardCellText(record: any) {
   const raw =
     record.demandProduct ||
     record._board?.productQty ||
     record._board?.quoteTerms ||
-    record.contactLastContent ||
     '';
   return cleanTriagePreview(raw) || '—';
+}
+
+/** 最新信息列展示的文本：独立显示最新一条聊天/来信内容 */
+function latestMessageCellText(record: any) {
+  return cleanTriagePreview(record.latestMessageContent || '');
 }
 
 // BIZ-37：窄屏固定「快捷操作」列会压住勾选框，点勾选框反而打开客户详情 →
@@ -1892,6 +1896,17 @@ onBeforeUnmount(() => {
           >
             <IconifyIcon icon="lucide:download" class="size-3.5" />
             <span>导出</span>
+          </button>
+
+          <button
+            v-if="isAdminRole"
+            type="button"
+            class="wb-ghost-btn"
+            title="扫描并安全合并历史重复客户（自动迁移聊天记录与跟进小记）"
+            @click="dedupCleanupOpen = true"
+          >
+            <IconifyIcon icon="lucide:copy-check" class="size-3.5" />
+            <span>去重清理</span>
           </button>
         </template>
 
@@ -3046,13 +3061,40 @@ onBeforeUnmount(() => {
                   >
                     {{ formatDealMoney(record._board.amount, record._board.currency) }}
                   </span>
-                  <!-- 未分析客户的来信原文可能很长，截断 2 行，悬浮看全文，避免把整张表撑高 -->
                   <span
+                    v-if="boardCellText(record) !== '—' || !record._board.amount"
                     class="wb-board-text text-[#3A3A3C]"
                     :title="boardCellText(record)"
                   >
                     {{ boardCellText(record) }}
                   </span>
+                </div>
+              </template>
+
+              <template v-else-if="column.key === 'latestMsg'">
+                <div
+                  class="wb-cell-followup"
+                  :title="latestMessageCellText(record) || '暂无聊天信息'"
+                >
+                  <template v-if="latestMessageCellText(record)">
+                    <span class="wb-clamp2 text-[#1D1D1F]">
+                      {{ latestMessageCellText(record) }}
+                    </span>
+                    <span
+                      v-if="record.latestMessageTime || record.latestMessageChannel"
+                      class="wb-followup-meta"
+                    >
+                      {{
+                        [
+                          followUpTimeText(record.latestMessageTime),
+                          record.latestMessageChannel,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')
+                      }}
+                    </span>
+                  </template>
+                  <span v-else class="text-[#86868B]">—</span>
                 </div>
               </template>
 
@@ -3592,6 +3634,11 @@ onBeforeUnmount(() => {
         />
       </div>
     </Modal>
+
+    <DedupCleanupModal
+      v-model:open="dedupCleanupOpen"
+      @merged="loadPipeline()"
+    />
 
     <Modal
       v-model:open="importOpen"

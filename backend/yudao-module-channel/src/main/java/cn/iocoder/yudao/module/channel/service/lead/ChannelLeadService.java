@@ -130,6 +130,8 @@ public class ChannelLeadService {
     @Resource
     private CrmCustomerMapper crmCustomerMapper;
     @Resource
+    private cn.iocoder.yudao.module.crm.service.customer.CrmCustomerService crmCustomerService;
+    @Resource
     private CrmClueService crmClueService;
     @Resource
     private CrmPermissionService crmPermissionService;
@@ -183,7 +185,7 @@ public class ChannelLeadService {
                         + (StrUtil.isNotBlank(cleanSnippet) ? " | " + cleanSnippet : ""), 500);
 
         // 优先查重正式客户表：如果是老客户/已导入客户来信，直接关联客户并更新最近联系动态
-        CrmCustomerDO existingCustomer = findCustomerByEmail(email);
+        CrmCustomerDO existingCustomer = crmCustomerService.findDuplicateCustomerByContact(email);
         if (existingCustomer != null) {
             touchCustomerLastContact(existingCustomer, m.getSentTime(), summaryLine);
             channelMailMessageMapper.updateById(new ChannelMailMessageDO()
@@ -367,16 +369,11 @@ public class ChannelLeadService {
         String msgPhoneDigits = digits(labeled.phone());
         String effectivePhoneDigits = wa ? c.getWaId() : msgPhoneDigits;
 
-        // 1. 优先查重正式客户表（按 WhatsApp/电话号码 或 聊天内留下的邮箱）
-        CrmCustomerDO existingCustomer = StrUtil.isNotBlank(effectivePhoneDigits)
-                ? findCustomerByWhatsapp(effectivePhoneDigits) : null;
-        if (existingCustomer == null && StrUtil.isNotBlank(msgEmail)) {
-            existingCustomer = findCustomerByEmail(msgEmail);
-        }
+        // 1. 优先查重正式客户表（按 WhatsApp/电话号码 或 聊天内留下的邮箱，复用与导入一致的标准化口径）
+        CrmCustomerDO existingCustomer = crmCustomerService.findDuplicateCustomerByContact(
+                msgEmail, effectivePhoneDigits, labeled.phone());
         if (existingCustomer != null) {
-            touchCustomerLastContact(existingCustomer, c.getLastMessageTime(), StrUtil.maxLength(latest, 500));
-            channelWaConversationMapper.updateById(new ChannelWaConversationDO()
-                    .setId(c.getId()).setCustomerId(existingCustomer.getId()));
+            bindConversationToExistingCustomer(c, existingCustomer, latest, msgEmail, wa ? "+" + c.getWaId() : labeled.phone());
             return existingCustomer.getId();
         }
 
@@ -406,6 +403,15 @@ public class ChannelLeadService {
                 String finalEmail = firstNonBlank(clue.getEmail(), merged.email());
                 String finalPhone = firstNonBlank(clue.getWhatsapp(),
                         wa ? "+" + c.getWaId() : normalizePhoneWithPlus(merged.phone()));
+                // AI 提取出邮箱或电话后再次查重正式客户：避免已有客户（如 Facebook 导入）通过聊天重复建档
+                CrmCustomerDO matchedAfterExtract = crmCustomerService.findDuplicateCustomerByContact(
+                        finalEmail, finalPhone, merged.phone(), labeled.phone());
+                if (matchedAfterExtract != null) {
+                    bindConversationToExistingCustomer(c, matchedAfterExtract, latest, finalEmail, finalPhone);
+                    crmClueMapper.updateById(new CrmClueDO().setId(clue.getId())
+                            .setTransformStatus(Boolean.TRUE).setCustomerId(matchedAfterExtract.getId()));
+                    return matchedAfterExtract.getId();
+                }
                 String domain = LeadInference.domainOf(finalEmail);
                 CrmClueDO upd = new CrmClueDO().setId(clue.getId())
                         .setContactLastTime(c.getLastMessageTime())
@@ -484,6 +490,13 @@ public class ChannelLeadService {
 
         String finalEmail = ex.email();
         String finalPhone = wa ? "+" + c.getWaId() : normalizePhoneWithPlus(ex.phone());
+        // AI 提取出邮箱/电话后再次查重正式客户：避免已有客户（如 Excel/Facebook 导入）因聊天未带标准标签而被重复建档
+        CrmCustomerDO matchedAfterExtract = crmCustomerService.findDuplicateCustomerByContact(
+                finalEmail, finalPhone, ex.phone(), labeled.phone());
+        if (matchedAfterExtract != null) {
+            bindConversationToExistingCustomer(c, matchedAfterExtract, latest, finalEmail, finalPhone);
+            return matchedAfterExtract.getId();
+        }
         String domain = LeadInference.domainOf(finalEmail);
         CrmCustomerDO domainColleague = findSameDomainCustomer(domain, finalEmail);
         String subj = StrUtil.isNotBlank(labeled.message())
@@ -608,6 +621,31 @@ public class ChannelLeadService {
             "(?i)\\b(DHL|FedEx|UPS|SF|EMS)\\s*[:#]?\\s*[A-Z0-9-]{8,22}\\b");
     private static final Pattern QTY_HINT = Pattern.compile(
             "(?i)\\b(?:MOQ\\s*[:=]?\\s*)?(\\d[\\d,]*)\\s*(pcs|pieces|units|sets|cartons|boxes|件|台|套|个)\\b");
+
+    /** 将会话直接绑定到已存在的正式客户，同步回填缺失的邮箱/WhatsApp 并刷新最近沟通动态 */
+    private void bindConversationToExistingCustomer(ChannelWaConversationDO c, CrmCustomerDO existingCustomer,
+                                                    String latest, String email, String phone) {
+        CrmCustomerDO patch = new CrmCustomerDO().setId(existingCustomer.getId());
+        boolean patchChanged = false;
+        if (StrUtil.isBlank(existingCustomer.getEmail()) && StrUtil.isNotBlank(email)) {
+            patch.setEmail(email.trim());
+            patchChanged = true;
+        }
+        if (StrUtil.isBlank(existingCustomer.getWhatsapp()) && StrUtil.isNotBlank(phone)) {
+            patch.setWhatsapp(phone.trim());
+            patchChanged = true;
+        }
+        if (StrUtil.isBlank(existingCustomer.getMobile()) && StrUtil.isNotBlank(phone)) {
+            patch.setMobile(phone.trim());
+            patchChanged = true;
+        }
+        if (patchChanged) {
+            crmCustomerMapper.updateById(patch);
+        }
+        touchCustomerLastContact(existingCustomer, c.getLastMessageTime(), StrUtil.maxLength(latest, 500));
+        channelWaConversationMapper.updateById(new ChannelWaConversationDO()
+                .setId(c.getId()).setCustomerId(existingCustomer.getId()));
+    }
 
     private void touchCustomerLastContact(CrmCustomerDO customer, LocalDateTime msgTime, String content) {
         LocalDateTime ts = msgTime != null ? msgTime : LocalDateTime.now();

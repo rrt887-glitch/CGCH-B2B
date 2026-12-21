@@ -32,11 +32,14 @@ describe('客户列表表格列（BIZ-37 窄屏勾选框被遮挡）', () => {
     }
   });
 
-  it('列 key 不重复，包含新增的备注与跟进小记', () => {
+  it('列 key 不重复，包含新增的最新信息、备注与跟进小记', () => {
     const keys = customerTableColumns(true).map((c) => c.key);
     expect(new Set(keys).size).toBe(keys.length);
+    expect(keys).toContain('latestMsg');
     expect(keys).toContain('remark');
     expect(keys).toContain('followup');
+    // 最新信息列紧跟在需求产品/预估金额之后，互不覆盖
+    expect(keys.indexOf('latestMsg')).toBe(keys.indexOf('board') + 1);
   });
 
   it('点勾选框 / 按钮时不要顺带打开客户详情', () => {
@@ -75,6 +78,7 @@ describe('客户列表列设置（顺序 / 显隐 / 列宽）', () => {
     });
     expect(p.order[0]).toBe('buyer');
     expect(p.order.at(-1)).toBe('quick');
+    expect(p.order).toContain('latestMsg');
     expect(p.order).toContain('followup');
     expect(p.order).not.toContain('unknown');
     // buyer / quick 锁定，不能被隐藏；ghost 丢弃

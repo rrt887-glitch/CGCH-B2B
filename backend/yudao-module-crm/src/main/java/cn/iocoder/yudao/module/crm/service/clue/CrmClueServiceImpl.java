@@ -53,6 +53,8 @@ public class CrmClueServiceImpl implements CrmClueService {
 
     @Resource
     private CrmClueMapper clueMapper;
+    @Resource
+    private cn.iocoder.yudao.module.crm.dal.mysql.customer.CrmCustomerMapper crmCustomerMapper;
 
     @Resource
     private CrmCustomerService customerService;
@@ -188,8 +190,17 @@ public class CrmClueServiceImpl implements CrmClueService {
             throw exception(CLUE_TRANSFORM_FAIL_ALREADY);
         }
 
-        // 2.1 遍历线索(未转化的线索)，创建对应的客户
-        Long customerId = customerService.createCustomer(BeanUtils.toBean(clue, CrmCustomerCreateReqBO.class), userId);
+        // 2.1 查重：若租户内已有同邮箱/同电话的正式客户，直接复用该客户并补全缺失联系方式，避免重复建档
+        cn.iocoder.yudao.module.crm.dal.dataobject.customer.CrmCustomerDO existingCustomer =
+                customerService.findDuplicateCustomerByContact(
+                        clue.getEmail(), clue.getWhatsapp(), clue.getMobile(), clue.getTelephone());
+        Long customerId;
+        if (existingCustomer != null) {
+            customerId = existingCustomer.getId();
+            backfillExistingCustomerFromClue(existingCustomer, clue);
+        } else {
+            customerId = customerService.createCustomer(BeanUtils.toBean(clue, CrmCustomerCreateReqBO.class), userId);
+        }
         // 2.2 更新线索
         clueMapper.updateById(new CrmClueDO().setId(id).setTransformStatus(Boolean.TRUE).setCustomerId(customerId));
         // 2.3 复制跟进记录
@@ -203,6 +214,36 @@ public class CrmClueServiceImpl implements CrmClueService {
 
         // 3. 记录操作日志上下文
         LogRecordContext.putVariable("clueName", clue.getName());
+    }
+
+    private void backfillExistingCustomerFromClue(
+            cn.iocoder.yudao.module.crm.dal.dataobject.customer.CrmCustomerDO existing, CrmClueDO clue) {
+        cn.iocoder.yudao.module.crm.dal.dataobject.customer.CrmCustomerDO patch =
+                new cn.iocoder.yudao.module.crm.dal.dataobject.customer.CrmCustomerDO().setId(existing.getId());
+        boolean changed = false;
+        if (cn.hutool.core.util.StrUtil.isBlank(existing.getEmail()) && cn.hutool.core.util.StrUtil.isNotBlank(clue.getEmail())) {
+            patch.setEmail(clue.getEmail().trim());
+            changed = true;
+        }
+        if (cn.hutool.core.util.StrUtil.isBlank(existing.getWhatsapp()) && cn.hutool.core.util.StrUtil.isNotBlank(clue.getWhatsapp())) {
+            patch.setWhatsapp(clue.getWhatsapp().trim());
+            changed = true;
+        }
+        if (cn.hutool.core.util.StrUtil.isBlank(existing.getMobile()) && cn.hutool.core.util.StrUtil.isNotBlank(clue.getMobile())) {
+            patch.setMobile(clue.getMobile().trim());
+            changed = true;
+        }
+        if (cn.hutool.core.util.StrUtil.isBlank(existing.getCompanyName()) && cn.hutool.core.util.StrUtil.isNotBlank(clue.getCompanyName())) {
+            patch.setCompanyName(clue.getCompanyName().trim());
+            changed = true;
+        }
+        if (cn.hutool.core.util.StrUtil.isBlank(existing.getCountryCode()) && cn.hutool.core.util.StrUtil.isNotBlank(clue.getCountryCode())) {
+            patch.setCountryCode(clue.getCountryCode().trim());
+            changed = true;
+        }
+        if (changed) {
+            crmCustomerMapper.updateById(patch);
+        }
     }
 
     private CrmClueDO validateClueExists(Long id) {

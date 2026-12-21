@@ -119,6 +119,15 @@ public class CrmCustomerRespVO {
     @Schema(description = "最新一条跟进小记的跟进人昵称（客户列表展示）")
     private String latestFollowUpCreator;
 
+    @Schema(description = "最新一条聊天/来信内容（客户列表「最新信息」列展示）")
+    private String latestMessageContent;
+
+    @Schema(description = "最新一条聊天/来信时间（客户列表「最新信息」列展示）")
+    private LocalDateTime latestMessageTime;
+
+    @Schema(description = "最新一条聊天/来信来源渠道（如 WhatsApp / Facebook / 邮件）")
+    private String latestMessageChannel;
+
     @Schema(description = "创建时间", requiredMode = Schema.RequiredMode.REQUIRED)
     @ExcelProperty("创建时间")
     private LocalDateTime createTime;

@@ -187,6 +187,15 @@ public interface CrmCustomerService {
      */
     CrmCustomerImportRespVO importCustomerList(List<CrmCustomerImportExcelVO> importCustomers, CrmCustomerImportReqVO importReqVO);
 
+    /**
+     * 按联系方式（邮箱或任意电话/WhatsApp 号码）在当前租户全部客户（含公海）中查找已有客户，用于进线自动建档与线索转客户去重
+     *
+     * @param email  邮箱（可为空）
+     * @param phones 电话/手机/WhatsApp（可为空）
+     * @return 命中的已有客户，未命中返回 null
+     */
+    CrmCustomerDO findDuplicateCustomerByContact(String email, String... phones);
+
     // ==================== 公海相关操作 ====================
 
     /**
