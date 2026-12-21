@@ -69,7 +69,7 @@ const tokenTheme = computed(() => {
       Button: { primaryShadow: 'none', defaultShadow: 'none', dangerShadow: 'none', fontWeight: 500 },
       Segmented: { itemSelectedBg: '#FFFFFF', trackBg: 'rgba(120,120,128,0.12)', borderRadius: 9, borderRadiusSM: 7 },
       Switch: { colorPrimary: '#34C759', colorPrimaryHover: '#30B350' },
-      Table: { headerBg: '#FBFBFD', headerColor: '#86868B', rowHoverBg: 'rgba(0,0,0,0.025)', borderColor: 'rgba(60,60,67,0.12)' },
+      Table: { headerBg: '#FBFBFD', headerColor: '#86868B', rowHoverBg: '#F8F8FA', borderColor: 'rgba(60,60,67,0.12)' },
       Card: { headerFontSize: 17 },
       Modal: { borderRadiusLG: 22 },
       Tag: { borderRadiusSM: 999 },

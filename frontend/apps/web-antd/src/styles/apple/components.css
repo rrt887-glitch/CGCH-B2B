@@ -1094,13 +1094,25 @@ button.ap-crm-link {
   transition: background-color 100ms linear;
 }
 
+/* 固定列（fixed left/right）依赖不透明背景遮挡下方横向滚动的单元格，
+   默认态、悬停态、选中态均必须使用 100% 不透明实色，避免 rgba 半透明导致底层内容透出穿帮 */
+.ant-table-wrapper .ant-table-tbody > tr > td.ant-table-cell-fix-left,
+.ant-table-wrapper .ant-table-tbody > tr > td.ant-table-cell-fix-right {
+  background: var(--ap-surface);
+}
+
 .ant-table-wrapper .ant-table-tbody > tr.ant-table-row:hover > td,
 .ant-table-wrapper .ant-table-tbody > tr > td.ant-table-cell-row-hover {
-  background: rgb(0 0 0 / 2.5%) !important;
+  background: #f8f8fa !important;
 }
 
 .ant-table-wrapper .ant-table-tbody > tr.ant-table-row-selected > td {
-  background: var(--ap-accent-softer) !important;
+  background: #f2f8ff !important;
+}
+
+.ant-table-wrapper .ant-table-tbody > tr.ant-table-row-selected:hover > td,
+.ant-table-wrapper .ant-table-tbody > tr.ant-table-row-selected > td.ant-table-cell-row-hover {
+  background: #eaf4ff !important;
 }
 
 .ant-table-wrapper .ant-table-container {
@@ -1123,7 +1135,7 @@ button.ap-crm-link {
 }
 
 .vxe-table--render-default .vxe-body--row.row--hover {
-  background: rgb(0 0 0 / 2.5%);
+  background: #f8f8fa;
 }
 
 /* 分页：圆形页码 */
