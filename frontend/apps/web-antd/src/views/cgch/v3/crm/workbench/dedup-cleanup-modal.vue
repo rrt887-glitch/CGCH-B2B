@@ -15,6 +15,7 @@ import { Empty, message, Modal, Radio, Spin } from 'ant-design-vue';
 import dayjs from 'dayjs';
 
 import {
+  getDedupScopeOptions,
   getDuplicateCustomerGroups,
   mergeAllDuplicateCustomers,
   mergeDuplicateCustomers,
@@ -32,6 +33,8 @@ const emit = defineEmits<{
 }>();
 
 const scope = ref<CrmDedupScope>('mine');
+/** 是否显示「全公司客户」切换：以服务端 scope-options 为准（管理员或「全部数据权限」角色） */
+const allScopeAllowed = ref(!!props.canAllScope);
 const scopeLabel = computed(() =>
   scope.value === 'all' ? '全公司客户' : '我名下的客户',
 );
@@ -77,11 +80,22 @@ async function loadGroups() {
   }
 }
 
+async function loadScopeOptions() {
+  try {
+    const res = await getDedupScopeOptions();
+    allScopeAllowed.value = !!res?.allAllowed;
+  } catch {
+    // 接口失败时退回父组件按角色给的值，保守处理
+    allScopeAllowed.value = !!props.canAllScope;
+  }
+}
+
 watch(
   () => props.open,
   (val) => {
     if (val) {
       scope.value = 'mine';
+      void loadScopeOptions();
       void loadGroups();
     }
   },
@@ -101,7 +115,7 @@ async function handleMergeGroup(idx: number, group: CrmDuplicateGroup) {
   if (!duplicateIds.length) return;
   mergingGroupIdx.value = idx;
   try {
-    const merged = await mergeDuplicateCustomers(masterId, duplicateIds);
+    const merged = await mergeDuplicateCustomers(masterId, duplicateIds, scope.value);
     message.success(
       `已安全合并 ${merged} 条重复客户，聊天记录与跟进小记均已迁移至主客户`,
     );
@@ -161,7 +175,7 @@ function contactSummary(c: CrmDuplicateCustomerItem) {
   >
     <div class="flex flex-col gap-3.5 py-1">
       <div
-        v-if="canAllScope"
+        v-if="allScopeAllowed"
         class="flex items-center justify-between gap-3 rounded-xl border border-black/[0.06] bg-white px-3.5 py-2"
       >
         <div class="text-[12px] text-[#6E6E73]">

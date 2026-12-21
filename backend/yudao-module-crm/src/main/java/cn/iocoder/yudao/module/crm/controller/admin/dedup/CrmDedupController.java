@@ -56,11 +56,20 @@ public class CrmDedupController {
         return success(customerDedupService.scanDuplicateGroups(scope));
     }
 
-    @PostMapping("/merge")
-    @Operation(summary = "安全合并一组重复客户到主客户")
+    @GetMapping("/scope-options")
+    @Operation(summary = "当前账号可选的去重范围：是否可切换为全公司客户（管理员或全公司数据权限）")
     @PreAuthorize("@ss.hasPermission('crm:customer:dedup')")
-    public CommonResult<Integer> mergeCustomers(@Valid @RequestBody CrmCustomerMergeReqVO reqVO) {
-        return success(customerDedupService.mergeCustomers(reqVO.getMasterId(), reqVO.getDuplicateIds()));
+    public CommonResult<Map<String, Boolean>> getScopeOptions() {
+        return success(Map.of("allAllowed", customerDedupService.canDedupAllCompany()));
+    }
+
+    @PostMapping("/merge")
+    @Operation(summary = "安全合并一组重复客户到主客户（scope=mine 仅自己名下，all 全公司）")
+    @Parameter(name = "scope", description = "范围：mine 仅自己名下（默认），all 全公司（需管理员或全公司数据权限）", example = "mine")
+    @PreAuthorize("@ss.hasPermission('crm:customer:dedup')")
+    public CommonResult<Integer> mergeCustomers(@Valid @RequestBody CrmCustomerMergeReqVO reqVO,
+                                                @RequestParam(value = "scope", defaultValue = "mine") String scope) {
+        return success(customerDedupService.mergeCustomers(reqVO.getMasterId(), reqVO.getDuplicateIds(), scope));
     }
 
     @PostMapping("/merge-all")

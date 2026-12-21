@@ -151,10 +151,10 @@ public class CrmCustomerDedupService {
         return result;
     }
 
-    /** 将指定重复客户安全合并到主客户（普通成员仅允许合并自己名下的客户） */
+    /** 将指定重复客户安全合并到主客户：scope=mine（默认）时主客户与重复客户都必须归当前登录人；scope=all 需管理员/全公司数据权限 */
     @Transactional(rollbackFor = Exception.class)
-    public int mergeCustomers(Long masterId, List<Long> duplicateIds) {
-        Long requiredOwnerId = canDedupAllCompany() ? null : requireLoginUserId();
+    public int mergeCustomers(Long masterId, List<Long> duplicateIds, String scope) {
+        Long requiredOwnerId = resolveEffectiveOwnerId(scope);
         if (masterId == null || CollUtil.isEmpty(duplicateIds)) {
             throw new ServiceException(400, "请选择要保留的主客户和待合并的重复客户");
         }
@@ -562,7 +562,8 @@ public class CrmCustomerDedupService {
         edgeReasons.computeIfAbsent(b, k -> new LinkedHashSet<>()).add(reason);
     }
 
-    private boolean canDedupAllCompany() {
+    /** 是否允许「全公司」范围：CRM 管理员 / 租户管理员 / 超管，或部门数据权限为全部 */
+    public boolean canDedupAllCompany() {
         if (CrmPermissionUtils.isCrmAdmin()) {
             return true;
         }

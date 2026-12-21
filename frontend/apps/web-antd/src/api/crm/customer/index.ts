@@ -277,12 +277,25 @@ export function getDuplicateCustomerGroups(scope: CrmDedupScope = 'mine') {
   });
 }
 
-/** 安全合并一组重复客户到主客户 */
-export function mergeDuplicateCustomers(masterId: number, duplicateIds: number[]) {
-  return requestClient.post<number>('/crm/dedup/merge', {
-    masterId,
-    duplicateIds,
-  });
+/** 当前账号在去重清理里是否可选「全公司客户」范围（管理员或有全公司数据权限） */
+export function getDedupScopeOptions() {
+  return requestClient.get<{ allAllowed: boolean }>('/crm/dedup/scope-options');
+}
+
+/** 安全合并一组重复客户到主客户（scope 与当前扫描范围一致：mine 仅自己名下 / all 全公司） */
+export function mergeDuplicateCustomers(
+  masterId: number,
+  duplicateIds: number[],
+  scope: CrmDedupScope = 'mine',
+) {
+  return requestClient.post<number>(
+    '/crm/dedup/merge',
+    {
+      masterId,
+      duplicateIds,
+    },
+    { params: { scope } },
+  );
 }
 
 /** 一键按推荐主记录安全合并全部重复客户 */
