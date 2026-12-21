@@ -95,7 +95,8 @@ public class CrmCustomerDedupService {
                         CrmCustomerDO::getTelephone, CrmCustomerDO::getDemandProduct, CrmCustomerDO::getSource,
                         CrmCustomerDO::getStage, CrmCustomerDO::getDealStatus, CrmCustomerDO::getOwnerUserId,
                         CrmCustomerDO::getRemark, CrmCustomerDO::getCountryCode, CrmCustomerDO::getCreateTime)
-                .eqIfPresent(CrmCustomerDO::getOwnerUserId, ownerFilterId)
+                // 注意：.select(...) 后返回的是 base LambdaQueryWrapper，不能链式调用 X 扩展的 eqIfPresent；用 MP 自带的 eq(condition,...)
+                .eq(ownerFilterId != null, CrmCustomerDO::getOwnerUserId, ownerFilterId)
                 .orderByAsc(CrmCustomerDO::getId));
         if (all.size() < 2) {
             return List.of();
@@ -180,7 +181,8 @@ public class CrmCustomerDedupService {
                             CrmCustomerDO::getTelephone, CrmCustomerDO::getDemandProduct, CrmCustomerDO::getSource,
                             CrmCustomerDO::getStage, CrmCustomerDO::getDealStatus, CrmCustomerDO::getOwnerUserId,
                             CrmCustomerDO::getRemark, CrmCustomerDO::getCountryCode, CrmCustomerDO::getCreateTime)
-                    .eqIfPresent(CrmCustomerDO::getOwnerUserId, ownerFilterId)
+                    // 注意：.select(...) 后返回的是 base LambdaQueryWrapper，不能链式调用 X 扩展的 eqIfPresent；用 MP 自带的 eq(condition,...)
+                .eq(ownerFilterId != null, CrmCustomerDO::getOwnerUserId, ownerFilterId)
                     .orderByAsc(CrmCustomerDO::getId));
             List<DuplicateCluster> clusters = clusterDuplicates(all);
             int groupCount = 0;
