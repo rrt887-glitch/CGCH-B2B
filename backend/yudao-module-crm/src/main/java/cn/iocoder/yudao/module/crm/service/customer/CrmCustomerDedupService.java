@@ -2,8 +2,11 @@ package cn.iocoder.yudao.module.crm.service.customer;
 
 import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.util.StrUtil;
+import cn.iocoder.yudao.framework.common.biz.system.permission.PermissionCommonApi;
+import cn.iocoder.yudao.framework.common.biz.system.permission.dto.DeptDataPermissionRespDTO;
 import cn.iocoder.yudao.framework.common.exception.ServiceException;
 import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
+import cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils;
 import cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder;
 import cn.iocoder.yudao.module.crm.controller.admin.dedup.vo.CrmDuplicateGroupRespVO;
 import cn.iocoder.yudao.module.crm.dal.dataobject.business.CrmBusinessDO;
@@ -76,20 +79,23 @@ public class CrmCustomerDedupService {
     @Resource
     private AdminUserApi adminUserApi;
     @Resource
+    private PermissionCommonApi permissionApi;
+    @Resource
     private StringRedisTemplate stringRedisTemplate;
 
     @Autowired(required = false)
     private List<CrmCustomerMergeHook> mergeHooks;
 
-    /** 扫描当前租户全部历史重复客户分组（仅管理员可操作） */
-    public List<CrmDuplicateGroupRespVO> scanDuplicateGroups() {
-        requireAdmin();
+    /** 扫描历史重复客户分组：默认仅扫描自己名下客户；管理员或全公司数据权限可传 scope=all */
+    public List<CrmDuplicateGroupRespVO> scanDuplicateGroups(String scope) {
+        Long ownerFilterId = resolveEffectiveOwnerId(scope);
         List<CrmCustomerDO> all = customerMapper.selectList(new LambdaQueryWrapperX<CrmCustomerDO>()
                 .select(CrmCustomerDO::getId, CrmCustomerDO::getName, CrmCustomerDO::getCompanyName,
                         CrmCustomerDO::getEmail, CrmCustomerDO::getWhatsapp, CrmCustomerDO::getMobile,
                         CrmCustomerDO::getTelephone, CrmCustomerDO::getDemandProduct, CrmCustomerDO::getSource,
                         CrmCustomerDO::getStage, CrmCustomerDO::getDealStatus, CrmCustomerDO::getOwnerUserId,
                         CrmCustomerDO::getRemark, CrmCustomerDO::getCountryCode, CrmCustomerDO::getCreateTime)
+                .eqIfPresent(CrmCustomerDO::getOwnerUserId, ownerFilterId)
                 .orderByAsc(CrmCustomerDO::getId));
         if (all.size() < 2) {
             return List.of();
@@ -144,10 +150,10 @@ public class CrmCustomerDedupService {
         return result;
     }
 
-    /** 将指定重复客户安全合并到主客户 */
+    /** 将指定重复客户安全合并到主客户（普通成员仅允许合并自己名下的客户） */
     @Transactional(rollbackFor = Exception.class)
     public int mergeCustomers(Long masterId, List<Long> duplicateIds) {
-        requireAdmin();
+        Long requiredOwnerId = canDedupAllCompany() ? null : requireLoginUserId();
         if (masterId == null || CollUtil.isEmpty(duplicateIds)) {
             throw new ServiceException(400, "请选择要保留的主客户和待合并的重复客户");
         }
@@ -160,13 +166,13 @@ public class CrmCustomerDedupService {
             throw new ServiceException(400, "待合并的重复客户列表不能为空");
         }
 
-        return withMergeLock(() -> doMergeCustomers(masterId, cleanDupIds));
+        return withMergeLock(() -> doMergeCustomers(masterId, cleanDupIds, requiredOwnerId));
     }
 
-    /** 一键按推荐主记录安全合并当前租户全部重复客户分组 */
+    /** 一键按推荐主记录安全合并全部重复客户分组（默认仅自己名下，管理员/全公司范围可传 scope=all） */
     @Transactional(rollbackFor = Exception.class)
-    public Map<String, Integer> mergeAllDuplicates() {
-        requireAdmin();
+    public Map<String, Integer> mergeAllDuplicates(String scope) {
+        Long ownerFilterId = resolveEffectiveOwnerId(scope);
         return withMergeLock(() -> {
             List<CrmCustomerDO> all = customerMapper.selectList(new LambdaQueryWrapperX<CrmCustomerDO>()
                     .select(CrmCustomerDO::getId, CrmCustomerDO::getName, CrmCustomerDO::getCompanyName,
@@ -174,6 +180,7 @@ public class CrmCustomerDedupService {
                             CrmCustomerDO::getTelephone, CrmCustomerDO::getDemandProduct, CrmCustomerDO::getSource,
                             CrmCustomerDO::getStage, CrmCustomerDO::getDealStatus, CrmCustomerDO::getOwnerUserId,
                             CrmCustomerDO::getRemark, CrmCustomerDO::getCountryCode, CrmCustomerDO::getCreateTime)
+                    .eqIfPresent(CrmCustomerDO::getOwnerUserId, ownerFilterId)
                     .orderByAsc(CrmCustomerDO::getId));
             List<DuplicateCluster> clusters = clusterDuplicates(all);
             int groupCount = 0;
@@ -191,7 +198,7 @@ public class CrmCustomerDedupService {
                         .filter(id -> !id.equals(master.getId()))
                         .toList();
                 if (!dupIds.isEmpty()) {
-                    mergedCount += doMergeCustomers(master.getId(), dupIds);
+                    mergedCount += doMergeCustomers(master.getId(), dupIds, ownerFilterId);
                     groupCount++;
                 }
             }
@@ -203,7 +210,7 @@ public class CrmCustomerDedupService {
         });
     }
 
-    private int doMergeCustomers(Long masterId, List<Long> dupIds) {
+    private int doMergeCustomers(Long masterId, List<Long> dupIds, Long requiredOwnerId) {
         CrmCustomerDO master = customerMapper.selectById(masterId);
         if (master == null) {
             throw new ServiceException(404, "主客户不存在或已被删除");
@@ -211,6 +218,16 @@ public class CrmCustomerDedupService {
         List<CrmCustomerDO> duplicates = customerMapper.selectByIds(dupIds);
         if (CollUtil.isEmpty(duplicates)) {
             return 0;
+        }
+        if (requiredOwnerId != null) {
+            if (!Objects.equals(master.getOwnerUserId(), requiredOwnerId)) {
+                throw new ServiceException(403, "仅可合并自己名下的重复客户");
+            }
+            for (CrmCustomerDO dup : duplicates) {
+                if (!Objects.equals(dup.getOwnerUserId(), requiredOwnerId)) {
+                    throw new ServiceException(403, "仅可合并自己名下的重复客户");
+                }
+            }
         }
         List<Long> actualDupIds = duplicates.stream()
                 .map(CrmCustomerDO::getId)
@@ -543,10 +560,35 @@ public class CrmCustomerDedupService {
         edgeReasons.computeIfAbsent(b, k -> new LinkedHashSet<>()).add(reason);
     }
 
-    private void requireAdmin() {
-        if (!CrmPermissionUtils.isCrmAdmin()) {
-            throw new ServiceException(403, "仅企业管理员可执行重复客户扫描与合并清理");
+    private boolean canDedupAllCompany() {
+        if (CrmPermissionUtils.isCrmAdmin()) {
+            return true;
         }
+        Long loginUserId = SecurityFrameworkUtils.getLoginUserId();
+        if (loginUserId == null || permissionApi == null) {
+            return false;
+        }
+        DeptDataPermissionRespDTO perm = permissionApi.getDeptDataPermission(loginUserId);
+        return perm != null && Boolean.TRUE.equals(perm.getAll());
+    }
+
+    private Long requireLoginUserId() {
+        Long loginUserId = SecurityFrameworkUtils.getLoginUserId();
+        if (loginUserId == null) {
+            throw new ServiceException(401, "未获取到当前登录用户");
+        }
+        return loginUserId;
+    }
+
+    /** 解析生效的负责人过滤条件：null 表示全公司，非空表示仅限该负责人名下客户 */
+    private Long resolveEffectiveOwnerId(String scope) {
+        if ("all".equalsIgnoreCase(StrUtil.trim(scope))) {
+            if (!canDedupAllCompany()) {
+                throw new ServiceException(403, "当前账号仅支持扫描与清理自己名下的重复客户");
+            }
+            return null;
+        }
+        return requireLoginUserId();
     }
 
     private <T> T withMergeLock(java.util.function.Supplier<T> action) {

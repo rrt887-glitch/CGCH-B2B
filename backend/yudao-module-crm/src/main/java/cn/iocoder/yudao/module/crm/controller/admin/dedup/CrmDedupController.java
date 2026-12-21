@@ -48,24 +48,28 @@ public class CrmDedupController {
     private CrmCustomerDedupService customerDedupService;
 
     @GetMapping("/duplicate-groups")
-    @Operation(summary = "扫描当前企业全部历史重复客户分组")
-    @PreAuthorize("@ss.hasPermission('crm:customer:update')")
-    public CommonResult<List<CrmDuplicateGroupRespVO>> getDuplicateGroups() {
-        return success(customerDedupService.scanDuplicateGroups());
+    @Operation(summary = "扫描历史重复客户分组（默认仅自己名下，管理员/全公司范围可切换全公司）")
+    @Parameter(name = "scope", description = "范围：mine 仅自己名下（默认），all 全公司（需管理员或全公司数据权限）", example = "mine")
+    @PreAuthorize("@ss.hasPermission('crm:customer:dedup')")
+    public CommonResult<List<CrmDuplicateGroupRespVO>> getDuplicateGroups(
+            @RequestParam(value = "scope", defaultValue = "mine") String scope) {
+        return success(customerDedupService.scanDuplicateGroups(scope));
     }
 
     @PostMapping("/merge")
     @Operation(summary = "安全合并一组重复客户到主客户")
-    @PreAuthorize("@ss.hasPermission('crm:customer:update')")
+    @PreAuthorize("@ss.hasPermission('crm:customer:dedup')")
     public CommonResult<Integer> mergeCustomers(@Valid @RequestBody CrmCustomerMergeReqVO reqVO) {
         return success(customerDedupService.mergeCustomers(reqVO.getMasterId(), reqVO.getDuplicateIds()));
     }
 
     @PostMapping("/merge-all")
     @Operation(summary = "一键按推荐主记录安全合并全部重复客户")
-    @PreAuthorize("@ss.hasPermission('crm:customer:update')")
-    public CommonResult<Map<String, Integer>> mergeAllDuplicates() {
-        return success(customerDedupService.mergeAllDuplicates());
+    @Parameter(name = "scope", description = "范围：mine 仅自己名下（默认），all 全公司（需管理员或全公司数据权限）", example = "mine")
+    @PreAuthorize("@ss.hasPermission('crm:customer:dedup')")
+    public CommonResult<Map<String, Integer>> mergeAllDuplicates(
+            @RequestParam(value = "scope", defaultValue = "mine") String scope) {
+        return success(customerDedupService.mergeAllDuplicates(scope));
     }
 
     @GetMapping("/search")

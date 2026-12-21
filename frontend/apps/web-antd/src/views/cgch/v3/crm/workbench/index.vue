@@ -169,6 +169,9 @@ const canImportCustomer = computed(
 const canExportCustomer = computed(
   () => isAdminRole.value || hasAccessByCodes(['crm:customer:export']),
 );
+const canDedupCustomer = computed(
+  () => isAdminRole.value || hasAccessByCodes(['crm:customer:dedup']),
+);
 
 /** 兼容左侧主导航「CRM 智枢」（/v3/crm?tab=salesmind） */
 const isSalesmind = computed(() => route.query.tab === 'salesmind');
@@ -1899,10 +1902,10 @@ onBeforeUnmount(() => {
           </button>
 
           <button
-            v-if="isAdminRole"
+            v-if="canDedupCustomer"
             type="button"
             class="wb-ghost-btn"
-            title="扫描并安全合并历史重复客户（自动迁移聊天记录与跟进小记）"
+            title="扫描并安全合并名下重复客户（自动迁移聊天记录与跟进小记）"
             @click="dedupCleanupOpen = true"
           >
             <IconifyIcon icon="lucide:copy-check" class="size-3.5" />
@@ -3637,6 +3640,7 @@ onBeforeUnmount(() => {
 
     <DedupCleanupModal
       v-model:open="dedupCleanupOpen"
+      :can-all-scope="isAdminRole"
       @merged="loadPipeline()"
     />
 

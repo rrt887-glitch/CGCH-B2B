@@ -465,9 +465,9 @@ else
   say "警告：未安装 /usr/local/bin/cgch-backup.sh，本次升级没有数据库备份（上线后请尽快按 docs/OPS-RUNBOOK.md 配置）"
 fi
 docker compose exec -T mysql cgch-migrate </dev/null || die "数据库升级失败，请把上面的输出发给技术支持"
-# 迁移可能修改 OAuth2 客户端配置（如 token 有效期）；该配置在 Redis 有 1 小时缓存，
-# 这里主动清掉，避免迁移后新登录/刷新仍用旧配置（已踩过：改了 24h 有效期但缓存还是 30 分钟）
-docker compose exec -T redis sh -c 'redis-cli -a "$REDIS_PASSWORD" --no-auth-warning --raw KEYS "oauth_client*" | xargs -r redis-cli -a "$REDIS_PASSWORD" --no-auth-warning DEL' </dev/null >/dev/null 2>&1 || true
+# 迁移可能修改 OAuth2 客户端配置或菜单/角色权限；相关配置在 Redis 有缓存，
+# 这里主动清掉，避免迁移后仍命中旧缓存（如 token 有效期、新增菜单权限 403）
+docker compose exec -T redis sh -c 'for p in "oauth_client*" "permission_menu_ids*" "menu_role_ids*" "auth_permission_snapshot*"; do redis-cli -a "$REDIS_PASSWORD" --no-auth-warning --raw KEYS "$p" | xargs -r redis-cli -a "$REDIS_PASSWORD" --no-auth-warning DEL; done' </dev/null >/dev/null 2>&1 || true
 say "启动服务"
 docker compose up -d --remove-orphans
 # 清理升级后不再使用的旧镜像（只删没有容器在用、也没有标签的镜像），避免每次升级多占 1~2GB 磁盘

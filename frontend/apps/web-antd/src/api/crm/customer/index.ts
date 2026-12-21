@@ -268,9 +268,13 @@ export interface CrmDuplicateGroup {
   customers: CrmDuplicateCustomerItem[];
 }
 
-/** 扫描当前企业全部历史重复客户分组（仅管理员） */
-export function getDuplicateCustomerGroups() {
-  return requestClient.get<CrmDuplicateGroup[]>('/crm/dedup/duplicate-groups');
+export type CrmDedupScope = 'all' | 'mine';
+
+/** 扫描历史重复客户分组（默认仅自己名下，管理员/全公司权限可传 all） */
+export function getDuplicateCustomerGroups(scope: CrmDedupScope = 'mine') {
+  return requestClient.get<CrmDuplicateGroup[]>('/crm/dedup/duplicate-groups', {
+    params: { scope },
+  });
 }
 
 /** 安全合并一组重复客户到主客户 */
@@ -282,10 +286,12 @@ export function mergeDuplicateCustomers(masterId: number, duplicateIds: number[]
 }
 
 /** 一键按推荐主记录安全合并全部重复客户 */
-export function mergeAllDuplicateCustomers() {
+export function mergeAllDuplicateCustomers(scope: CrmDedupScope = 'mine') {
   return requestClient.post<{
     groupCount: number;
     mergedCount: number;
     skippedNameOnlyGroups?: number;
-  }>('/crm/dedup/merge-all');
+  }>('/crm/dedup/merge-all', null, {
+    params: { scope },
+  });
 }

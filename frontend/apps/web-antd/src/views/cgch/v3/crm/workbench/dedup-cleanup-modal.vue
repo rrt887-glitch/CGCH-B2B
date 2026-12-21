@@ -1,5 +1,6 @@
 <script lang="ts" setup>
 import type {
+  CrmDedupScope,
   CrmDuplicateCustomerItem,
   CrmDuplicateGroup,
 } from '#/api/crm/customer';
@@ -21,6 +22,8 @@ import {
 
 const props = defineProps<{
   open: boolean;
+  /** 管理员/全公司数据范围角色可额外切换「全公司客户」去重，默认仍只扫自己名下 */
+  canAllScope?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -28,6 +31,10 @@ const emit = defineEmits<{
   (e: 'merged'): void;
 }>();
 
+const scope = ref<CrmDedupScope>('mine');
+const scopeLabel = computed(() =>
+  scope.value === 'all' ? '全公司客户' : '我名下的客户',
+);
 const loading = ref(false);
 const mergingAll = ref(false);
 const mergingGroupIdx = ref<number | null>(null);
@@ -57,7 +64,7 @@ const totalInvolvedCount = computed(() =>
 async function loadGroups() {
   loading.value = true;
   try {
-    const list = (await getDuplicateCustomerGroups()) || [];
+    const list = (await getDuplicateCustomerGroups(scope.value)) || [];
     groups.value = list;
     for (const key of Object.keys(selectedMaster)) {
       delete selectedMaster[Number(key)];
@@ -73,9 +80,18 @@ async function loadGroups() {
 watch(
   () => props.open,
   (val) => {
-    if (val) void loadGroups();
+    if (val) {
+      scope.value = 'mine';
+      void loadGroups();
+    }
   },
 );
+
+function switchScope(next: CrmDedupScope) {
+  if (scope.value === next || loading.value || mergingAll.value) return;
+  scope.value = next;
+  void loadGroups();
+}
 
 async function handleMergeGroup(idx: number, group: CrmDuplicateGroup) {
   const masterId = selectedMaster[idx] || group.recommendedMasterId;
@@ -99,14 +115,14 @@ async function handleMergeGroup(idx: number, group: CrmDuplicateGroup) {
 function handleMergeAll() {
   if (!groups.value.length || mergingAll.value) return;
   Modal.confirm({
-    title: '确认一键安全合并全部重复客户？',
-    content: `将按每组「推荐保留」的主客户自动合并有「联系电话 / 客户邮箱」证据的重复组，仅同名（需人工确认）的组会跳过；共发现 ${groups.value.length} 组。所有聊天会话、邮件、跟进小记、联系人、商机/订单以及备注与需求产品都会完整迁移保留，不会丢失数据。`,
+    title: `确认一键安全合并「${scopeLabel.value}」全部重复记录？`,
+    content: `将按每组「推荐保留」的主客户自动合并「${scopeLabel.value}」中有「联系电话 / 客户邮箱」证据的重复组，仅同名（需人工确认）的组会跳过；共发现 ${groups.value.length} 组。所有聊天会话、邮件、跟进小记、联系人、商机/订单以及备注与需求产品都会完整迁移保留，不会丢失数据。`,
     okText: '确认合并',
     cancelText: '取消',
     async onOk() {
       mergingAll.value = true;
       try {
-        const res = await mergeAllDuplicateCustomers();
+        const res = await mergeAllDuplicateCustomers(scope.value);
         const skipped = Number(res.skippedNameOnlyGroups || 0);
         message.success(
           `已完成 ${res.groupCount} 组去重，共安全合并 ${res.mergedCount} 条重复客户` +
@@ -145,17 +161,52 @@ function contactSummary(c: CrmDuplicateCustomerItem) {
   >
     <div class="flex flex-col gap-3.5 py-1">
       <div
+        v-if="canAllScope"
+        class="flex items-center justify-between gap-3 rounded-xl border border-black/[0.06] bg-white px-3.5 py-2"
+      >
+        <div class="text-[12px] text-[#6E6E73]">
+          扫描范围：默认仅扫描<b class="text-[#1D1D1F]">自己名下</b>的客户，避免误合其他成员正在跟进的客户
+        </div>
+        <div class="inline-flex shrink-0 rounded-lg bg-[#F2F2F7] p-0.5 text-[12px]">
+          <button
+            type="button"
+            class="rounded-md px-2.5 py-1 font-medium transition"
+            :class="
+              scope === 'mine'
+                ? 'bg-white text-[#1D1D1F] shadow-sm'
+                : 'text-[#6E6E73] hover:text-[#1D1D1F]'
+            "
+            @click="switchScope('mine')"
+          >
+            我的客户
+          </button>
+          <button
+            type="button"
+            class="rounded-md px-2.5 py-1 font-medium transition"
+            :class="
+              scope === 'all'
+                ? 'bg-white text-[#1D1D1F] shadow-sm'
+                : 'text-[#6E6E73] hover:text-[#1D1D1F]'
+            "
+            @click="switchScope('all')"
+          >
+            全公司客户
+          </button>
+        </div>
+      </div>
+
+      <div
         class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-black/[0.06] bg-[#F5F5F7] px-4 py-3"
       >
         <div class="min-w-0 flex-1 text-[12.5px] leading-relaxed text-[#3A3A3C]">
           <div class="font-semibold text-[#1D1D1F]">
-            <template v-if="loading">正在扫描全企业重复客户…</template>
+            <template v-if="loading">正在扫描{{ scopeLabel }}中的重复记录…</template>
             <template v-else-if="groups.length">
-              共发现 <b class="text-[#0071E3]">{{ groups.length }}</b> 组重复客户
+              {{ scopeLabel }}共发现 <b class="text-[#0071E3]">{{ groups.length }}</b> 组重复
               （涉及 {{ totalInvolvedCount }} 条记录，可安全合并
               <b class="text-[#D97706]">{{ totalRedundantCount }}</b> 条冗余记录）
             </template>
-            <template v-else>当前没有发现历史重复客户</template>
+            <template v-else>{{ scopeLabel }}中没有发现历史重复客户</template>
           </div>
           <div class="mt-0.5 text-[11.5px] text-[#6E6E73]">
             合并时自动补全主客户空白字段与备注，并把聊天会话、邮件、跟进小记、联系人、商机与订单全部迁移至主客户，不会丢失任何数据。
@@ -193,7 +244,7 @@ function contactSummary(c: CrmDuplicateCustomerItem) {
         >
           <Empty
             :image="Empty.PRESENTED_IMAGE_SIMPLE"
-            description="全企业客户资料很干净，暂未检测到同邮箱、同电话或同名重复客户"
+            :description="`${scopeLabel}资料很干净，暂未检测到同邮箱、同电话或同名重复客户`"
           />
         </div>
 

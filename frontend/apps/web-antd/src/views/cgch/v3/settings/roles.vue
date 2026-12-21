@@ -83,6 +83,7 @@ const MATRIX_SCHEMA: ModuleDef[] = [
           { key: 'cust-update', label: '编辑', perms: ['crm:customer:update'] },
           { key: 'cust-import', label: '导入', perms: ['crm:customer:import'] },
           { key: 'cust-export', label: '导出', perms: ['crm:customer:export'] },
+          { key: 'cust-dedup', label: '去重清理', perms: ['crm:customer:dedup'] },
           { key: 'cust-delete', label: '删除', perms: ['crm:customer:delete'] },
         ],
       },
