@@ -443,7 +443,7 @@ public class ChannelResearchService {
         // 5. 大模型整理（资料不足时可补充自身掌握的公开知识，单独标注）
         try {
             String model = cn.iocoder.yudao.module.channel.service.ai.ChannelAgentSettings.resolveDeepModel(cfg);
-            LlmClient.Result res = LlmClient.chat(cfg.getLlmBaseUrl(), cfg.getLlmApiKey(), model, List.of(
+            LlmClient.Result res = LlmClient.chatJson(cfg.getLlmBaseUrl(), cfg.getLlmApiKey(), model, List.of(
                     LlmClient.Message.system(systemPrompt()), LlmClient.Message.user(userPrompt(r, clues, pages, history, hits, siteNote))), 0.2);
             JsonNode report = parseReport(res.content());
             channelAiUsageService.consume("research", id, r.getUserId(), res.promptTokens() + res.completionTokens(), "深度背调");
@@ -622,7 +622,7 @@ public class ChannelResearchService {
                 + "5. 用简体中文撰写，公司名、产品名保留原文。\n"
                 + "6. 很多客户没有公司名和官网，只有 Facebook / LinkedIn 主页：这时以主页公开信息为主要依据——" +
                 "主页名称常是公司名或店主名，简介含行业与地址，帖子能看出产品线和经营规模；在 summary 末尾注明「信息来源：社交主页」。\n"
-                + "7. 只输出 JSON，字段：companyName, countryCode（ISO 二字码）, summary（2~4 句概况）, "
+                + "7. 只输出合法 JSON 对象（不要用 markdown 代码块包裹，字符串内容里引用原文请用中文引号「」不要用未转义的英文双引号，各字段精炼简洁避免超长截断），字段：companyName, countryCode（ISO 二字码）, summary（2~4 句概况）, "
                 + "businessType（manufacturer/brand/distributor/wholesaler/retailer/e-commerce/trading/other 之一）, "
                 + "buyerKind（{\"kind\": \"trader\" 贸易商/转卖 | \"end_user\" 终端工厂/自用 | \"unknown\", \"reason\": 依据}）, "
                 + "mainProducts（数组）, markets（数组）, scale（规模线索，原文依据）, certifications（数组）, "
@@ -688,17 +688,252 @@ public class ChannelResearchService {
         return sb.toString();
     }
 
+    private static final ObjectMapper LENIENT_JSON = com.fasterxml.jackson.databind.json.JsonMapper.builder()
+            .enable(com.fasterxml.jackson.core.json.JsonReadFeature.ALLOW_UNESCAPED_CONTROL_CHARS)
+            .enable(com.fasterxml.jackson.core.json.JsonReadFeature.ALLOW_TRAILING_COMMA)
+            .enable(com.fasterxml.jackson.core.json.JsonReadFeature.ALLOW_SINGLE_QUOTES)
+            .build();
+
     static JsonNode parseReport(String content) {
-        String s = StrUtil.nullToEmpty(content);
-        int i = s.indexOf('{'), j = s.lastIndexOf('}');
-        if (i >= 0 && j > i) {
-            try {
-                return JSON.readTree(s.substring(i, j + 1));
-            } catch (Exception ignored) {
-                // 落到下面
+        String s = stripCodeFence(StrUtil.nullToEmpty(content));
+        int i = s.indexOf('{');
+        if (i >= 0) {
+            int j = s.lastIndexOf('}');
+            String candidate = j > i ? s.substring(i, j + 1) : s.substring(i);
+            JsonNode direct = tryParseObject(candidate, JSON);
+            if (direct != null) {
+                return direct;
+            }
+            JsonNode lenient = tryParseObject(candidate, LENIENT_JSON);
+            if (lenient != null) {
+                return lenient;
+            }
+            // 常见坏 JSON 场景：1) 字符串值内夹杂未转义英文双引号；2) 输出超长被截断缺少闭合括号
+            String repaired = repairJson(s.substring(i));
+            JsonNode fixed = tryParseObject(repaired, LENIENT_JSON);
+            if (fixed != null) {
+                log.warn("[parseReport] 背调 JSON 存在语法缺陷或截断，已自动修复解析成功");
+                return fixed;
+            }
+            log.warn("[parseReport] 背调 JSON 解析与自动修复均失败，原文长度={}", s.length());
+        }
+        return JSON.createObjectNode().put("summary", s).put("confidence", "low");
+    }
+
+    /**
+     * 读取已入库的背调 report JSON；若属于历史解析失败导致整段原始 JSON 被塞进 summary 的脏记录，
+     * 自动二次修复为结构化报告，确保历史记录无需重跑也能正常展示。
+     */
+    public static JsonNode parseStoredReport(String storedJson) {
+        if (StrUtil.isBlank(storedJson)) {
+            return null;
+        }
+        JsonNode node = tryParseObject(storedJson, LENIENT_JSON);
+        if (node == null) {
+            return parseReport(storedJson);
+        }
+        String summary = node.path("summary").asText("");
+        if (looksLikeEmbeddedJsonReport(summary)) {
+            JsonNode recovered = parseReport(summary);
+            if (recovered != null && recovered.isObject()
+                    && !looksLikeEmbeddedJsonReport(recovered.path("summary").asText(""))) {
+                return recovered;
             }
         }
-        return JSON.createObjectNode().put("summary", s.trim()).put("confidence", "low");
+        return node;
+    }
+
+    @SuppressWarnings("unchecked")
+    public static Map<String, Object> parseStoredReportAsMap(String storedJson) {
+        JsonNode node = parseStoredReport(storedJson);
+        return node == null ? null : JSON.convertValue(node, Map.class);
+    }
+
+    private static boolean looksLikeEmbeddedJsonReport(String text) {
+        if (StrUtil.isBlank(text)) {
+            return false;
+        }
+        String t = stripCodeFence(text);
+        return t.startsWith("{") && (t.contains("\"summary\"") || t.contains("\"buyerKind\"")
+                || t.contains("\"quoteAdvice\"") || t.contains("\"companyName\""));
+    }
+
+    private static String stripCodeFence(String raw) {
+        String s = StrUtil.nullToEmpty(raw).trim();
+        if (s.startsWith("```")) {
+            int nl = s.indexOf('\n');
+            if (nl >= 0) {
+                s = s.substring(nl + 1);
+            } else {
+                // 兼容 ```json { ... } 写在同一行的情况
+                s = s.replaceFirst("^```[a-zA-Z]*\\s*", "");
+            }
+        }
+        if (s.endsWith("```")) {
+            s = s.substring(0, s.length() - 3);
+        }
+        return s.trim();
+    }
+
+    private static JsonNode tryParseObject(String json, ObjectMapper mapper) {
+        try {
+            JsonNode n = mapper.readTree(json);
+            return n != null && n.isObject() ? n : null;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * 修复大模型常见坏 JSON：
+     * 1. 字符串值内部未转义的英文双引号（如 "联系人"Vicki Luo"（...）"）
+     * 2. 字符串内部原始换行/制表符
+     * 3. 输出被 max_tokens 截断导致缺少末尾引号和闭合 ] / }
+     */
+    static String repairJson(String input) {
+        StringBuilder out = new StringBuilder(input.length() + 32);
+        Deque<Character> stack = new ArrayDeque<>();
+        boolean inString = false;
+        boolean escaped = false;
+        boolean expectingKey = false;
+        int len = input.length();
+
+        for (int idx = 0; idx < len; idx++) {
+            char ch = input.charAt(idx);
+            if (inString) {
+                if (escaped) {
+                    out.append(ch);
+                    escaped = false;
+                    continue;
+                }
+                if (ch == '\\') {
+                    out.append(ch);
+                    escaped = true;
+                    continue;
+                }
+                if (ch == '\n') {
+                    out.append("\\n");
+                    continue;
+                }
+                if (ch == '\r') {
+                    continue;
+                }
+                if (ch == '\t') {
+                    out.append("\\t");
+                    continue;
+                }
+                if (ch < 0x20) {
+                    out.append(' ');
+                    continue;
+                }
+                if (ch == '"') {
+                    if (isLikelyClosingQuote(input, idx, expectingKey, stack.peek())) {
+                        out.append('"');
+                        inString = false;
+                    } else {
+                        out.append("\\\"");
+                    }
+                    continue;
+                }
+                out.append(ch);
+            } else {
+                if (ch == '"') {
+                    inString = true;
+                    out.append(ch);
+                } else if (ch == '{') {
+                    stack.push('{');
+                    expectingKey = true;
+                    out.append(ch);
+                } else if (ch == '[') {
+                    stack.push('[');
+                    expectingKey = false;
+                    out.append(ch);
+                } else if (ch == '}') {
+                    if (!stack.isEmpty() && stack.peek() == '{') {
+                        stack.pop();
+                    }
+                    expectingKey = false;
+                    out.append(ch);
+                    if (stack.isEmpty()) {
+                        break;
+                    }
+                } else if (ch == ']') {
+                    if (!stack.isEmpty() && stack.peek() == '[') {
+                        stack.pop();
+                    }
+                    expectingKey = false;
+                    out.append(ch);
+                } else if (ch == ':') {
+                    expectingKey = false;
+                    out.append(ch);
+                } else if (ch == ',') {
+                    expectingKey = !stack.isEmpty() && stack.peek() == '{';
+                    out.append(ch);
+                } else {
+                    out.append(ch);
+                }
+            }
+        }
+
+        if (inString) {
+            if (escaped) {
+                out.setLength(out.length() - 1);
+            }
+            out.append('"');
+        }
+
+        // 截断收尾：去掉末尾孤立的逗号、冒号或未赋值的残缺键
+        String trimmed = out.toString().trim();
+        if (trimmed.endsWith(":")) {
+            trimmed = trimmed + " null";
+        } else if (trimmed.endsWith(",")) {
+            trimmed = trimmed.substring(0, trimmed.length() - 1).trim();
+        } else if (expectingKey && trimmed.endsWith("\"")) {
+            trimmed = trimmed + ": null";
+        }
+        StringBuilder closed = new StringBuilder(trimmed);
+        while (!stack.isEmpty()) {
+            char open = stack.pop();
+            closed.append(open == '{' ? '}' : ']');
+        }
+        return closed.toString();
+    }
+
+    private static boolean isLikelyClosingQuote(String s, int quoteIdx, boolean expectingKey, Character container) {
+        int nextIdx = nextNonWs(s, quoteIdx + 1);
+        if (nextIdx < 0) {
+            return true;
+        }
+        char next = s.charAt(nextIdx);
+        if (expectingKey) {
+            return next == ':';
+        }
+        if (next == '}' || next == ']') {
+            return true;
+        }
+        if (next == ',') {
+            int afterComma = nextNonWs(s, nextIdx + 1);
+            if (afterComma < 0) {
+                return true;
+            }
+            char c2 = s.charAt(afterComma);
+            if (container != null && container == '{') {
+                return c2 == '"' || c2 == '}';
+            }
+            return c2 == '"' || c2 == '{' || c2 == '[' || c2 == ']'
+                    || c2 == '-' || (c2 >= '0' && c2 <= '9')
+                    || c2 == 't' || c2 == 'f' || c2 == 'n';
+        }
+        return false;
+    }
+
+    private static int nextNonWs(String s, int from) {
+        for (int i = from; i < s.length(); i++) {
+            if (!Character.isWhitespace(s.charAt(i))) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     // ==================== 查询与应用 ====================
@@ -769,7 +1004,7 @@ public class ChannelResearchService {
         if (r.getCustomerId() == null && r.getClueId() == null) {
             throw exception(RESEARCH_INVALID, "这份背调没有关联客户或线索");
         }
-        JsonNode rep = parseReport(r.getReport());
+        JsonNode rep = parseStoredReport(r.getReport());
         String company = text(rep, "companyName");
         String country = text(rep, "countryCode");
         country = country != null && country.matches("(?i)[a-z]{2}") ? country.toUpperCase(Locale.ROOT) : null;

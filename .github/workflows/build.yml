@@ -2867,11 +2867,11 @@ jobs:
       # 业务模块纯单测（不依赖数据库/Redis/H2）：客户导入查重规则等。
       # 注意：yudao 的 BaseDbUnitTest / BaseDbAndRedisUnitTest 需要 H2 + 内嵌 Redis，
       # 本 job 没有这些环境，不能在这里跑（会整套报错）；需要 DB 的测试等后续单独接 H2/Redis job。
-      - name: 跑 crm/system 纯单元测试
+      - name: 跑 crm/system/channel 纯单元测试
         working-directory: backend
         run: |
           set +e
-          mvn -B -ntp -pl yudao-module-crm,yudao-module-system -am test -Dtest='CrmCustomerImportDedupeTest,CrmCustomerDedupLogicTest' -Dsurefire.failIfNoSpecifiedTests=false -DfailIfNoTests=false -Daether.connector.http.retryHandler.count=5 2>&1 | tee ../unittest-modules.log
+          mvn -B -ntp -pl yudao-module-crm,yudao-module-system,yudao-module-channel -am test -Dtest='CrmCustomerImportDedupeTest,CrmCustomerDedupLogicTest,ResearchReportParseTest' -Dsurefire.failIfNoSpecifiedTests=false -DfailIfNoTests=false -Daether.connector.http.retryHandler.count=5 2>&1 | tee ../unittest-modules.log
           code=${PIPESTATUS[0]}
           if [ "$code" -ne 0 ]; then
             grep -E 'Tests run:|FAILURE!|<<< FAILURE|<<< ERROR|\[ERROR\]' ../unittest-modules.log | tail -30 | sed 's/%/%25/g' | cut -c1-300 | awk '{printf "::error::%s%%0A", $0}'

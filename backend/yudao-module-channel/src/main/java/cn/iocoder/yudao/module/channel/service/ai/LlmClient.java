@@ -162,6 +162,18 @@ public final class LlmClient {
     }
 
     public static Result chat(String baseUrl, String apiKey, String model, List<Message> messages, double temperature) {
+        return chat(baseUrl, apiKey, model, messages, temperature, false);
+    }
+
+    /**
+     * 强制 JSON 输出模式（response_format = json_object）。
+     * 若上游模型/代理不支持 response_format（返回 400），自动降级为普通对话重试一次。
+     */
+    public static Result chatJson(String baseUrl, String apiKey, String model, List<Message> messages, double temperature) {
+        return chat(baseUrl, apiKey, model, messages, temperature, true);
+    }
+
+    private static Result chat(String baseUrl, String apiKey, String model, List<Message> messages, double temperature, boolean jsonMode) {
         if (StrUtil.hasBlank(baseUrl, apiKey, model)) {
             throw new LlmException("请先在数字员工设置中填写大模型接口地址、API Key 和模型名称");
         }
@@ -170,6 +182,9 @@ public final class LlmClient {
             body.put("model", model);
             body.put("temperature", temperature);
             body.put("stream", false);
+            if (jsonMode) {
+                body.putObject("response_format").put("type", "json_object");
+            }
             ArrayNode arr = body.putArray("messages");
             messages.forEach(m -> arr.addObject().put("role", m.role()).put("content", m.content()));
             String url = StrUtil.removeSuffix(baseUrl.trim(), "/") + "/chat/completions";
@@ -181,6 +196,9 @@ public final class LlmClient {
                     HttpResponse.BodyHandlers.ofString());
             JsonNode json = StrUtil.isBlank(resp.body()) ? JSON.createObjectNode() : JSON.readTree(resp.body());
             if (resp.statusCode() >= 300 || json.has("error")) {
+                if (jsonMode && resp.statusCode() == 400) {
+                    return chat(baseUrl, apiKey, model, messages, temperature, false);
+                }
                 JsonNode err = json.path("error");
                 String msg = err.isTextual() ? err.asText() : err.path("message").asText("HTTP " + resp.statusCode());
                 ChannelAiHealthTracker.recordHttpFailure(resp.statusCode(), msg, baseUrl);

@@ -131,7 +131,7 @@ public class ChannelResearchController {
         m.put("userId", r.getUserId());
         m.put("createTime", r.getCreateTime() == null ? null : r.getCreateTime().format(TIME));
         if (full) {
-            m.put("report", r.getReport() == null ? null : JsonUtils.parseObject(r.getReport(), Map.class));
+            m.put("report", ChannelResearchService.parseStoredReportAsMap(r.getReport()));
             m.put("sources", r.getSources() == null ? List.of() : JsonUtils.parseArray(r.getSources(), Map.class));
         }
         return m;
