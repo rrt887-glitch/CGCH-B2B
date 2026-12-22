@@ -20,10 +20,21 @@ import { parseDealBoard, serializeDealBoard } from './deal-meta';
 
 const CN_MOBILE_RE = /^1[3-9]\d{9}$/;
 const CN_TEL_RE = /^(\d{3,4}-?)?\d{7,8}$|^1[3-9]\d{9}$/;
+const SAFE_PHONE_RE = /^\+?[\d\s().-]{6,32}$/;
+const SAFE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** 清洗 Facebook Lead Ads / 外贸表格常见号码前缀（如 p:+526561865788、tel:、零宽字符） */
+export function cleanPhoneText(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, '')
+    .trim()
+    .replace(/^(?:p|tel|phone|mobile|wa|whatsapp)\s*[:：]\s*/i, '')
+    .trim();
+}
 
 /**
  * 组装后端 CrmCustomerSaveReqVO 安全载荷：
- * - 海外号码统一落入 whatsapp 字段，避免触发国内 @Mobile / @Telephone 校验报错
+ * - 自动清洗 p:+52... 等常见导出前缀；历史脏号码在非编辑号码的局部保存时自动跳过，避免卡死提醒/需求产品等编辑
  * - 始终保留 ownerUserId、tagIds、groupId、aiHosted 等已有字段，防止局部编辑冲掉数据
  */
 export function buildSafeCustomerPayload(
@@ -36,17 +47,31 @@ export function buildSafeCustomerPayload(
   const ownerUserId =
     merged.ownerUserId ?? fallbackOwnerId ?? userStore.userInfo?.id ?? 1;
 
-  const rawMobile = String(merged.mobile ?? '').trim();
-  const rawTel = String(merged.telephone ?? '').trim();
-  const rawWhatsapp = String(merged.whatsapp ?? '').trim();
+  const editingMobile = Object.prototype.hasOwnProperty.call(patch, 'mobile');
+  const editingTel = Object.prototype.hasOwnProperty.call(patch, 'telephone');
+  const editingEmail = Object.prototype.hasOwnProperty.call(patch, 'email');
+
+  const rawMobile = cleanPhoneText(merged.mobile);
+  const rawTel = cleanPhoneText(merged.telephone);
+  const rawWhatsapp = cleanPhoneText(merged.whatsapp);
   const rawEmail = String(merged.email ?? '').trim();
 
   // 后端已放宽支持国际号码；若只填了电话未填 whatsapp 且是非国内号，自动同步一份到 whatsapp 方便联系
   let whatsapp = rawWhatsapp;
   if (!whatsapp && rawMobile && !CN_MOBILE_RE.test(rawMobile)) whatsapp = rawMobile;
   if (!whatsapp && rawTel && !CN_TEL_RE.test(rawTel)) whatsapp = rawTel;
-  const mobile = rawMobile || (Object.prototype.hasOwnProperty.call(patch, 'mobile') ? '' : undefined);
-  const telephone = rawTel || (Object.prototype.hasOwnProperty.call(patch, 'telephone') ? '' : undefined);
+
+  // 若本次不是编辑手机号/电话，且历史库里残留了不合规范的脏格式，则不原样透传给 @Pattern 校验，避免卡死其他字段保存
+  const mobile = editingMobile
+    ? rawMobile
+    : rawMobile && SAFE_PHONE_RE.test(rawMobile)
+      ? rawMobile
+      : undefined;
+  const telephone = editingTel
+    ? rawTel
+    : rawTel && SAFE_PHONE_RE.test(rawTel)
+      ? rawTel
+      : undefined;
 
   let contactNextTime = merged.contactNextTime;
   if (contactNextTime) {
@@ -74,12 +99,11 @@ export function buildSafeCustomerPayload(
       merged.countryCode !== undefined
         ? String(merged.countryCode ?? '').trim().toUpperCase()
         : undefined,
-    email:
-      rawEmail && rawEmail.includes('@')
+    email: editingEmail
+      ? rawEmail
+      : rawEmail && SAFE_EMAIL_RE.test(rawEmail)
         ? rawEmail
-        : Object.prototype.hasOwnProperty.call(patch, 'email')
-          ? ''
-          : undefined,
+        : undefined,
     whatsapp:
       whatsapp || (Object.prototype.hasOwnProperty.call(patch, 'whatsapp') ? '' : undefined),
     mobile,

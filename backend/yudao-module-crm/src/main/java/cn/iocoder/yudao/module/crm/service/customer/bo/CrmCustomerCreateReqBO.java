@@ -56,13 +56,23 @@ public class CrmCustomerCreateReqBO {
     /**
      * 手机
      */
-    @Pattern(regexp = "^$|^\\+?[\\d\\s()-]{6,24}$", message = "手机号格式不正确")
+    @Pattern(regexp = "^$|^\\+?[\\d\\s().-]{6,32}$", message = "手机号格式不正确")
     private String mobile;
     /**
      * 电话
      */
-    @Pattern(regexp = "^$|^\\+?[\\d\\s()-]{6,24}$", message = "电话格式不正确")
+    @Pattern(regexp = "^$|^\\+?[\\d\\s().-]{6,32}$", message = "电话格式不正确")
     private String telephone;
+
+    public CrmCustomerCreateReqBO setMobile(String mobile) {
+        this.mobile = cn.iocoder.yudao.module.crm.service.customer.CrmCustomerServiceImpl.cleanPhoneText(mobile);
+        return this;
+    }
+
+    public CrmCustomerCreateReqBO setTelephone(String telephone) {
+        this.telephone = cn.iocoder.yudao.module.crm.service.customer.CrmCustomerServiceImpl.cleanPhoneText(telephone);
+        return this;
+    }
     /**
      * QQ
      */

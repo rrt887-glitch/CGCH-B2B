@@ -52,13 +52,23 @@ public class CrmClueSaveReqVO {
 
     @Schema(description = "手机号", example = "18000000000")
     @DiffLogField(name = "手机号")
-    @Pattern(regexp = "^$|^\\+?[\\d\\s()-]{6,24}$", message = "手机号格式不正确")
+    @Pattern(regexp = "^$|^\\+?[\\d\\s().-]{6,32}$", message = "手机号格式不正确")
     private String mobile;
 
     @Schema(description = "电话", example = "18000000000")
     @DiffLogField(name = "电话")
-    @Pattern(regexp = "^$|^\\+?[\\d\\s()-]{6,24}$", message = "电话格式不正确")
+    @Pattern(regexp = "^$|^\\+?[\\d\\s().-]{6,32}$", message = "电话格式不正确")
     private String telephone;
+
+    public CrmClueSaveReqVO setMobile(String mobile) {
+        this.mobile = cn.iocoder.yudao.module.crm.service.customer.CrmCustomerServiceImpl.cleanPhoneText(mobile);
+        return this;
+    }
+
+    public CrmClueSaveReqVO setTelephone(String telephone) {
+        this.telephone = cn.iocoder.yudao.module.crm.service.customer.CrmCustomerServiceImpl.cleanPhoneText(telephone);
+        return this;
+    }
 
     @Schema(description = "QQ", example = "123456789")
     @DiffLogField(name = "QQ")

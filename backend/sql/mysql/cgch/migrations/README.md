@@ -24,3 +24,4 @@
 | `067-customer-list-pref.sql` | 客户列表个人列设置表 + 跟进小记索引 | 只建表/加索引 |
 | `067-extend-oauth2-access-token-validity.sql` | 默认 OAuth2 客户端 accessToken 有效期 30 分钟 → 24 小时 | 只改配置（<86400 才更新）；注意 Redis `oauth_client` 缓存 1 小时，install.sh 迁移后会主动清缓存 |
 | `068-crm-customer-dedup-permission.sql` | 新增 `crm:customer:dedup`（客户去重清理）菜单权限，默认授予套餐、管理员与 3 套预设角色 | 只补菜单与角色权限；install.sh 迁移后会主动清权限 Redis 缓存 |
+| `069-clean-phone-prefix.sql` | 批量清洗历史客户/线索/联系人号码中 `p:` / `tel:` 等导出前缀（如 `p:+526561865788` → `+526561865788`） | 只清洗匹配前缀的号码字段（幂等） |

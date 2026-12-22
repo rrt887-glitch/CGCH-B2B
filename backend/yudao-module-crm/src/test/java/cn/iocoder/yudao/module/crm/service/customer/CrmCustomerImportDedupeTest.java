@@ -100,4 +100,11 @@ class CrmCustomerImportDedupeTest {
         // c1 有需求产品 (+20) 且创建更早，得分高于 c2 (+10 whatsapp)
         assertEquals(10L, CrmCustomerDedupService.pickRecommendedMaster(clusters.get(0).customers()).getId());
     }
+
+    @Test
+    void 清洗Facebook导出号码前缀p与Excel小数后缀() {
+        assertEquals("+526561865788", CrmCustomerServiceImpl.cleanPhoneText("p:+526561865788"));
+        assertEquals("+1 415-555-0100", CrmCustomerServiceImpl.cleanPhoneText("tel: +1 415-555-0100"));
+        assertEquals("13800138000", CrmCustomerServiceImpl.cleanPhoneText("13800138000.0"));
+    }
 }

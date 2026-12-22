@@ -838,11 +838,14 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
         }
     }
 
-    private static String cleanPhoneText(String raw) {
-        String s = StrUtil.trim(raw);
+    /** 清洗电话/WhatsApp：去不可见字符、去 Facebook Lead Ads/表格常见的 p:/tel:/phone: 前缀、去 Excel 数字单元格 .0 后缀 */
+    public static String cleanPhoneText(String raw) {
+        String s = stripInvisible(raw);
         if (s == null) {
             return null;
         }
+        // Facebook Lead Ads 导出常见 p:+526561865788，其他系统常见 tel:/phone:/wa:/whatsapp: 前缀
+        s = s.replaceFirst("(?i)^(?:p|tel|phone|mobile|wa|whatsapp)\\s*[:：]\\s*", "").trim();
         // Excel 数字单元格有时会带 .0 后缀（如 13800138000.0），先去掉避免误变成多一位 0
         if (s.matches("^[+]?\\d+\\.0+$")) {
             s = s.replaceFirst("\\.0+$", "");

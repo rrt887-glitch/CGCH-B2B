@@ -302,10 +302,11 @@ public class ChannelPlatformLeadService {
             if (routed != null) {
                 owner = routed; // 命中「消息分流设置」的规则
             }
+            String cleanedPhone = cn.iocoder.yudao.module.crm.service.customer.CrmCustomerServiceImpl.cleanPhoneText(lead.phone());
             CrmClueDO clue = CrmClueDO.builder()
                     .name(StrUtil.maxLength(StrUtil.blankToDefault(pick(lead.name(), lead.company()), rule.getName() + "询盘"), 100))
-                    .companyName(lead.company()).countryCode(lead.countryCode()).email(lead.email()).whatsapp(lead.phone())
-                    .mobile(lead.phone()).source(rule.getSource()).ownerUserId(owner)
+                    .companyName(lead.company()).countryCode(lead.countryCode()).email(lead.email()).whatsapp(cleanedPhone)
+                    .mobile(cleanedPhone).source(rule.getSource()).ownerUserId(owner)
                     .contactLastTime(m.getSentTime()).contactLastContent(StrUtil.maxLength(StrUtil.nullToEmpty(m.getSubject()), 500))
                     .remark(StrUtil.maxLength(remark.toString(), 1000)).build();
             clue.setFollowUpStatus(false);

@@ -330,17 +330,17 @@ public class CrmCustomerDedupService {
                 changed = true;
             }
             if (StrUtil.isBlank(whatsapp) && StrUtil.isNotBlank(dup.getWhatsapp())) {
-                whatsapp = dup.getWhatsapp().trim();
+                whatsapp = CrmCustomerServiceImpl.cleanPhoneText(dup.getWhatsapp());
                 patch.setWhatsapp(whatsapp);
                 changed = true;
             }
             if (StrUtil.isBlank(mobile) && StrUtil.isNotBlank(dup.getMobile())) {
-                mobile = dup.getMobile().trim();
+                mobile = CrmCustomerServiceImpl.cleanPhoneText(dup.getMobile());
                 patch.setMobile(mobile);
                 changed = true;
             }
             if (StrUtil.isBlank(telephone) && StrUtil.isNotBlank(dup.getTelephone())) {
-                telephone = dup.getTelephone().trim();
+                telephone = CrmCustomerServiceImpl.cleanPhoneText(dup.getTelephone());
                 patch.setTelephone(telephone);
                 changed = true;
             }

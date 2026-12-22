@@ -422,10 +422,11 @@ public class ChannelLeadService {
                 if (StrUtil.isNotBlank(finalEmail)) {
                     upd.setEmail(finalEmail);
                 }
-                if (StrUtil.isNotBlank(finalPhone)) {
-                    upd.setWhatsapp(finalPhone);
+                String cleanedPhone = cn.iocoder.yudao.module.crm.service.customer.CrmCustomerServiceImpl.cleanPhoneText(finalPhone);
+                if (StrUtil.isNotBlank(cleanedPhone)) {
+                    upd.setWhatsapp(cleanedPhone);
                     if (StrUtil.isBlank(clue.getMobile())) {
-                        upd.setMobile(finalPhone);
+                        upd.setMobile(cleanedPhone);
                     }
                 }
                 String resolvedCompany = firstNonBlank(clue.getCompanyName(), merged.company(), LeadInference.companyFromDomain(domain));
@@ -579,6 +580,15 @@ public class ChannelLeadService {
         if (routed != null) {
             clue.setOwnerUserId(routed);
         }
+        if (StrUtil.isNotBlank(clue.getMobile())) {
+            clue.setMobile(cn.iocoder.yudao.module.crm.service.customer.CrmCustomerServiceImpl.cleanPhoneText(clue.getMobile()));
+        }
+        if (StrUtil.isNotBlank(clue.getTelephone())) {
+            clue.setTelephone(cn.iocoder.yudao.module.crm.service.customer.CrmCustomerServiceImpl.cleanPhoneText(clue.getTelephone()));
+        }
+        if (StrUtil.isNotBlank(clue.getWhatsapp())) {
+            clue.setWhatsapp(cn.iocoder.yudao.module.crm.service.customer.CrmCustomerServiceImpl.cleanPhoneText(clue.getWhatsapp()));
+        }
         clue.setFollowUpStatus(false);
         clue.setTransformStatus(false);
         clue.setAiHosted(true);
@@ -631,12 +641,13 @@ public class ChannelLeadService {
             patch.setEmail(email.trim());
             patchChanged = true;
         }
-        if (StrUtil.isBlank(existingCustomer.getWhatsapp()) && StrUtil.isNotBlank(phone)) {
-            patch.setWhatsapp(phone.trim());
+        String cleanedPhone = cn.iocoder.yudao.module.crm.service.customer.CrmCustomerServiceImpl.cleanPhoneText(phone);
+        if (StrUtil.isBlank(existingCustomer.getWhatsapp()) && StrUtil.isNotBlank(cleanedPhone)) {
+            patch.setWhatsapp(cleanedPhone);
             patchChanged = true;
         }
-        if (StrUtil.isBlank(existingCustomer.getMobile()) && StrUtil.isNotBlank(phone)) {
-            patch.setMobile(phone.trim());
+        if (StrUtil.isBlank(existingCustomer.getMobile()) && StrUtil.isNotBlank(cleanedPhone)) {
+            patch.setMobile(cleanedPhone);
             patchChanged = true;
         }
         if (patchChanged) {

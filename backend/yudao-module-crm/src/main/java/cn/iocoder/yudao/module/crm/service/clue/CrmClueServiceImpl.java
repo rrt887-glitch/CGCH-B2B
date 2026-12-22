@@ -235,11 +235,11 @@ public class CrmClueServiceImpl implements CrmClueService {
             changed = true;
         }
         if (cn.hutool.core.util.StrUtil.isBlank(existing.getWhatsapp()) && cn.hutool.core.util.StrUtil.isNotBlank(clue.getWhatsapp())) {
-            patch.setWhatsapp(clue.getWhatsapp().trim());
+            patch.setWhatsapp(cn.iocoder.yudao.module.crm.service.customer.CrmCustomerServiceImpl.cleanPhoneText(clue.getWhatsapp()));
             changed = true;
         }
         if (cn.hutool.core.util.StrUtil.isBlank(existing.getMobile()) && cn.hutool.core.util.StrUtil.isNotBlank(clue.getMobile())) {
-            patch.setMobile(clue.getMobile().trim());
+            patch.setMobile(cn.iocoder.yudao.module.crm.service.customer.CrmCustomerServiceImpl.cleanPhoneText(clue.getMobile()));
             changed = true;
         }
         if (cn.hutool.core.util.StrUtil.isBlank(existing.getCompanyName()) && cn.hutool.core.util.StrUtil.isNotBlank(clue.getCompanyName())) {

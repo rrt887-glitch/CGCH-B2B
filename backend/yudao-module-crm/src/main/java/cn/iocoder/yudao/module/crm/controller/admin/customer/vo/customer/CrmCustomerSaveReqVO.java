@@ -47,12 +47,12 @@ public class CrmCustomerSaveReqVO {
 
     @Schema(description = "手机", example = "18000000000")
     @DiffLogField(name = "手机")
-    @Pattern(regexp = "^$|^\\+?[\\d\\s()-]{6,24}$", message = "手机号格式不正确")
+    @Pattern(regexp = "^$|^\\+?[\\d\\s().-]{6,32}$", message = "手机号格式不正确")
     private String mobile;
 
     @Schema(description = "电话", example = "18000000000")
     @DiffLogField(name = "电话")
-    @Pattern(regexp = "^$|^\\+?[\\d\\s()-]{6,24}$", message = "电话格式不正确")
+    @Pattern(regexp = "^$|^\\+?[\\d\\s().-]{6,32}$", message = "电话格式不正确")
     private String telephone;
 
     @Schema(description = "QQ", example = "123456789")
@@ -137,5 +137,16 @@ public class CrmCustomerSaveReqVO {
     @Schema(description = "创建日期（新建补录历史客户时可选填，不填则默认当前时间）")
     @DateTimeFormat(pattern = FORMAT_YEAR_MONTH_DAY_HOUR_MINUTE_SECOND)
     private LocalDateTime createTime;
+
+    /** 反序列化时自动清洗 p:+52... / tel: 等常见外贸导出前缀，避免 @Pattern 拦截合法国际号码 */
+    public CrmCustomerSaveReqVO setMobile(String mobile) {
+        this.mobile = cn.iocoder.yudao.module.crm.service.customer.CrmCustomerServiceImpl.cleanPhoneText(mobile);
+        return this;
+    }
+
+    public CrmCustomerSaveReqVO setTelephone(String telephone) {
+        this.telephone = cn.iocoder.yudao.module.crm.service.customer.CrmCustomerServiceImpl.cleanPhoneText(telephone);
+        return this;
+    }
 
 }
