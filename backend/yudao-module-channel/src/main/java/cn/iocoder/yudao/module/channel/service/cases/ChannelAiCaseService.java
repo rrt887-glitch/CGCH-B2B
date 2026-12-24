@@ -3,6 +3,7 @@ package cn.iocoder.yudao.module.channel.service.cases;
 import cn.hutool.core.util.StrUtil;
 import cn.iocoder.yudao.framework.common.util.json.JsonUtils;
 import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
+import cn.iocoder.yudao.framework.security.core.service.SecurityFrameworkService;
 import cn.iocoder.yudao.module.channel.controller.admin.dashboard.vo.ChannelDashboardRespVO.Scope;
 import cn.iocoder.yudao.module.channel.dal.dataobject.ai.ChannelAiCaseDO;
 import cn.iocoder.yudao.module.channel.dal.dataobject.ai.ChannelAiConfigDO;
@@ -67,6 +68,8 @@ public class ChannelAiCaseService {
     private ChannelAiUsageService channelAiUsageService;
     @Resource
     private ChannelDashboardService channelDashboardService;
+    @Resource
+    private SecurityFrameworkService securityFrameworkService;
 
     private ChannelAiConfigDO config() {
         ChannelAiConfigDO c = channelAiConfigMapper.selectCurrent();
@@ -78,7 +81,9 @@ public class ChannelAiCaseService {
     /** 已成交、可见范围内的客户，以及是否已有案例 */
     public List<Map<String, Object>> candidates(Long loginUserId) {
         Scope s = channelDashboardService.resolveScope(loginUserId, null);
-        LambdaQueryWrapperX<CrmCustomerDO> q = new LambdaQueryWrapperX<CrmCustomerDO>()
+        // 注意：链式 .and(...) 返回的是 MyBatis-Plus base LambdaQueryWrapper，不能用 LambdaQueryWrapperX 接收
+        com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<CrmCustomerDO> q =
+                new LambdaQueryWrapperX<CrmCustomerDO>()
                 .and(w -> w.eq(CrmCustomerDO::getDealStatus, true).or().in(CrmCustomerDO::getStage, List.of(5, 6)));
         if (!s.isAll()) {
             q.in(CrmCustomerDO::getOwnerUserId, s.getUserIds().isEmpty() ? List.of(-1L) : s.getUserIds());
@@ -263,8 +268,14 @@ public class ChannelAiCaseService {
                 }
             }
         }
-        // 非管理员/无案例审核权限的普通成员编辑案例时，不允许通过 /save 绕过 /enable 直接把案例加入 AI 长期记忆
-        boolean canApprove = cn.iocoder.yudao.module.crm.util.CrmPermissionUtils.isCrmAdmin();
+        // 案例审核权：CRM/租户/超管，或拥有 channel:ai:case 权限（与 /enable、/delete 接口的权限口径一致）
+        boolean canApprove = cn.iocoder.yudao.module.crm.util.CrmPermissionUtils.isCrmAdmin()
+                || (securityFrameworkService != null && securityFrameworkService.hasPermission("channel:ai:case"));
+        // 已加入 AI 长期记忆（启用态）的案例只允许有审核权的人修改：否则普通成员可通过编辑内容改写全公司 AI 记忆
+        if (!canApprove && Boolean.TRUE.equals(prevEnabled)) {
+            throw exception(CASE_INVALID, "该案例已加入 AI 长期记忆，如需修改请联系管理员先停用");
+        }
+        // 非审核权成员新建/编辑案例时，不能通过 /save 绕过 /enable 直接把案例设为启用
         boolean targetEnabled = canApprove ? Boolean.TRUE.equals(req.getEnabled()) : prevEnabled;
         final List<String> ids = names;
         java.util.function.Function<List<String>, String> clean = l -> JsonUtils.toJsonString(

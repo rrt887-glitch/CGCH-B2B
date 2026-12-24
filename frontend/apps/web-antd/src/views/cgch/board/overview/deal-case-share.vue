@@ -35,7 +35,7 @@ const canApproveAiMemory = computed(
   () =>
     (userStore.userRoles || []).some((r) =>
       ['crm_admin', 'super_admin', 'tenant_admin'].includes(r),
-    ) || hasAccessByCodes(['channel:ai:case', 'channel:ai:config']),
+    ) || hasAccessByCodes(['channel:ai:case']),
 );
 
 const loading = ref(false);
@@ -143,6 +143,11 @@ async function handleGenerate() {
 }
 
 function openEdit(c: ChannelCaseApi.Case) {
+  // 已加入 AI 长期记忆的案例只允许有审核权的人修改（后端同样会拦截），避免普通成员改写全公司 AI 记忆内容
+  if (c.enabled && !canApproveAiMemory.value) {
+    message.info('该案例已加入 AI 长期记忆，如需修改请联系管理员先停用');
+    return;
+  }
   editForm.id = c.id;
   editForm.title = c.title || '';
   editForm.industry = c.industry || '';
@@ -289,6 +294,7 @@ defineExpose({ reload: loadCases });
             </div>
             <div class="flex shrink-0 items-center gap-1.5">
               <button
+                v-if="canApproveAiMemory || !c.enabled"
                 type="button"
                 class="cursor-pointer rounded-md border-0 bg-transparent px-1.5 py-0.5 text-[12px] text-[#0071E3] hover:bg-[#E8F2FF]"
                 @click="openEdit(c)"
