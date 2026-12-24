@@ -3060,12 +3060,13 @@ jobs:
           # 新装数据库已是最新结构：把现有升级脚本标记为已执行
           {
             echo "CREATE TABLE IF NOT EXISTS cgch_migration (name varchar(100) NOT NULL PRIMARY KEY, applied_at datetime NOT NULL DEFAULT CURRENT_TIMESTAMP);"
-            # 只预标记「纯 DDL」迁移；数据修复类迁移（幂等）必须在新装时真正执行，
-            # 否则全新安装/灾备重建会缺表（socialapi brand）、OAuth2 弱配置、缺少预置角色
+            # 注意：下面 case 列表是「不预标记、新装时由 cgch-migrate 真实执行」的迁移（别当成跳过列表！）
+            # 列表里的迁移负责给新装/灾备重建补齐：socialapi brand 表(050)、OAuth2 弱配置(058)、
+            # 3 套预设角色与去重权限(059/063/068)、触达三张表(071) 等；删掉任一个都会让全新安装缺东西
             for f in ctx/mysql/migrations/*.sql; do
               [ -f "$f" ] || continue
               case "$(basename "$f")" in
-                050-*|058-*|060-*|061-*|062-*|064-*|065-*|066-*|067-*) continue ;;
+                050-*|058-*|059-*|060-*|061-*|062-*|063-*|064-*|065-*|066-*|067-*|068-*|071-*) continue ;;
               esac
               echo "INSERT IGNORE INTO cgch_migration (name) VALUES ('$(basename "$f")');"
             done
@@ -3165,6 +3166,11 @@ jobs:
           dbq() { sudo bash -c 'cd /opt/cgch && docker compose exec -T mysql sh -c "mysql -uroot -p\$MYSQL_ROOT_PASSWORD -N ruoyi-vue-pro"' 2>/dev/null; }
           ot=$(echo "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('channel_outreach_node','channel_outreach_plan','channel_outreach_task');" | dbq | tail -1)
           [ "$ot" = "3" ] || { echo "::error title=全新安装缺少智能触达表::channel_outreach_* 仅 $ot 张（071 迁移应在新装执行）"; exit 1; }
+          echo "--- 全新安装必须补齐 3 套预设角色与去重权限（059/068 迁移）---"
+          roles=$(echo "SELECT COUNT(*) FROM system_role WHERE tenant_id = 1 AND deleted = 0 AND code IN ('cgch_sales','cgch_ops','cgch_sales_ops');" | dbq | tail -1)
+          [ "$roles" = "3" ] || { echo "::error title=全新安装缺少预设角色::cgch_sales/cgch_ops/cgch_sales_ops 仅 $roles 个（059 迁移应在新装执行）"; exit 1; }
+          dedup=$(echo "SELECT COUNT(*) FROM system_role_menu rm JOIN system_role r ON r.id = rm.role_id AND r.deleted = 0 WHERE r.tenant_id = 1 AND rm.deleted = 0 AND rm.menu_id = 21012 AND r.code IN ('cgch_sales','cgch_ops','cgch_sales_ops');" | dbq | tail -1)
+          [ "$dedup" = "3" ] || { echo "::error title=全新安装预设角色缺少去重权限::去重权限(21012) 仅授权给 $dedup 个预设角色（068 迁移应在新装执行）"; exit 1; }
           echo "--- 模拟老数据库：删掉 v3 新增字段并清除升级记录，验证升级脚本 ---"
           dbq <<'SQL'
           ALTER TABLE channel_mail_message DROP COLUMN imap_uid_validity;
