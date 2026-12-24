@@ -1,6 +1,6 @@
 /**
  * 外贸 B2B 客户管道核心元数据引擎：
- * 1. 六步标准销售管道（新询盘 → 已报价 → 寄样测款 → 商务谈判 → 已成交 → 复购维护）+ 暂缓/流失归档态
+ * 1. 七步标准销售管道（新询盘 → 明确需求 → 已报价 → 寄样测款 → 升单跟进 → 已成交 → 复购维护）+ 暂缓/流失归档态
  * 2. 外贸多币种金额格式化与美金折算汇总（默认 USD $）
  * 3. 买家国家国旗与实时当地时区日夜状态（☀️ 上班中 / 🌆 傍晚 / 🌙 深夜）
  * 4. 4 格「📌 商务黑板」结构化编码与解析（持久化于服务端客户 remark 字段，零迁移成本且天然供 AI 读取）
@@ -33,6 +33,16 @@ export const PIPELINE_STAGES: PipelineStageMeta[] = [
     defaultAction: '首轮回复与发目录',
   },
   {
+    value: 7,
+    label: '明确需求',
+    short: '明确需求',
+    color: '#0EA5E9',
+    bg: '#E6F6FE',
+    icon: 'lucide:clipboard-list',
+    agingDays: 3,
+    defaultAction: '确认品名、数量与交付要求',
+  },
+  {
     value: 2,
     label: '已报价',
     short: '已报价',
@@ -54,8 +64,8 @@ export const PIPELINE_STAGES: PipelineStageMeta[] = [
   },
   {
     value: 4,
-    label: '商务谈判',
-    short: '谈判',
+    label: '升单跟进',
+    short: '升单',
     color: '#5856D6',
     bg: '#EDEDFC',
     icon: 'lucide:handshake',
@@ -83,6 +93,20 @@ export const PIPELINE_STAGES: PipelineStageMeta[] = [
     defaultAction: '新品推介与返单关怀',
   },
 ];
+
+/** 获取阶段在漏斗中的先后序号（0..6），用于进度条与下一阶段推进，避免 stage=7 数值比较错乱 */
+export function getStageOrder(stage?: number | null): number {
+  const idx = PIPELINE_STAGES.findIndex((s) => s.value === stage);
+  return idx >= 0 ? idx : 0;
+}
+
+/** 获取当前阶段的下一阶段元数据（已是最后一个阶段返回 null） */
+export function getNextStageMeta(stage?: number | null, dealStatus?: boolean): PipelineStageMeta | null {
+  const cur = getStageMeta(stage, dealStatus).value;
+  const idx = PIPELINE_STAGES.findIndex((s) => s.value === cur);
+  if (idx < 0 || idx + 1 >= PIPELINE_STAGES.length) return null;
+  return PIPELINE_STAGES[idx + 1] ?? null;
+}
 
 export const LOST_REASONS = [
   '目标价差距较大',

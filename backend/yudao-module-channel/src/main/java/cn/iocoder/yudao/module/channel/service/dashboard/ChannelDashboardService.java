@@ -1,5 +1,6 @@
 package cn.iocoder.yudao.module.channel.service.dashboard;
 
+import cn.hutool.core.util.StrUtil;
 import cn.iocoder.yudao.module.channel.controller.admin.dashboard.vo.ChannelDashboardRespVO;
 import cn.iocoder.yudao.module.channel.controller.admin.dashboard.vo.ChannelDashboardRespVO.Day;
 import cn.iocoder.yudao.module.channel.controller.admin.dashboard.vo.ChannelDashboardRespVO.Totals;
@@ -230,6 +231,8 @@ public class ChannelDashboardService {
             UserRow u = user(users, mailOwner.get(longVal(r, "a")));
             if (u != null) {
                 u.setMailIn(u.getMailIn() + in);
+                u.setInquiries(u.getInquiries() + in);
+                u.setReplied(u.getReplied() + replied);
                 u.setOut(u.getOut() + out);
                 u.setAiOut(u.getAiOut() + ai);
             }
@@ -255,8 +258,17 @@ public class ChannelDashboardService {
         for (Map<String, Object> r : channelDashboardMapper.waConversations(start, end, f.waAccountIds())) {
             t.setWaConversations(t.getWaConversations() + 1);
             Object firstIn = r.get("first_in"), lastOut = r.get("last_out");
-            if (firstIn != null && lastOut != null && String.valueOf(lastOut).compareTo(String.valueOf(firstIn)) >= 0) {
+            boolean hasReplied = firstIn != null && lastOut != null
+                    && String.valueOf(lastOut).compareTo(String.valueOf(firstIn)) >= 0;
+            if (hasReplied) {
                 t.setWaRepliedConversations(t.getWaRepliedConversations() + 1);
+            }
+            UserRow u = user(users, waOwner.get(longVal(r, "a")));
+            if (u != null) {
+                u.setInquiries(u.getInquiries() + 1);
+                if (hasReplied) {
+                    u.setReplied(u.getReplied() + 1);
+                }
             }
         }
         List<Map<String, Object>> drafts = f.all() ? channelDashboardMapper.drafts(start, end) : new ArrayList<>();
@@ -299,7 +311,241 @@ public class ChannelDashboardService {
         t.setInquiries(t.getMailIn() + t.getWaConversations());
         t.setReplyRate(ratio(t.getMailReplied() + t.getWaRepliedConversations(), t.getInquiries()));
         t.setAiShare(ratio(t.getMailAiOut() + t.getWaAiOut(), t.getMailOut() + t.getWaOut()));
+
+        // 挖需求占比 & 报价率（统一以 inquiries 为分母，同步累加到总览与各业务员行）
+        SignalSummary signals = analyzeSignals(start, end, f, mailOwner, waOwner, null);
+        t.setDemandCaptured(signals.demandTotal);
+        t.setDemandRate(ratio(signals.demandTotal, t.getInquiries()));
+        t.setQuotedCount(signals.quoteTotal);
+        t.setQuoteRate(ratio(signals.quoteTotal, t.getInquiries()));
+        if (users != null) {
+            signals.demandByUser.forEach((uid, cnt) -> {
+                UserRow u = user(users, uid);
+                if (u != null) {
+                    u.setDemandCaptured(cnt);
+                }
+            });
+            signals.quoteByUser.forEach((uid, cnt) -> {
+                UserRow u = user(users, uid);
+                if (u != null) {
+                    u.setQuotedCount(cnt);
+                }
+            });
+            users.values().forEach(u -> {
+                u.setReplyRate(ratio(u.getReplied(), u.getInquiries()));
+                u.setDemandRate(ratio(u.getDemandCaptured(), u.getInquiries()));
+                u.setQuoteRate(ratio(u.getQuotedCount(), u.getInquiries()));
+            });
+        }
         return t;
+    }
+
+    /** 点击回复率 / 挖需求占比 / 报价率时查看对应客户明细及识别依据 */
+    public List<ChannelDashboardRespVO.MetricDetailItem> metricDetails(Long loginUserId, int days, Long userId, String metric) {
+        days = Math.max(1, Math.min(days, 366));
+        LocalDate today = LocalDate.now();
+        LocalDateTime start = today.minusDays(days - 1L).atStartOfDay();
+        LocalDateTime end = today.plusDays(1).atStartOfDay();
+        Map<Long, Long> mailOwner = new HashMap<>();
+        channelMailAccountMapper.selectList().forEach(a -> mailOwner.put(a.getId(), a.getUserId()));
+        Map<Long, Long> waOwner = new HashMap<>();
+        channelWaAccountMapper.selectList().forEach(a -> waOwner.put(a.getId(), a.getUserId()));
+        Scope scope = resolveScope(loginUserId, userId);
+        Filter f = filter(scope, mailOwner, waOwner);
+        String normalized = metric == null ? "demand" : metric.trim().toLowerCase(Locale.ROOT);
+        SignalSummary summary = analyzeSignals(start, end, f, mailOwner, waOwner, normalized);
+        summary.details.sort((a, b) -> StrUtil.nullToEmpty(b.getTime()).compareTo(StrUtil.nullToEmpty(a.getTime())));
+        return summary.details.size() > 200 ? summary.details.subList(0, 200) : summary.details;
+    }
+
+    private static final class SignalSummary {
+        long demandTotal;
+        long quoteTotal;
+        final Map<Long, Long> demandByUser = new HashMap<>();
+        final Map<Long, Long> quoteByUser = new HashMap<>();
+        final List<ChannelDashboardRespVO.MetricDetailItem> details = new ArrayList<>();
+    }
+
+    private SignalSummary analyzeSignals(LocalDateTime start, LocalDateTime end, Filter f,
+                                         Map<Long, Long> mailOwner, Map<Long, Long> waOwner,
+                                         String collectDetailMetric) {
+        SignalSummary out = new SignalSummary();
+        // 1. WhatsApp / 社媒 IM：按会话聚合
+        Map<Long, List<Map<String, Object>>> waByConv = new LinkedHashMap<>();
+        for (Map<String, Object> row : channelDashboardMapper.waSignalMessages(start, end, f.waAccountIds())) {
+            Long cid = longVal(row, "c");
+            if (cid != null) {
+                waByConv.computeIfAbsent(cid, k -> new ArrayList<>()).add(row);
+            }
+        }
+        for (List<Map<String, Object>> msgs : waByConv.values()) {
+            boolean hasInbound = false;
+            String firstInTime = null;
+            String lastOutTime = null;
+            String lastOutText = null;
+            DashboardSignalDetector.Match demandMatch = null;
+            String demandTime = null;
+            DashboardSignalDetector.Match quoteMatch = null;
+            String quoteTime = null;
+            Map<String, Object> meta = msgs.get(0);
+            Long ownerUid = waOwner.get(longVal(meta, "a"));
+            for (Map<String, Object> m : msgs) {
+                long dir = num(m, "d");
+                String txt = str(m, "txt");
+                String fn = str(m, "fn");
+                String t = str(m, "t");
+                if (dir == 1) {
+                    hasInbound = true;
+                    if (firstInTime == null) {
+                        firstInTime = t;
+                    }
+                    if (demandMatch == null) {
+                        demandMatch = DashboardSignalDetector.detectDemandQuantity(txt);
+                        if (demandMatch != null) {
+                            demandTime = t;
+                        }
+                    }
+                } else if (dir == 2) {
+                    lastOutTime = t;
+                    if (StrUtil.isNotBlank(txt)) {
+                        lastOutText = txt;
+                    }
+                    if (quoteMatch == null) {
+                        quoteMatch = DashboardSignalDetector.detectQuoteSent(txt, fn);
+                        if (quoteMatch != null) {
+                            quoteTime = t;
+                        }
+                    }
+                }
+            }
+            if (!hasInbound) {
+                continue;
+            }
+            String platform = StrUtil.blankToDefault(str(meta, "p"), "whatsapp");
+            String contact = str(meta, "wid");
+            String name = StrUtil.blankToDefault(str(meta, "pname"), contact);
+            Long customerId = longVal(meta, "cid");
+
+            if (demandMatch != null) {
+                out.demandTotal++;
+                if (ownerUid != null) {
+                    out.demandByUser.merge(ownerUid, 1L, Long::sum);
+                }
+                if ("demand".equals(collectDetailMetric)) {
+                    out.details.add(detailItem(platform, customerId, name, contact, ownerUid, demandTime,
+                            demandMatch.tag(), demandMatch.excerpt()));
+                }
+            }
+            if (quoteMatch != null) {
+                out.quoteTotal++;
+                if (ownerUid != null) {
+                    out.quoteByUser.merge(ownerUid, 1L, Long::sum);
+                }
+                if ("quote".equals(collectDetailMetric)) {
+                    out.details.add(detailItem(platform, customerId, name, contact, ownerUid, quoteTime,
+                            quoteMatch.tag(), quoteMatch.excerpt()));
+                }
+            }
+            if ("reply".equals(collectDetailMetric) && firstInTime != null && lastOutTime != null
+                    && lastOutTime.compareTo(firstInTime) >= 0) {
+                out.details.add(detailItem(platform, customerId, name, contact, ownerUid, lastOutTime,
+                        "已回复会话", StrUtil.maxLength(StrUtil.blankToDefault(lastOutText, "已回复客户"), 120)));
+            }
+        }
+
+        // 2. 企业邮件：按 thread_key 聚合
+        Map<String, List<Map<String, Object>>> mailByThread = new LinkedHashMap<>();
+        for (Map<String, Object> row : channelDashboardMapper.mailSignalMessages(start, end, f.mailAccountIds())) {
+            String tk = StrUtil.blankToDefault(str(row, "tk"), "m-" + row.get("id"));
+            mailByThread.computeIfAbsent(tk, k -> new ArrayList<>()).add(row);
+        }
+        for (List<Map<String, Object>> msgs : mailByThread.values()) {
+            boolean hasInbound = false;
+            boolean hasReplied = false;
+            DashboardSignalDetector.Match demandMatch = null;
+            String demandTime = null;
+            DashboardSignalDetector.Match quoteMatch = null;
+            String quoteTime = null;
+            String replyTime = null;
+            String replyExcerpt = null;
+            Map<String, Object> inboundMeta = null;
+            for (Map<String, Object> m : msgs) {
+                long dir = num(m, "d");
+                String combined = StrUtil.nullToEmpty(str(m, "subj")) + " " + StrUtil.nullToEmpty(str(m, "snip"));
+                String t = str(m, "t");
+                if (dir == 1) {
+                    hasInbound = true;
+                    if (inboundMeta == null) {
+                        inboundMeta = m;
+                    }
+                    if (Boolean.TRUE.equals(m.get("rep")) || num(m, "rep") == 1) {
+                        hasReplied = true;
+                        replyTime = t;
+                        replyExcerpt = StrUtil.maxLength(StrUtil.blankToDefault(str(m, "subj"), str(m, "snip")), 120);
+                    }
+                    if (demandMatch == null) {
+                        demandMatch = DashboardSignalDetector.detectDemandQuantity(combined);
+                        if (demandMatch != null) {
+                            demandTime = t;
+                        }
+                    }
+                } else if (dir == 2) {
+                    if (quoteMatch == null) {
+                        quoteMatch = DashboardSignalDetector.detectQuoteSent(combined, null);
+                        if (quoteMatch != null) {
+                            quoteTime = t;
+                        }
+                    }
+                }
+            }
+            if (!hasInbound || inboundMeta == null) {
+                continue;
+            }
+            Long ownerUid = mailOwner.get(longVal(inboundMeta, "a"));
+            String contact = str(inboundMeta, "faddr");
+            String name = StrUtil.blankToDefault(str(inboundMeta, "fname"), contact);
+            Long customerId = longVal(inboundMeta, "cid");
+            if (demandMatch != null) {
+                out.demandTotal++;
+                if (ownerUid != null) {
+                    out.demandByUser.merge(ownerUid, 1L, Long::sum);
+                }
+                if ("demand".equals(collectDetailMetric)) {
+                    out.details.add(detailItem("mail", customerId, name, contact, ownerUid, demandTime,
+                            demandMatch.tag(), demandMatch.excerpt()));
+                }
+            }
+            if (quoteMatch != null) {
+                out.quoteTotal++;
+                if (ownerUid != null) {
+                    out.quoteByUser.merge(ownerUid, 1L, Long::sum);
+                }
+                if ("quote".equals(collectDetailMetric)) {
+                    out.details.add(detailItem("mail", customerId, name, contact, ownerUid, quoteTime,
+                            quoteMatch.tag(), quoteMatch.excerpt()));
+                }
+            }
+            if ("reply".equals(collectDetailMetric) && hasReplied) {
+                out.details.add(detailItem("mail", customerId, name, contact, ownerUid, replyTime,
+                        "已回复邮件", replyExcerpt));
+            }
+        }
+        return out;
+    }
+
+    private static ChannelDashboardRespVO.MetricDetailItem detailItem(
+            String channel, Long customerId, String customerName, String contact,
+            Long ownerUserId, String time, String matchedTag, String excerpt) {
+        ChannelDashboardRespVO.MetricDetailItem item = new ChannelDashboardRespVO.MetricDetailItem();
+        item.setChannel(channel);
+        item.setCustomerId(customerId);
+        item.setCustomerName(customerName);
+        item.setContact(contact);
+        item.setOwnerUserId(ownerUserId);
+        item.setTime(time);
+        item.setMatchedTag(matchedTag);
+        item.setExcerpt(excerpt);
+        return item;
     }
 
     private static UserRow user(Map<Long, UserRow> users, Long userId) {

@@ -694,7 +694,7 @@ public class ChannelResearchService {
             .enable(com.fasterxml.jackson.core.json.JsonReadFeature.ALLOW_SINGLE_QUOTES)
             .build();
 
-    static JsonNode parseReport(String content) {
+    public static JsonNode parseReport(String content) {
         String s = stripCodeFence(StrUtil.nullToEmpty(content));
         int i = s.indexOf('{');
         if (i >= 0) {

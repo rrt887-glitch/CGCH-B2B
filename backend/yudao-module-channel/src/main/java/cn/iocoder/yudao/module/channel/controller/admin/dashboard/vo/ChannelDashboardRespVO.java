@@ -79,6 +79,14 @@ public class ChannelDashboardRespVO {
         private long inquiries;
         /** 回复率（0~1）：已回复的邮件 + 已回复的会话 / 新询盘 */
         private double replyRate;
+        /** 挖需求数：客户明确给出采购数量的询盘数 */
+        private long demandCaptured;
+        /** 挖需求占比（0~1）：demandCaptured / inquiries */
+        private double demandRate;
+        /** 已报价数：业务员实际发出报价内容或报价单的询盘数 */
+        private long quotedCount;
+        /** 报价率（0~1）：quotedCount / inquiries */
+        private double quoteRate;
         /** AI 发送占比（0~1）：AI 发出的消息 / 全部发出的消息 */
         private double aiShare;
     }
@@ -99,12 +107,36 @@ public class ChannelDashboardRespVO {
         private long waIn;
         private long out;
         private long aiOut;
+        /** 有效询盘数（邮件来信 + 有来信的即时消息会话） */
+        private long inquiries;
+        /** 已回复询盘数 */
+        private long replied;
+        /** 回复率（0~1） */
+        private double replyRate;
+        /** 挖需求数与占比（0~1） */
+        private long demandCaptured;
+        private double demandRate;
+        /** 报价数与报价率（0~1） */
+        private long quotedCount;
+        private double quoteRate;
         /** 经营指标：新增线索、新增客户、写跟进次数、订单数、订单金额 */
         private long clues;
         private long customers;
         private long followUps;
         private long orders;
         private java.math.BigDecimal orderAmount = java.math.BigDecimal.ZERO;
+    }
+
+    @Data
+    public static class MetricDetailItem {
+        private String channel;
+        private Long customerId;
+        private String customerName;
+        private String contact;
+        private Long ownerUserId;
+        private String time;
+        private String matchedTag;
+        private String excerpt;
     }
 
 }

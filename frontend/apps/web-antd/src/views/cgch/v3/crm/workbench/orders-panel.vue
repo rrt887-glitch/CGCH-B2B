@@ -17,6 +17,7 @@ import {
   exportContract,
   getContractPage,
 } from '#/api/crm/contract';
+import { generateCase } from '#/api/channel/cases';
 import { crmAvatarBg, crmInitial } from '#/views/cgch/v3/crm/components/shared';
 
 import { formatDealMoney, toUsdAmount } from './deal-meta';
@@ -82,6 +83,18 @@ async function loadOrders() {
     total.value = res?.total ?? 0;
   } finally {
     if (seq === ordersSeq) loading.value = false;
+  }
+}
+
+const generatingCaseId = ref<number | null>(null);
+async function handleAiCaseReview(row: any) {
+  if (!row?.customerId || generatingCaseId.value) return;
+  generatingCaseId.value = row.id;
+  try {
+    await generateCase(row.customerId);
+    message.success('✨ AI 成交复盘案例已生成，可在「经营分析 → 成交案例分享」查看、编辑或加入 AI 长期记忆');
+  } finally {
+    generatingCaseId.value = null;
   }
 }
 
@@ -276,6 +289,15 @@ defineExpose({ reload: loadOrders, exportExcel: handleExport });
 
             <template v-else-if="column.key === 'action'">
               <div class="flex justify-end gap-2">
+                <button
+                  v-if="record.customerId"
+                  type="button"
+                  class="op-link !text-[#7C3AED]"
+                  :disabled="generatingCaseId === record.id"
+                  @click="handleAiCaseReview(record)"
+                >
+                  {{ generatingCaseId === record.id ? '生成中…' : '✨ AI 成交复盘' }}
+                </button>
                 <button
                   type="button"
                   class="op-link"

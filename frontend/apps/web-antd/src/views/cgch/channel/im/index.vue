@@ -85,6 +85,7 @@ import { friendlyMessagePreview } from './preview';
 import { followUpSummaryText } from './follow-up';
 import { conversationEmptyDescription } from './list-empty';
 import { aiToggleBlockedMessage } from './suppression';
+import ImMemoryPanel from './im-memory-panel.vue';
 import { requestClient } from '#/api/request';
 import {
   levelLabel,
@@ -1573,8 +1574,9 @@ function onMenu(key: string) {
   else if (key === 'team-public') toggleTeamPublic(!current.value.teamPublic);
 }
 
-// ===== 话术库（原快捷回复升级版）：支持按分类浏览、搜索、{name} 替换与配套附件带入待发送区 =====
-const inspectorTab = ref<'profile' | 'scripts'>('profile');
+// ===== 话术库与右侧栏（客户资料 / 话术库 / AI 记忆） =====
+const inspectorTab = ref<'memory' | 'profile' | 'scripts'>('profile');
+const memoryPanelRef = ref<InstanceType<typeof ImMemoryPanel>>();
 const quickOpen = ref(false);
 const quickLoading = ref(false);
 const quickKeyword = ref('');
@@ -1624,6 +1626,8 @@ watch(inspectorTab, (tab) => {
   if (tab === 'scripts') {
     void loadScriptCategories();
     void loadQuick();
+  } else if (tab === 'memory') {
+    void memoryPanelRef.value?.reload();
   }
 });
 watch(scriptCatFilter, () => {
@@ -1781,12 +1785,6 @@ const correctTargetMsg = ref<{ content: string; id: number }>();
 const correctRuleText = ref('');
 const correctSaving = ref(false);
 const correctedMsgIds = reactive<Record<number, boolean>>({});
-
-function openCorrectModal(msg: { id: number; textBody?: string }) {
-  correctTargetMsg.value = { id: msg.id, content: (msg.textBody || '').trim() };
-  correctRuleText.value = '';
-  correctModalOpen.value = true;
-}
 
 async function submitCorrectMemory() {
   const target = correctTargetMsg.value;
@@ -2303,8 +2301,8 @@ async function sendText() {
     sending.value = false;
   }
 }
-/** 输入区：回复客户 / 内部备注（只给团队看） */
-const composeMode = ref<'note' | 'reply'>('reply');
+/** 输入区：回复客户 / 内部备注（只给团队看）/ 调教 AI（内部指令，禁止发给客户） */
+const composeMode = ref<'note' | 'reply' | 'teach'>('reply');
 // 查看同事公开给团队的会话：不能回复客户，只能写内部备注
 watch(
   readOnly,
@@ -2313,6 +2311,123 @@ watch(
   },
   { immediate: true },
 );
+
+const TEACH_QUICK_CHIPS = [
+  '不要直接报底价，先问清楚预计采购量和目的港再报价',
+  '回复更简洁直接，少寒暄，重点突出交期与优势',
+  '说明起订量 MOQ 要求，并主动引导客户先走样品试单',
+  '生产交期统一回复 15-20 天，不要随便承诺加急发货',
+];
+const teachText = ref('');
+const teachSaving = ref(false);
+const teachScope = ref<'all' | 'scenario'>('all');
+const teachContext = ref<{
+  aiReply?: string;
+  customerMsg?: string;
+  sourceLabel?: string;
+}>();
+
+watch(
+  () => current.value?.id,
+  () => {
+    teachContext.value = undefined;
+  },
+);
+
+function findLatestInboundText(beforeId?: number): string | undefined {
+  for (let i = messages.value.length - 1; i >= 0; i--) {
+    const m = messages.value[i];
+    if (!m) continue;
+    if (beforeId && m.id >= beforeId) continue;
+    if (m.direction === 1 && m.textBody?.trim()) {
+      return m.textBody.trim().slice(0, 160);
+    }
+  }
+  return undefined;
+}
+
+function openInlineTeach(ctx?: {
+  aiReply?: string;
+  customerMsg?: string;
+  sourceLabel?: string;
+}) {
+  teachContext.value = ctx;
+  composeMode.value = 'teach';
+  nextTick(() => {
+    document.querySelector<HTMLTextAreaElement>('.im-composer--teach textarea')?.focus();
+  });
+}
+
+function openTeachFromDraft() {
+  if (!aiDraft.value?.content) return;
+  openInlineTeach({
+    sourceLabel: '关联当前 AI 草稿',
+    customerMsg: findLatestInboundText(),
+    aiReply: aiDraft.value.content.trim().slice(0, 200),
+  });
+}
+
+function openTeachFromMessage(m: ChannelWaApi.Message) {
+  openInlineTeach({
+    sourceLabel: '关联该条 AI 回复',
+    customerMsg: findLatestInboundText(m.id),
+    aiReply: (m.textBody || '').trim().slice(0, 200),
+  });
+}
+
+async function submitInlineTeach(regenerateAfter = false) {
+  const raw = teachText.value.trim();
+  if (!raw || teachSaving.value) return;
+  teachSaving.value = true;
+  try {
+    const scopeHint =
+      teachScope.value === 'scenario' ? '（仅针对此类客户场景生效）' : '';
+    const ctxParts: string[] = [];
+    if (teachContext.value?.customerMsg) {
+      ctxParts.push(`客户原话：${teachContext.value.customerMsg}`);
+    }
+    if (teachContext.value?.aiReply) {
+      ctxParts.push(`AI 原回复：${teachContext.value.aiReply}`);
+    }
+    const instruction = ctxParts.length
+      ? `${raw}${scopeHint}\n参考上下文——${ctxParts.join('；')}`
+      : `${raw}${scopeHint}`;
+    try {
+      const res = await teachMyMemory(instruction);
+      message.success(
+        res.action === 'UPDATE'
+          ? `已更新 AI 长期记忆（${res.topic || '业务规范'}），下次回复立即生效`
+          : `已记住这条调教（${res.topic || '业务规范'}），下次回复立即生效`,
+      );
+    } catch {
+      const shortTitle = raw.length > 26 ? `${raw.slice(0, 26)}…` : raw;
+      await saveMyMaterial({
+        type: 'faq',
+        category: 'memory',
+        title: `【长期记忆】${shortTitle}`,
+        content: raw,
+        enabled: true,
+      });
+      message.success('已记入我的 AI 长期记忆');
+    }
+    teachText.value = '';
+    teachContext.value = undefined;
+    void memoryPanelRef.value?.reload();
+    if (regenerateAfter && current.value && !readOnly.value) {
+      composeMode.value = 'reply';
+      await aiCompose();
+    }
+  } finally {
+    teachSaving.value = false;
+  }
+}
+
+function onTeachKeydown(e: KeyboardEvent) {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    void submitInlineTeach(false);
+  }
+}
 const noteText = ref('');
 const noteSaving = ref(false);
 async function sendNote() {
@@ -3890,15 +4005,15 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                       >AI 自动回复 ·</span
                     >
                     <button
-                      v-if="it.m.aiGenerated && !readOnly && it.m.textBody && !correctedMsgIds[it.m.id]"
+                      v-if="it.m.aiGenerated && !readOnly && it.m.textBody"
                       type="button"
-                      class="cursor-pointer border-0 bg-transparent p-0 text-[11px] font-medium text-[#0071E3] hover:underline"
-                      @click="openCorrectModal(it.m)"
+                      class="cursor-pointer border-0 bg-transparent p-0 text-[11px] font-medium text-[#7C3AED] hover:underline"
+                      @click="openTeachFromMessage(it.m)"
                     >
-                      纠偏并记住 ·
+                      调教 AI ·
                     </button>
                     <span
-                      v-else-if="it.m.aiGenerated && correctedMsgIds[it.m.id]"
+                      v-if="it.m.aiGenerated && correctedMsgIds[it.m.id]"
                       class="font-medium text-[#15803D]"
                       >✓ 已记入长期记忆 ·</span
                     >
@@ -4000,6 +4115,14 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                   放进输入框修改
                 </button>
                 <button
+                  v-if="aiDraft.content && !readOnly"
+                  type="button"
+                  class="im-pill-action im-pill-action--soft !text-[#7C3AED]"
+                  @click="openTeachFromDraft"
+                >
+                  调教 AI
+                </button>
+                <button
                   type="button"
                   class="im-pill-action im-pill-action--soft"
                   @click="discardDraft"
@@ -4037,8 +4160,138 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
             </div>
           </div>
 
-          <div class="im-composer" :class="{ 'im-composer--note': composeMode === 'note' }">
-            <template v-if="composeMode === 'note'">
+          <div
+            class="im-composer"
+            :class="{
+              'im-composer--note': composeMode === 'note',
+              'im-composer--teach': composeMode === 'teach',
+            }"
+          >
+            <template v-if="composeMode === 'teach'">
+              <div
+                class="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[#6D28D9]"
+              >
+                <span class="inline-flex items-center gap-1.5 font-semibold">
+                  <IconifyIcon icon="lucide:brain-circuit" class="size-3.5" />
+                  <span>调教 AI 模式 · 内部指令，绝不会发给客户</span>
+                </span>
+                <div class="flex items-center gap-2">
+                  <button
+                    type="button"
+                    class="cursor-pointer border-0 bg-transparent text-xs font-medium text-[#7C3AED] hover:underline"
+                    @click="inspectorTab = 'memory'"
+                  >
+                    查看全部记忆
+                  </button>
+                  <button
+                    v-if="!readOnly"
+                    type="button"
+                    class="cursor-pointer border-0 bg-transparent text-xs font-medium text-[#0071E3] hover:underline"
+                    @click="composeMode = 'reply'"
+                  >
+                    切回回复客户
+                  </button>
+                </div>
+              </div>
+
+              <div
+                v-if="teachContext?.aiReply || teachContext?.customerMsg"
+                class="mb-2 flex items-start justify-between gap-2 rounded-lg border border-solid border-[#7C3AED]/20 bg-white/90 px-2.5 py-1.5 text-[11.5px] text-[#515154]"
+              >
+                <div class="min-w-0 flex-1 space-y-0.5">
+                  <div class="font-semibold text-[#7C3AED]">
+                    {{ teachContext.sourceLabel || '关联会话上下文' }}
+                  </div>
+                  <div v-if="teachContext.customerMsg" class="truncate">
+                    客户：{{ teachContext.customerMsg }}
+                  </div>
+                  <div v-if="teachContext.aiReply" class="truncate">
+                    AI 原回复：{{ teachContext.aiReply }}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  class="shrink-0 cursor-pointer border-0 bg-transparent p-0 text-[#86868B] hover:text-[#1D1D1F]"
+                  title="取消关联"
+                  @click="teachContext = undefined"
+                >
+                  <IconifyIcon icon="lucide:x" class="size-3.5" />
+                </button>
+              </div>
+
+              <div class="mb-2 flex flex-wrap gap-1.5">
+                <button
+                  v-for="chip in TEACH_QUICK_CHIPS"
+                  :key="chip"
+                  type="button"
+                  class="cursor-pointer rounded-full border border-solid border-[#7C3AED]/20 bg-white px-2.5 py-0.5 text-[11px] text-[#5B21B6] transition hover:bg-[#EDE9FE]"
+                  @click="teachText = chip"
+                >
+                  {{ chip }}
+                </button>
+              </div>
+
+              <Textarea
+                v-model:value="teachText"
+                :auto-size="{ minRows: 2, maxRows: 4 }"
+                :maxlength="500"
+                class="!rounded-lg !border-[#7C3AED]/25 !bg-white !px-2.5 !py-2"
+                placeholder="直接用大白话告诉 AI 以后怎么回（Enter 保存调教，Shift+Enter 换行，不会发给客户）"
+                @keydown="onTeachKeydown"
+              />
+              <div class="mt-2 flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-1.5 text-[11.5px] text-[#6E6E73]">
+                  <span>生效范围：</span>
+                  <button
+                    type="button"
+                    class="cursor-pointer rounded-full border-0 px-2 py-0.5 text-[11px] font-medium transition"
+                    :class="
+                      teachScope === 'all'
+                        ? 'bg-[#7C3AED] text-white'
+                        : 'bg-[#EDE9FE] text-[#5B21B6]'
+                    "
+                    @click="teachScope = 'all'"
+                  >
+                    我的长期记忆（所有会话）
+                  </button>
+                  <button
+                    type="button"
+                    class="cursor-pointer rounded-full border-0 px-2 py-0.5 text-[11px] font-medium transition"
+                    :class="
+                      teachScope === 'scenario'
+                        ? 'bg-[#7C3AED] text-white'
+                        : 'bg-[#EDE9FE] text-[#5B21B6]'
+                    "
+                    @click="teachScope = 'scenario'"
+                  >
+                    同类客户场景
+                  </button>
+                </div>
+                <div class="flex items-center gap-2">
+                  <Button
+                    size="small"
+                    shape="round"
+                    :loading="teachSaving"
+                    :disabled="!teachText.trim()"
+                    @click="submitInlineTeach(false)"
+                  >
+                    仅保存记忆
+                  </Button>
+                  <Button
+                    type="primary"
+                    size="small"
+                    shape="round"
+                    class="!border-[#7C3AED] !bg-[#7C3AED]"
+                    :loading="teachSaving"
+                    :disabled="!teachText.trim()"
+                    @click="submitInlineTeach(true)"
+                  >
+                    保存并重生成草稿
+                  </Button>
+                </div>
+              </div>
+            </template>
+            <template v-else-if="composeMode === 'note'">
               <div
                 class="mb-1.5 flex items-center justify-between text-xs text-[#9A4400]"
               >
@@ -4405,6 +4658,17 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                       </button>
                     </Tooltip>
                   </Popover>
+                  <Tooltip title="直接在会话里调教 AI 并写入长期记忆（不会发给客户）">
+                    <button
+                      type="button"
+                      class="inline-flex h-[30px] cursor-pointer items-center gap-1 rounded-full border-0 bg-[#F5F3FF] px-2.5 text-[12px] font-medium text-[#7C3AED] transition hover:bg-[#EDE9FE]"
+                      aria-label="调教 AI"
+                      @click="openInlineTeach()"
+                    >
+                      <IconifyIcon icon="lucide:brain-circuit" class="size-3.5" />
+                      <span>调教 AI</span>
+                    </button>
+                  </Tooltip>
                   <Tooltip title="写内部备注（客户看不到）">
                     <button
                       type="button"
@@ -4467,7 +4731,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
         class="im-inspector hidden w-80 shrink-0 flex-col gap-4 overflow-auto bg-white p-5 xl:flex"
       >
         <div
-          class="grid shrink-0 grid-cols-2 gap-1 rounded-xl bg-[#F2F2F7] p-1"
+          class="grid shrink-0 grid-cols-3 gap-1 rounded-xl bg-[#F2F2F7] p-1"
           role="tablist"
           aria-label="右侧栏视图"
         >
@@ -4475,7 +4739,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
             type="button"
             role="tab"
             :aria-selected="inspectorTab === 'profile'"
-            class="cursor-pointer rounded-lg border-0 py-1 text-[12.5px] font-semibold transition"
+            class="cursor-pointer rounded-lg border-0 py-1 text-[12px] font-semibold transition"
             :class="
               inspectorTab === 'profile'
                 ? 'bg-white text-[#1D1D1F] shadow-sm'
@@ -4489,7 +4753,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
             type="button"
             role="tab"
             :aria-selected="inspectorTab === 'scripts'"
-            class="cursor-pointer rounded-lg border-0 py-1 text-[12.5px] font-semibold transition"
+            class="cursor-pointer rounded-lg border-0 py-1 text-[12px] font-semibold transition"
             :class="
               inspectorTab === 'scripts'
                 ? 'bg-white text-[#0071E3] shadow-sm'
@@ -4499,10 +4763,30 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
           >
             话术库
           </button>
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="inspectorTab === 'memory'"
+            class="cursor-pointer rounded-lg border-0 py-1 text-[12px] font-semibold transition"
+            :class="
+              inspectorTab === 'memory'
+                ? 'bg-white text-[#7C3AED] shadow-sm'
+                : 'bg-transparent text-[#6E6E73] hover:text-[#1D1D1F]'
+            "
+            @click="inspectorTab = 'memory'"
+          >
+            AI 记忆
+          </button>
         </div>
 
+        <!-- 右侧栏 Tab 3：AI 记忆面板（与「调教与长期记忆」共用同一套数据，实时同步） -->
+        <ImMemoryPanel
+          v-if="inspectorTab === 'memory'"
+          ref="memoryPanelRef"
+        />
+
         <!-- 右侧栏 Tab 2：话术库面板（按分类筛选 + 搜索 + 预览正文与附件 + 一键带入输入框） -->
-        <template v-if="inspectorTab === 'scripts'">
+        <template v-else-if="inspectorTab === 'scripts'">
           <div class="flex flex-col gap-2">
             <div class="text-[11.5px] font-semibold text-[#6E6E73]">选择分类</div>
             <Select
@@ -6150,6 +6434,12 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
   box-shadow:
     0 2px 12px rgb(178 94 0 / 8%),
     0 0 0 1px rgb(178 94 0 / 20%);
+}
+.apple-im .im-composer--teach {
+  background: #faf8ff;
+  box-shadow:
+    0 2px 12px rgb(124 58 237 / 10%),
+    0 0 0 1px rgb(124 58 237 / 28%);
 }
 .apple-im .im-composer:focus-within {
   box-shadow:

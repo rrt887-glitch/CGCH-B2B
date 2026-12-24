@@ -12,9 +12,12 @@ import { IconifyIcon } from '@vben/icons';
 import { EchartsUI, useEcharts } from '@vben/plugins/echarts';
 import { usePreferences } from '@vben/preferences';
 
-import { Col, Row, Select, Spin, Table, Tooltip } from 'ant-design-vue';
+import { Col, Empty, Modal, Row, Select, Spin, Table, Tooltip } from 'ant-design-vue';
 
-import { getDashboardOverview } from '#/api/channel/dashboard';
+import {
+  getDashboardMetricDetails,
+  getDashboardOverview,
+} from '#/api/channel/dashboard';
 import { getSimpleUserList } from '#/api/system/user';
 import { countryName } from '#/views/cgch/crm/shared/countries';
 import { formatRate } from './rate-format';
@@ -24,6 +27,7 @@ import {
   memberName,
   missingMemberIds,
 } from './member-name';
+import DealCaseShare from './deal-case-share.vue';
 
 defineOptions({ name: 'CgchBoardOverview' });
 
@@ -100,9 +104,30 @@ const tiles = computed(() => {
       value: pct(c.replyRate, c.inquiries),
       sub: `已回 ${c.mailReplied + c.waRepliedConversations} / ${c.inquiries}`,
       d: delta('replyRate', true),
-      tip: '已回复的邮件和会话占新询盘的比例',
+      tip: '已回复的邮件和会话占新询盘的比例（点击查看明细）',
       icon: 'lucide:reply',
       tint: 'is-green',
+      metric: 'reply' as const,
+    },
+    {
+      label: '挖需求占比',
+      value: pct(c.demandRate, c.inquiries),
+      sub: `已挖需 ${c.demandCaptured ?? 0} / ${c.inquiries}`,
+      d: delta('demandRate', true),
+      tip: '识别客户聊天/来信中明确表达采购数量（排除价格、日期、型号）的询盘占比（点击查看依据）',
+      icon: 'lucide:clipboard-check',
+      tint: 'is-blue',
+      metric: 'demand' as const,
+    },
+    {
+      label: '报价率',
+      value: pct(c.quoteRate, c.inquiries),
+      sub: `已报价 ${c.quotedCount ?? 0} / ${c.inquiries}`,
+      d: delta('quoteRate', true),
+      tip: '识别业务员实际发送含价格/条款的报价内容或报价单附件的询盘占比（点击查看依据）',
+      icon: 'lucide:file-spreadsheet',
+      tint: 'is-amber',
+      metric: 'quote' as const,
     },
     {
       label: 'AI 发送占比',
@@ -141,12 +166,45 @@ const userColumns = [
   { title: '即时消息来信', dataIndex: 'waIn', key: 'waIn', align: 'right' as const },
   { title: '发出消息', dataIndex: 'out', key: 'out', align: 'right' as const },
   { title: '其中 AI', key: 'ai', align: 'right' as const },
+  { title: '回复率', key: 'replyRate', align: 'right' as const },
+  { title: '挖需求占比', key: 'demandRate', align: 'right' as const },
+  { title: '报价率', key: 'quoteRate', align: 'right' as const },
   { title: '新线索', dataIndex: 'clues', key: 'clues', align: 'right' as const },
   { title: '新客户', dataIndex: 'customers', key: 'customers', align: 'right' as const },
   { title: '写跟进', dataIndex: 'followUps', key: 'followUps', align: 'right' as const },
   { title: '订单', dataIndex: 'orders', key: 'orders', align: 'right' as const },
   { title: '订单金额', key: 'orderAmount', align: 'right' as const },
 ];
+
+// ===== 指标钻取弹窗（点击总回复率 / 挖需求占比 / 报价率查看客户明细及识别依据） =====
+const detailOpen = ref(false);
+const detailLoading = ref(false);
+const detailTitle = ref('');
+const detailList = ref<ChannelDashboardApi.MetricDetailItem[]>([]);
+
+const METRIC_LABELS: Record<'demand' | 'quote' | 'reply', string> = {
+  reply: '已回复询盘明细',
+  demand: '挖需求（明确采购数量）识别明细',
+  quote: '已报价（报价内容/报价单）识别明细',
+};
+
+async function openMetricDetail(
+  metric: 'demand' | 'quote' | 'reply',
+  targetUserId?: number,
+) {
+  const uid = targetUserId ?? userId.value;
+  detailTitle.value = uid
+    ? `${METRIC_LABELS[metric]} · ${userName(uid)}`
+    : `${METRIC_LABELS[metric]} · ${scopeLabel.value || '全部'}`;
+  detailOpen.value = true;
+  detailLoading.value = true;
+  try {
+    detailList.value =
+      (await getDashboardMetricDetails(days.value, metric, uid)) ?? [];
+  } finally {
+    detailLoading.value = false;
+  }
+}
 
 const PLATFORM_META: Record<string, { color: string; label: string }> = {
   whatsapp: { label: 'WhatsApp', color: '#25D366' },
@@ -182,9 +240,37 @@ const countryLabel = (c?: string) => (c ? countryName(c) || c : '未识别');
 
 function exportUsers() {
   const rows = data.value?.users ?? [];
-  const head = ['业务员', '收到邮件', '即时消息来信', '发出消息', '其中AI', '新线索', '新客户', '写跟进', '订单', '订单金额'];
+  const head = [
+    '业务员',
+    '收到邮件',
+    '即时消息来信',
+    '发出消息',
+    '其中AI',
+    '回复率',
+    '挖需求占比',
+    '报价率',
+    '新线索',
+    '新客户',
+    '写跟进',
+    '订单',
+    '订单金额',
+  ];
   const lines = rows.map((r) =>
-    [userName(r.userId), r.mailIn, r.waIn, r.out, r.aiOut, r.clues, r.customers, r.followUps, r.orders, Number(r.orderAmount || 0).toFixed(2)]
+    [
+      userName(r.userId),
+      r.mailIn,
+      r.waIn,
+      r.out,
+      r.aiOut,
+      pct(r.replyRate, r.inquiries),
+      pct(r.demandRate, r.inquiries),
+      pct(r.quoteRate, r.inquiries),
+      r.clues,
+      r.customers,
+      r.followUps,
+      r.orders,
+      Number(r.orderAmount || 0).toFixed(2),
+    ]
       .map((v) => `"${String(v).replaceAll('"', '""')}"`)
       .join(','),
   );
@@ -341,13 +427,15 @@ onMounted(async () => {
     </div>
 
     <Spin :spinning="loading">
-      <!-- 5 项核心经营指标 -->
-      <div class="mb-4 grid grid-cols-2 gap-3.5 md:grid-cols-3 xl:grid-cols-5">
+      <!-- 7 项核心经营指标 -->
+      <div class="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-7">
         <div
           v-for="(t, i) in tiles"
           :key="t.label"
           class="bo-kpi ap-lift ap-rise"
+          :class="{ 'cursor-pointer': Boolean((t as any).metric) }"
           :style="{ animationDelay: `${i * 40}ms` }"
+          @click="(t as any).metric && openMetricDetail((t as any).metric)"
         >
           <div class="flex items-center justify-between gap-2">
             <Tooltip :title="t.tip">
@@ -480,7 +568,7 @@ onMounted(async () => {
           row-key="userId"
           size="middle"
           :pagination="false"
-          :scroll="{ x: 960 }"
+          :scroll="{ x: 1180 }"
         >
           <template #bodyCell="{ column, record }">
             <div v-if="column.key === 'name'" class="flex items-center gap-2">
@@ -498,6 +586,33 @@ onMounted(async () => {
                 ({{ record.out ? Math.round((record.aiOut / record.out) * 100) : 0 }}%)
               </span>
             </template>
+            <button
+              v-else-if="column.key === 'replyRate'"
+              type="button"
+              class="cursor-pointer border-0 bg-transparent p-0 font-semibold text-[#0071E3] tabular-nums hover:underline"
+              :title="`已回 ${record.replied ?? 0} / 有效询盘 ${record.inquiries ?? 0}（点击查看明细）`"
+              @click="openMetricDetail('reply', record.userId)"
+            >
+              {{ pct(record.replyRate, record.inquiries) }}
+            </button>
+            <button
+              v-else-if="column.key === 'demandRate'"
+              type="button"
+              class="cursor-pointer border-0 bg-transparent p-0 font-semibold text-[#0284C7] tabular-nums hover:underline"
+              :title="`已挖需 ${record.demandCaptured ?? 0} / 有效询盘 ${record.inquiries ?? 0}（点击查看识别依据）`"
+              @click="openMetricDetail('demand', record.userId)"
+            >
+              {{ pct(record.demandRate, record.inquiries) }}
+            </button>
+            <button
+              v-else-if="column.key === 'quoteRate'"
+              type="button"
+              class="cursor-pointer border-0 bg-transparent p-0 font-semibold text-[#D97706] tabular-nums hover:underline"
+              :title="`已报价 ${record.quotedCount ?? 0} / 有效询盘 ${record.inquiries ?? 0}（点击查看识别依据）`"
+              @click="openMetricDetail('quote', record.userId)"
+            >
+              {{ pct(record.quoteRate, record.inquiries) }}
+            </button>
             <span v-else-if="column.key === 'orderAmount'" class="font-semibold text-[#1D1D1F] tabular-nums">
               {{ fmtMoney(record.orderAmount) }}
             </span>
@@ -517,7 +632,59 @@ onMounted(async () => {
           导出 CSV 同样如此。
         </div>
       </section>
+
+      <!-- 成交案例分享板块 -->
+      <DealCaseShare />
     </Spin>
+
+    <!-- 指标钻取明细弹窗 -->
+    <Modal
+      v-model:open="detailOpen"
+      :title="detailTitle"
+      :width="760"
+      :footer="null"
+      centered
+      wrap-class-name="ap-modal-sheet"
+    >
+      <Spin :spinning="detailLoading">
+        <Empty
+          v-if="!detailLoading && detailList.length === 0"
+          :image="Empty.PRESENTED_IMAGE_SIMPLE"
+          description="所选周期内暂无命中记录"
+        />
+        <div v-else class="flex max-h-[60vh] flex-col gap-2.5 overflow-y-auto pr-1">
+          <div
+            v-for="(item, idx) in detailList"
+            :key="`${item.channel}-${item.contact}-${idx}`"
+            class="rounded-xl border border-solid border-black/[0.06] bg-[#F8F8FA] p-3"
+          >
+            <div class="mb-1 flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <span class="rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold text-[#3A3A3C] shadow-xs">
+                  {{ PLATFORM_META[item.channel]?.label ?? item.channel }}
+                </span>
+                <span class="text-[13px] font-semibold text-[#1D1D1F]">
+                  {{ item.customerName || item.contact || '未知客户' }}
+                </span>
+                <span
+                  v-if="item.matchedTag"
+                  class="rounded-full bg-[#E8F2FF] px-2 py-0.5 text-[11px] font-semibold text-[#0071E3]"
+                >
+                  {{ item.matchedTag }}
+                </span>
+              </div>
+              <div class="text-[11.5px] text-[#86868B] tabular-nums">
+                <span v-if="item.ownerUserId">{{ userName(item.ownerUserId) }} · </span>
+                <span>{{ (item.time || '').replace('T', ' ').slice(0, 16) }}</span>
+              </div>
+            </div>
+            <div class="text-[12.5px] leading-relaxed text-[#515154]">
+              {{ item.excerpt || '—' }}
+            </div>
+          </div>
+        </div>
+      </Spin>
+    </Modal>
   </div>
 </template>
 

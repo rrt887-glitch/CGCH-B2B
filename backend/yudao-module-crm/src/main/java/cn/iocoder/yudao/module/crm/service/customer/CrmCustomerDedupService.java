@@ -395,7 +395,7 @@ public class CrmCustomerDedupService {
                 patch.setTagIds(new ArrayList<>(mergedTagIds));
                 changed = true;
             }
-            if (dup.getStage() != null && (stage == null || dup.getStage() > stage)) {
+            if (dup.getStage() != null && (stage == null || stageRank(dup.getStage()) > stageRank(stage))) {
                 stage = dup.getStage();
                 patch.setStage(stage);
                 changed = true;
@@ -540,8 +540,25 @@ public class CrmCustomerDedupService {
         if (StrUtil.isNotBlank(c.getCompanyName())) score += 10;
         if (StrUtil.isNotBlank(c.getCountryCode())) score += 5;
         if (StrUtil.isNotBlank(c.getRemark())) score += 10;
-        if (c.getStage() != null && c.getStage() > 1) score += 5;
+        if (c.getStage() != null && stageRank(c.getStage()) > 1) score += 5;
         return score;
+    }
+
+    /** 阶段先后顺序：1 新询盘 -> 7 明确需求 -> 2 已报价 -> 3 寄样测款 -> 4 升单跟进 -> 5 已成交 -> 6 复购维护 */
+    private static int stageRank(Integer stage) {
+        if (stage == null) {
+            return 0;
+        }
+        return switch (stage) {
+            case 1 -> 1;
+            case 7 -> 2;
+            case 2 -> 3;
+            case 3 -> 4;
+            case 4 -> 5;
+            case 5 -> 6;
+            case 6 -> 7;
+            default -> stage;
+        };
     }
 
     private static int find(int[] parent, int x) {

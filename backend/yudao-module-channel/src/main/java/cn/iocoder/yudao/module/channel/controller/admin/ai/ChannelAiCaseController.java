@@ -29,28 +29,28 @@ public class ChannelAiCaseController {
 
     @GetMapping("/candidates")
     @Operation(summary = "已成交的客户（可从中生成案例）")
-    @PreAuthorize("@ss.hasPermission('channel:ai:case')")
+    @PreAuthorize("@ss.hasAnyPermissions('channel:ai:case', 'channel:dashboard:query', 'crm:customer:query')")
     public CommonResult<List<Map<String, Object>>> candidates() {
         return success(channelAiCaseService.candidates(getLoginUserId()));
     }
 
     @PostMapping("/generate")
     @Operation(summary = "AI 根据该客户的往来记录生成案例（默认不启用），返回编号")
-    @PreAuthorize("@ss.hasPermission('channel:ai:case')")
+    @PreAuthorize("@ss.hasAnyPermissions('channel:ai:case', 'channel:dashboard:query', 'crm:customer:query')")
     public CommonResult<Long> generate(@RequestParam("customerId") Long customerId) {
         return success(channelAiCaseService.generate(getLoginUserId(), customerId));
     }
 
     @GetMapping("/list")
     @Operation(summary = "全部案例")
-    @PreAuthorize("@ss.hasPermission('channel:ai:case')")
+    @PreAuthorize("@ss.hasAnyPermissions('channel:ai:case', 'channel:dashboard:query', 'crm:customer:query')")
     public CommonResult<List<Map<String, Object>>> list() {
         return success(channelAiCaseService.list().stream().map(ChannelAiCaseController::vo).toList());
     }
 
     @GetMapping("/get")
     @Operation(summary = "案例详情")
-    @PreAuthorize("@ss.hasPermission('channel:ai:case')")
+    @PreAuthorize("@ss.hasAnyPermissions('channel:ai:case', 'channel:dashboard:query', 'crm:customer:query')")
     public CommonResult<Map<String, Object>> get(@RequestParam("id") Long id) {
         return success(vo(channelAiCaseService.get(id)));
     }
@@ -58,7 +58,7 @@ public class ChannelAiCaseController {
     @SuppressWarnings("unchecked")
     @PostMapping("/save")
     @Operation(summary = "新增或修改案例")
-    @PreAuthorize("@ss.hasPermission('channel:ai:case')")
+    @PreAuthorize("@ss.hasAnyPermissions('channel:ai:case', 'channel:dashboard:query', 'crm:customer:query')")
     public CommonResult<Long> save(@RequestBody Map<String, Object> req) {
         ChannelAiCaseDO k = new ChannelAiCaseDO();
         Object id = req.get("id");

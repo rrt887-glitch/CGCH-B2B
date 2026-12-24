@@ -323,9 +323,10 @@ public class ChannelAssistantTools {
         // 与系统字典 crm_customer_stage 的默认值一致（客户可在字典里改名，这里给的是标准叫法）
         return switch (stage) {
             case 1 -> "新询盘";
+            case 7 -> "明确需求";
             case 2 -> "报价";
             case 3 -> "样品";
-            case 4 -> "谈判";
+            case 4 -> "升单跟进";
             case 5 -> "成交";
             case 6 -> "复购";
             default -> "其他阶段（" + stage + "）";
@@ -356,7 +357,7 @@ public class ChannelAssistantTools {
         }
         stages.sort(java.util.Comparator.comparingLong(m -> ((Number) m.get("stage")).longValue()));
         return Map.of("total", total, "stages", stages,
-                "notes", "阶段来自客户看板（crm_customer_stage 字典，共 6 个：新询盘/报价/样品/谈判/成交/复购）；"
+                "notes", "阶段来自客户看板（crm_customer_stage 字典，共 7 个：新询盘/明确需求/报价/样品/升单跟进/成交/复购）；"
                         + "「已成交/未成交」只是成交状态，不是阶段。回答各阶段人数时请直接引用 stages 的 name 与 count。");
     }
 

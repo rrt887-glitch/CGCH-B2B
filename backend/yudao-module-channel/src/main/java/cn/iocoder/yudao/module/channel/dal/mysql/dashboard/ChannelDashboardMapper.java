@@ -34,14 +34,40 @@ public interface ChannelDashboardMapper {
     List<Map<String, Object>> waStats(@Param("start") LocalDateTime start, @Param("end") LocalDateTime end,
                                       @Param("accountIds") Collection<Long> accountIds);
 
-    /** 每个有来信的会话：首条来信时间、最后一条回复时间，用于计算询盘数和回复率（不含 WhatsApp 群聊） */
-    @Select("<script>SELECT conversation_id AS c, MIN(CASE WHEN direction = 1 THEN message_time END) AS first_in, "
+    /** 每个有来信的会话：首条来信时间、最后一条回复时间、归属账号，用于计算询盘数和回复率（不含 WhatsApp 群聊） */
+    @Select("<script>SELECT conversation_id AS c, MAX(account_id) AS a, MIN(CASE WHEN direction = 1 THEN message_time END) AS first_in, "
             + "MAX(CASE WHEN direction = 2 THEN message_time END) AS last_out "
             + "FROM channel_wa_message WHERE deleted = 0 AND message_time &gt;= #{start} AND message_time &lt; #{end}"
             + " AND conversation_id NOT IN (SELECT g.id FROM channel_wa_conversation g WHERE g.wa_id LIKE '%@g.us')"
             + ACCOUNTS + " GROUP BY conversation_id HAVING first_in IS NOT NULL</script>")
     List<Map<String, Object>> waConversations(@Param("start") LocalDateTime start, @Param("end") LocalDateTime end,
                                               @Param("accountIds") Collection<Long> accountIds);
+
+    /** 即时消息正文（用于挖需求占比与报价率识别，排除群聊） */
+    @Select("<script>SELECT m.conversation_id AS c, m.account_id AS a, m.direction AS d, "
+            + "LEFT(IFNULL(m.text_body, ''), 400) AS txt, m.file_name AS fn, m.message_time AS t, "
+            + "conv.customer_id AS cid, conv.profile_name AS pname, conv.wa_id AS wid, IFNULL(conv.platform, 'whatsapp') AS p "
+            + "FROM channel_wa_message m "
+            + "JOIN channel_wa_conversation conv ON conv.id = m.conversation_id AND conv.deleted = 0 "
+            + "WHERE m.deleted = 0 AND (conv.wa_id IS NULL OR conv.wa_id NOT LIKE '%@g.us') "
+            + "AND m.message_time &gt;= #{start} AND m.message_time &lt; #{end}"
+            + "<if test='accountIds != null'> AND m.account_id IN "
+            + "<foreach collection='accountIds' item='x' open='(' separator=',' close=')'>#{x}</foreach></if> "
+            + "ORDER BY m.message_time ASC LIMIT 8000</script>")
+    List<Map<String, Object>> waSignalMessages(@Param("start") LocalDateTime start, @Param("end") LocalDateTime end,
+                                               @Param("accountIds") Collection<Long> accountIds);
+
+    /** 邮件摘要（用于挖需求占比、报价率与回复明细识别） */
+    @Select("<script>SELECT id AS id, account_id AS a, direction AS d, (replied = 1) AS rep, "
+            + "IFNULL(thread_key, CONCAT('m-', id)) AS tk, "
+            + "LEFT(IFNULL(subject, ''), 200) AS subj, LEFT(IFNULL(snippet, ''), 300) AS snip, "
+            + "sent_time AS t, customer_id AS cid, from_name AS fname, from_address AS faddr, "
+            + "LEFT(IFNULL(to_addresses, ''), 200) AS taddr, has_attachments AS hatt "
+            + "FROM channel_mail_message WHERE deleted = 0 AND folder &lt;&gt; 'DRAFT' "
+            + "AND sent_time &gt;= #{start} AND sent_time &lt; #{end}" + ACCOUNTS
+            + " ORDER BY sent_time ASC LIMIT 8000</script>")
+    List<Map<String, Object>> mailSignalMessages(@Param("start") LocalDateTime start, @Param("end") LocalDateTime end,
+                                                 @Param("accountIds") Collection<Long> accountIds);
 
     /** 不限范围时直接按草稿表统计 */
     @Select("SELECT status AS s, reason AS r, COUNT(*) AS n FROM channel_ai_draft "

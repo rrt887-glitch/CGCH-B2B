@@ -78,7 +78,8 @@ public class ChannelAiCaseService {
     /** 已成交、可见范围内的客户，以及是否已有案例 */
     public List<Map<String, Object>> candidates(Long loginUserId) {
         Scope s = channelDashboardService.resolveScope(loginUserId, null);
-        LambdaQueryWrapperX<CrmCustomerDO> q = new LambdaQueryWrapperX<CrmCustomerDO>().eq(CrmCustomerDO::getDealStatus, true);
+        LambdaQueryWrapperX<CrmCustomerDO> q = new LambdaQueryWrapperX<CrmCustomerDO>()
+                .and(w -> w.eq(CrmCustomerDO::getDealStatus, true).or().in(CrmCustomerDO::getStage, List.of(5, 6)));
         if (!s.isAll()) {
             q.in(CrmCustomerDO::getOwnerUserId, s.getUserIds().isEmpty() ? List.of(-1L) : s.getUserIds());
         }
@@ -108,21 +109,23 @@ public class ChannelAiCaseService {
         if (!s.isAll() && !s.getUserIds().contains(c.getOwnerUserId())) {
             throw exception(DASHBOARD_USER_FORBIDDEN);
         }
-        List<String> history = history(c.getId());
-        if (history.size() < 2) {
-            throw exception(CASE_INVALID, "与该客户的往来记录太少，无法总结成交经验");
+        List<String> history = history(c);
+        if (history.isEmpty()) {
+            throw exception(CASE_INVALID, "该客户暂无聊天、邮件或跟进记录，无法总结成交经验");
         }
         ChannelAiConfigDO cfg = config();
         if (StrUtil.hasBlank(cfg.getLlmBaseUrl(), cfg.getLlmApiKey(), cfg.getLlmModel())) {
             throw exception(CASE_INVALID, "请先在数字员工设置中配置大模型");
-        }
+        }
         LlmClient.Result r;
         try {
             String model = cn.iocoder.yudao.module.channel.service.ai.ChannelAgentSettings.resolveDeepModel(cfg);
-            r = LlmClient.chat(cfg.getLlmBaseUrl(), cfg.getLlmApiKey(), model, List.of(
+            r = LlmClient.chatJson(cfg.getLlmBaseUrl(), cfg.getLlmApiKey(), model, List.of(
                     LlmClient.Message.system(generatePrompt()),
                     LlmClient.Message.user("客户：" + c.getName() + (StrUtil.isBlank(c.getCompanyName()) ? "" : "（" + c.getCompanyName() + "）")
-                            + "\n国家：" + StrUtil.nullToEmpty(c.getCountryCode()) + "\n\n## 往来记录（按时间先后）\n" + String.join("\n", history))), 0.3);
+                            + "\n国家：" + StrUtil.nullToEmpty(c.getCountryCode())
+                            + (StrUtil.isBlank(c.getDemandProduct()) ? "" : "\n需求产品：" + c.getDemandProduct())
+                            + "\n\n## 往来与跟进记录（按时间先后）\n" + String.join("\n", history))), 0.3);
         } catch (LlmClient.LlmException e) {
             throw exception(AI_LLM_FAIL, e.getMessage());
         }
@@ -145,8 +148,12 @@ public class ChannelAiCaseService {
         return k.getId();
     }
 
-    private List<String> history(Long customerId) {
+    private List<String> history(CrmCustomerDO c) {
+        Long customerId = c.getId();
         List<String> out = new ArrayList<>();
+        if (StrUtil.isNotBlank(c.getRemark())) {
+            out.add("[客户备注/交易备忘] " + StrUtil.maxLength(c.getRemark().trim(), 500));
+        }
         List<ChannelMailMessageDO> mails = channelMailMessageMapper.selectList(new LambdaQueryWrapperX<ChannelMailMessageDO>()
                 .eq(ChannelMailMessageDO::getCustomerId, customerId).ne(ChannelMailMessageDO::getFolder, ChannelMailMessageDO.FOLDER_DRAFT)
                 .orderByDesc(ChannelMailMessageDO::getId).last("LIMIT 30"));
@@ -172,26 +179,20 @@ public class ChannelAiCaseService {
     }
 
     private static String generatePrompt() {
-        return "你是外贸销售教练，要把一笔已成交订单的沟通过程整理成「成交案例」，供销售团队和 AI 回复同类询盘时借鉴。\n"
-                + "规则：\n1. 只依据提供的往来记录，不要编造。\n"
-                + "2. 案例要能复用：用「客户」代称，不要写客户姓名、公司名、邮箱电话，也不要写具体成交价格和订单金额。\n"
-                + "3. 用简体中文；话术（phrases）保留往来中实际使用的语言。\n"
-                + "4. 只输出 JSON：{\"title\": \"一句话标题\", \"industry\": \"客户行业或类型\", \"product\": \"成交产品\", "
-                + "\"summary\": \"2~4 句背景与过程\", \"keyPoints\": [\"成交关键点\"], \"objections\": [\"顾虑：…；回应：…\"], "
-                + "\"phrases\": [\"有效话术原文\"]}";
+        return "你是外贸销售教练，要把一笔已成交客户的真实沟通过程整理成可复用的「成交复盘案例」，供销售团队学习和 AI 回复同类询盘时参考。\n"
+                + "规则：\n1. 只依据提供的往来与备注记录，不要编造。\n"
+                + "2. 必须自动脱敏：用「客户」代称，不要出现客户真实姓名、公司名、邮箱、电话，也不要暴露敏感底价。\n"
+                + "3. 用简体中文撰写；优秀话术（phrases）保留原文并在括号中附中文翻译，方便业务员一键复制学习。\n"
+                + "4. 只输出合法 JSON 对象（不要 markdown 代码块），包含字段：\n"
+                + "{\"title\": \"一句话成交案例标题\", \"industry\": \"客户行业或类型\", \"product\": \"成交产品与采购量概览\", "
+                + "\"summary\": \"完整复盘概况：包含客户真实需求与采购量分析、从首次询盘到成交的关键时间线\", "
+                + "\"keyPoints\": [\"成交关键因素：...\", \"可复用销售经验：...\", \"本次跟进可优化环节：...\"], "
+                + "\"objections\": [\"客户异议：...；我方解决方案：...\"], "
+                + "\"phrases\": [\"优秀成交话术原文（中文翻译：...）\"]}";
     }
 
     private static JsonNode parse(String content) {
-        String s = StrUtil.nullToEmpty(content);
-        int i = s.indexOf('{'), j = s.lastIndexOf('}');
-        if (i >= 0 && j > i) {
-            try {
-                return JSON.readTree(s.substring(i, j + 1));
-            } catch (Exception ignored) {
-                // 落到下面
-            }
-        }
-        return JSON.createObjectNode().put("summary", s.trim());
+        return cn.iocoder.yudao.module.channel.service.research.ChannelResearchService.parseReport(content);
     }
 
     private static String text(JsonNode j, String k, String def) {
@@ -251,8 +252,10 @@ public class ChannelAiCaseService {
             throw exception(CASE_INVALID, "请填写案例标题");
         }
         List<String> names = new ArrayList<>();
+        Boolean prevEnabled = Boolean.FALSE;
         if (req.getId() != null) {
             ChannelAiCaseDO old = get(req.getId());
+            prevEnabled = Boolean.TRUE.equals(old.getEnabled());
             if (old.getCustomerId() != null) {
                 CrmCustomerDO c = crmCustomerMapper.selectById(old.getCustomerId());
                 if (c != null) {
@@ -260,6 +263,9 @@ public class ChannelAiCaseService {
                 }
             }
         }
+        // 非管理员/无案例审核权限的普通成员编辑案例时，不允许通过 /save 绕过 /enable 直接把案例加入 AI 长期记忆
+        boolean canApprove = cn.iocoder.yudao.module.crm.util.CrmPermissionUtils.isCrmAdmin();
+        boolean targetEnabled = canApprove ? Boolean.TRUE.equals(req.getEnabled()) : prevEnabled;
         final List<String> ids = names;
         java.util.function.Function<List<String>, String> clean = l -> JsonUtils.toJsonString(
                 (l == null ? List.<String>of() : l).stream().filter(StrUtil::isNotBlank).map(x -> anonymize(x.trim(), ids)).limit(10).toList());
@@ -268,7 +274,7 @@ public class ChannelAiCaseService {
                 .setProduct(StrUtil.maxLength(StrUtil.nullToEmpty(req.getProduct()), 200))
                 .setCountryCode(StrUtil.nullToEmpty(req.getCountryCode())).setSummary(anonymize(req.getSummary(), ids))
                 .setKeyPoints(clean.apply(keyPoints)).setObjections(clean.apply(objections)).setPhrases(clean.apply(phrases))
-                .setEnabled(Boolean.TRUE.equals(req.getEnabled())).setEmbedding("").setEmbeddingModel("");
+                .setEnabled(targetEnabled).setEmbedding("").setEmbeddingModel("");
         if (req.getId() == null) {
             k.setSource(ChannelAiCaseDO.SOURCE_MANUAL).setUserId(userId);
             channelAiCaseMapper.insert(k);

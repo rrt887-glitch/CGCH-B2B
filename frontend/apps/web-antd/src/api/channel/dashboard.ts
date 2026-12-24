@@ -23,6 +23,10 @@ export namespace ChannelDashboardApi {
     customersCreated: number;
     inquiries: number;
     replyRate: number;
+    demandCaptured: number;
+    demandRate: number;
+    quotedCount: number;
+    quoteRate: number;
     aiShare: number;
   }
 
@@ -40,11 +44,29 @@ export namespace ChannelDashboardApi {
     waIn: number;
     out: number;
     aiOut: number;
+    inquiries: number;
+    replied: number;
+    replyRate: number;
+    demandCaptured: number;
+    demandRate: number;
+    quotedCount: number;
+    quoteRate: number;
     clues: number;
     customers: number;
     followUps: number;
     orders: number;
     orderAmount: number;
+  }
+
+  export interface MetricDetailItem {
+    channel: string;
+    customerId?: number;
+    customerName?: string;
+    contact?: string;
+    ownerUserId?: number;
+    time?: string;
+    matchedTag?: string;
+    excerpt?: string;
   }
 
   export interface CountryRow {
@@ -73,6 +95,15 @@ export namespace ChannelDashboardApi {
 
 export const getDashboardOverview = (days: number, userId?: number) =>
   requestClient.get<ChannelDashboardApi.Overview>('/channel/dashboard/overview', { params: { days, userId } });
+
+export const getDashboardMetricDetails = (
+  days: number,
+  metric: 'demand' | 'quote' | 'reply',
+  userId?: number,
+) =>
+  requestClient.get<ChannelDashboardApi.MetricDetailItem[]>('/channel/dashboard/metric-details', {
+    params: { days, metric, userId },
+  });
 
 export namespace ChannelDashboardV3Api {
   export interface SupportItem {

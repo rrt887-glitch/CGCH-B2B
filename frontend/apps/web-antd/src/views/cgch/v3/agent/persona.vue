@@ -20,39 +20,6 @@ import { sharedAgentName, useAgentSettings } from './use-settings';
 
 const router = useRouter();
 
-const PERSONALITIES = [
-  {
-    value: 'professional',
-    label: '专业严谨',
-    desc: '用词准确、条理清楚',
-    icon: 'lucide:shield-check',
-  },
-  {
-    value: 'concise',
-    label: '高效简洁',
-    desc: '直奔主题、少寒暄',
-    icon: 'lucide:zap',
-  },
-  {
-    value: 'friendly',
-    label: '温和友好',
-    desc: '语气亲切、拉近距离',
-    icon: 'lucide:smile',
-  },
-  {
-    value: 'proactive',
-    label: '积极推进',
-    desc: '主动推进寄样与报价',
-    icon: 'lucide:trending-up',
-  },
-  {
-    value: 'calm',
-    label: '冷静专业',
-    desc: '客诉场景保持克制',
-    icon: 'lucide:compass',
-  },
-];
-
 const TEMPLATES = [
   {
     label: 'ODM / OEM 工厂代表',
@@ -88,11 +55,6 @@ const editingName = ref(false);
 const nameDraft = ref('');
 const saving = ref(false);
 
-const personality = computed(
-  () =>
-    PERSONALITIES.find((p) => p.value === cfg.value.personality) ??
-    PERSONALITIES[0]!,
-);
 const name = computed(() => cfg.value.agentName || 'Sales Assistant');
 const dutyLen = computed(() => (cfg.value.extraInstructions || '').length);
 
@@ -214,9 +176,6 @@ onMounted(async () => {
             </template>
             <template v-else>
               <span class="ps-name">{{ name }}</span>
-              <span class="ap-crm-pill ap-crm-pill--purple">
-                {{ personality.label }}
-              </span>
               <button
                 type="button"
                 class="ps-edit-btn"
@@ -246,34 +205,6 @@ onMounted(async () => {
             </button>
           </div>
         </div>
-      </div>
-
-      <div class="ps-divider"></div>
-
-      <div class="ps-section-label">选择沟通性格</div>
-      <div class="ps-tones">
-        <button
-          v-for="p in PERSONALITIES"
-          :key="p.value"
-          type="button"
-          class="ps-tone"
-          :class="{ 'is-active': p.value === personality.value }"
-          @click="persist({ personality: p.value })"
-        >
-          <div class="ps-tone__top">
-            <span class="ps-tone__badge">
-              <IconifyIcon :icon="p.icon" class="size-3.5" />
-            </span>
-            <span
-              v-if="p.value === personality.value"
-              class="ps-tone__check"
-            >
-              <IconifyIcon icon="lucide:check" class="size-2.5" />
-            </span>
-          </div>
-          <div class="ps-tone__name">{{ p.label }}</div>
-          <div class="ps-tone__desc">{{ p.desc }}</div>
-        </button>
       </div>
     </section>
 

@@ -50,6 +50,7 @@ import {
   assistFollowup,
   assistSummarize,
 } from '#/api/channel/ai';
+import { generateCase } from '#/api/channel/cases';
 import {
   applyResearch,
   createResearch,
@@ -108,6 +109,7 @@ import {
   formatDealMoney,
   getBuyerLocalClock,
   getStageMeta,
+  getStageOrder,
   parseDealBoard,
   PIPELINE_STAGES,
   serializeDealBoard,
@@ -711,6 +713,7 @@ async function handleSaveHeaderRemind(dateStr: string | null) {
 /** 切换阶段（推进至 5. 已成交时与看板/列表一致自动弹出登记订单） */
 async function handleStageSelect(stageVal: number) {
   if (!detail.value) return;
+  const prevStage = detail.value.stage;
   if (board.value.archived) {
     await saveCustomerDealBoard(detail.value, { archived: false, lostReason: '' });
   }
@@ -722,6 +725,20 @@ async function handleStageSelect(stageVal: number) {
   void loadTimeline(detail.value.id);
   if (stageVal === 5) {
     emit('open-order-modal', detail.value);
+    if (prevStage !== 5) {
+      const targetId = detail.value.id;
+      const targetName = detail.value.name || '该客户';
+      Modal.confirm({
+        title: `🎉 恭喜「${targetName}」成交！是否生成 AI 成交复盘案例？`,
+        content: 'AI 将自动读取该客户的聊天、邮件与跟进记录生成脱敏成交案例，发布至「经营分析 → 成交案例分享」供团队复用。',
+        okText: '✨ 立即生成案例',
+        cancelText: '稍后再说',
+        async onOk() {
+          await generateCase(targetId);
+          message.success('✨ 成交案例已生成，可在「经营分析 → 成交案例分享」查看与发布');
+        },
+      });
+    }
   }
 }
 
@@ -1333,22 +1350,28 @@ const nextStepGuide = computed(() => {
         title: '① 新询盘 · 尽快首轮回复并摸清需求',
         desc: '建议发产品目录、确认目标型号与起订量，并在下方「核心交易备忘」记下预估金额。',
       };
+    case 7:
+      return {
+        tone: 'blue',
+        title: '② 明确需求 · 核对品名、数量、规格与目的港',
+        desc: '已确认客户明确采购意向，尽快核对具体型号、采购数量与认证要求，准备正式报价单。',
+      };
     case 2:
       return {
         tone: 'amber',
-        title: '② 已报价 · 跟进报价反馈并推动寄样',
+        title: '③ 已报价 · 跟进报价反馈并推动寄样',
         desc: '报价后 2~3 天是黄金跟进期，可让 AI 帮你写一封礼貌跟进信，了解买家对价格或交期的顾虑。',
       };
     case 3:
       return {
         tone: 'purple',
-        title: '③ 寄样测款 · 跟踪签收与测试结果',
-        desc: '确认样品是否签收、测试是否满意，及时解答技术问题并引导进入大货条款谈判。',
+        title: '④ 寄样测款 · 跟踪签收与测试结果',
+        desc: '确认样品是否签收、测试是否满意，及时解答技术问题并引导进入升单跟进。',
       };
     case 4:
       return {
         tone: 'purple',
-        title: '④ 商务谈判 · 敲定交期、付款方式与定金',
+        title: '⑤ 升单跟进 · 敲定交期、付款方式与定金',
         desc: '双方意向明确，确认 PI 与定金后可直接点击「登记订单」入账。',
       };
     default:
@@ -1946,7 +1969,7 @@ defineExpose({
               </div>
             </div>
 
-            <!-- 6 步可点击阶段进度条 -->
+            <!-- 7 步可点击阶段进度条 -->
             <div class="cd-stage-track">
               <button
                 v-for="(st, idx) in PIPELINE_STAGES"
@@ -1955,7 +1978,7 @@ defineExpose({
                 class="cd-stage-step"
                 :class="{
                   current: !board.archived && stageMeta.value === st.value,
-                  passed: !board.archived && stageMeta.value > st.value,
+                  passed: !board.archived && getStageOrder(stageMeta.value) > idx,
                 }"
                 :style="
                   !board.archived && stageMeta.value === st.value

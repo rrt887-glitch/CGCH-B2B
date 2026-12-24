@@ -32,6 +32,8 @@ import { IconifyIcon } from '@vben/icons';
 import { downloadFileFromBlobPart } from '@vben/utils';
 import { useUserStore } from '@vben/stores';
 
+import { generateCase } from '#/api/channel/cases';
+
 import {
   AutoComplete,
   Checkbox,
@@ -124,6 +126,7 @@ import {
   countryFromPhoneDigits,
   formatDealMoney,
   getBuyerLocalClock,
+  getNextStageMeta,
   getStageMeta,
   parseDealBoard,
   PIPELINE_STAGES,
@@ -520,9 +523,7 @@ function quickOpenAiPitch(row: any) {
 
 /** 获取客户下一阶段元数据（已是复购维护则返回 null） */
 function nextStageMetaOf(row: any) {
-  const cur = getStageMeta(row.stage, row.dealStatus).value;
-  if (cur >= 6) return null;
-  return PIPELINE_STAGES.find((s) => s.value === cur + 1) ?? null;
+  return getNextStageMeta(row.stage, row.dealStatus);
 }
 
 /** 一键推进客户到下一阶段 */
@@ -1062,8 +1063,20 @@ async function applyStageChange(
           : null,
       ]),
     });
-    if (promptOrderWhenWon && nextStage === 5) {
-      openCreateOrderModal(row);
+    if (nextStage === 5 && prevStage !== 5) {
+      if (promptOrderWhenWon) {
+        openCreateOrderModal(row);
+      }
+      Modal.confirm({
+        title: `🎉 恭喜「${row.name}」成交！是否生成 AI 成交复盘案例？`,
+        content: 'AI 将自动读取该客户的聊天、邮件与跟进记录生成脱敏成交案例，发布至「经营分析 → 成交案例分享」供团队复用。',
+        okText: '✨ 立即生成案例',
+        cancelText: '稍后再说',
+        async onOk() {
+          await generateCase(row.id);
+          message.success('✨ 成交案例已生成，可在「经营分析 → 成交案例分享」查看与发布');
+        },
+      });
     }
   } catch {
     row.stage = prevStage;
@@ -4109,7 +4122,7 @@ onBeforeUnmount(() => {
 /* 阶段筛选条：单行紧凑横排（窄屏支持平滑横滑，避免 2 行挤压下方客户列表） */
 .wb-funnel {
   display: grid;
-  grid-template-columns: repeat(8, minmax(112px, 1fr));
+  grid-template-columns: repeat(9, minmax(104px, 1fr));
   gap: 7px;
   overflow-x: auto;
   scrollbar-width: none;

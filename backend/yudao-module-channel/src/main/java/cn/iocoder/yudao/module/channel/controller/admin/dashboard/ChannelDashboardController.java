@@ -52,4 +52,17 @@ public class ChannelDashboardController {
         return success(channelDashboardService.overview(getLoginUserId(), days, userId));
     }
 
+    @GetMapping("/metric-details")
+    @Operation(summary = "经营分析指标钻取明细：回复率 / 挖需求占比 / 报价率命中客户与识别依据")
+    @Parameter(name = "days", description = "天数，默认 30", example = "30")
+    @Parameter(name = "userId", description = "筛选单个业务员", example = "1")
+    @Parameter(name = "metric", description = "指标类型：reply | demand | quote", example = "demand")
+    @PreAuthorize("@ss.hasPermission('channel:dashboard:query')")
+    public CommonResult<java.util.List<ChannelDashboardRespVO.MetricDetailItem>> metricDetails(
+            @RequestParam(value = "days", defaultValue = "30") Integer days,
+            @RequestParam(value = "userId", required = false) Long userId,
+            @RequestParam(value = "metric", defaultValue = "demand") String metric) {
+        return success(channelDashboardService.metricDetails(getLoginUserId(), days, userId, metric));
+    }
+
 }

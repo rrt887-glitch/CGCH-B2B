@@ -150,7 +150,7 @@ const ROLE_PRESETS = [
   },
   {
     key: 'ka',
-    title: '欧美大客户经理',
+    title: '大客户经理',
     tag: 'KA / 品牌合作',
     desc: '克制专业的商务英语风格，突出品质体系、合规验厂、NDA 保密与长期稳定供货能力。',
     icon: 'lucide:briefcase',
@@ -196,14 +196,6 @@ const maturityPercent = computed(() => {
   }
   return Math.min(100, score);
 });
-
-const PERSONALITIES = [
-  { value: 'professional', label: '专业严谨' },
-  { value: 'concise', label: '高效简洁' },
-  { value: 'friendly', label: '温和友好' },
-  { value: 'proactive', label: '积极推进' },
-  { value: 'calm', label: '冷静专业' },
-];
 
 const LANGS = [
   { value: 'auto', label: '自动跟随买家语言（推荐）' },
@@ -520,24 +512,6 @@ onMounted(async () => {
             :options="LANGS"
             @change="(v: any) => persistCfg({ defaultLanguage: String(v) })"
           />
-        </div>
-
-        <div class="st-row st-row--col">
-          <div class="st-row__label">
-            <b>沟通性格</b>
-          </div>
-          <div class="flex flex-wrap gap-2">
-            <button
-              v-for="t in PERSONALITIES"
-              :key="t.value"
-              type="button"
-              class="st-tone-pill"
-              :class="{ on: (cfg.personality || 'professional') === t.value }"
-              @click="persistCfg({ personality: t.value })"
-            >
-              {{ t.label }}
-            </button>
-          </div>
         </div>
 
         <div class="st-row st-row--col">
