@@ -23,6 +23,8 @@ export namespace ChannelDashboardApi {
     customersCreated: number;
     inquiries: number;
     replyRate: number;
+    /** 信号指标分母：有来信的 WA 会话数 + 有来信的邮件线程数（与挖需求/报价同口径） */
+    signalInquiries: number;
     demandCaptured: number;
     demandRate: number;
     quotedCount: number;
@@ -47,6 +49,8 @@ export namespace ChannelDashboardApi {
     inquiries: number;
     replied: number;
     replyRate: number;
+    /** 信号指标分母（有来信的会话数 + 有来信的邮件线程数） */
+    signalInquiries: number;
     demandCaptured: number;
     demandRate: number;
     quotedCount: number;

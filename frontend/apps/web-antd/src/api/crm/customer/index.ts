@@ -207,7 +207,7 @@ export function updateCustomerDealStatus(id: number, dealStatus: boolean) {
   );
 }
 
-/** 修改客户阶段（字典 crm_customer_stage：1 新询盘 2 报价 3 样品 4 谈判 5 成交 6 复购） */
+/** 修改客户阶段（字典 crm_customer_stage：1 新询盘 7 明确需求 2 报价 3 样品 4 升单跟进 5 成交 6 复购） */
 export function updateCustomerStage(id: number, stage: number) {
   return requestClient.put(
     `/crm/customer/update-stage?id=${id}&stage=${stage}`,

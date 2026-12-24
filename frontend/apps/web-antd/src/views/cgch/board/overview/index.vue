@@ -111,8 +111,8 @@ const tiles = computed(() => {
     },
     {
       label: '挖需求占比',
-      value: pct(c.demandRate, c.inquiries),
-      sub: `已挖需 ${c.demandCaptured ?? 0} / ${c.inquiries}`,
+      value: pct(c.demandRate, c.signalInquiries),
+      sub: `已挖需 ${c.demandCaptured ?? 0} / ${c.signalInquiries ?? 0}`,
       d: delta('demandRate', true),
       tip: '识别客户聊天/来信中明确表达采购数量（排除价格、日期、型号）的询盘占比（点击查看依据）',
       icon: 'lucide:clipboard-check',
@@ -121,8 +121,8 @@ const tiles = computed(() => {
     },
     {
       label: '报价率',
-      value: pct(c.quoteRate, c.inquiries),
-      sub: `已报价 ${c.quotedCount ?? 0} / ${c.inquiries}`,
+      value: pct(c.quoteRate, c.signalInquiries),
+      sub: `已报价 ${c.quotedCount ?? 0} / ${c.signalInquiries ?? 0}`,
       d: delta('quoteRate', true),
       tip: '识别业务员实际发送含价格/条款的报价内容或报价单附件的询盘占比（点击查看依据）',
       icon: 'lucide:file-spreadsheet',
@@ -263,8 +263,8 @@ function exportUsers() {
       r.out,
       r.aiOut,
       pct(r.replyRate, r.inquiries),
-      pct(r.demandRate, r.inquiries),
-      pct(r.quoteRate, r.inquiries),
+      pct(r.demandRate, r.signalInquiries),
+      pct(r.quoteRate, r.signalInquiries),
       r.clues,
       r.customers,
       r.followUps,
@@ -599,19 +599,19 @@ onMounted(async () => {
               v-else-if="column.key === 'demandRate'"
               type="button"
               class="cursor-pointer border-0 bg-transparent p-0 font-semibold text-[#0284C7] tabular-nums hover:underline"
-              :title="`已挖需 ${record.demandCaptured ?? 0} / 有效询盘 ${record.inquiries ?? 0}（点击查看识别依据）`"
+              :title="`已挖需 ${record.demandCaptured ?? 0} / 询盘机会 ${record.signalInquiries ?? 0}（点击查看识别依据）`"
               @click="openMetricDetail('demand', record.userId)"
             >
-              {{ pct(record.demandRate, record.inquiries) }}
+              {{ pct(record.demandRate, record.signalInquiries) }}
             </button>
             <button
               v-else-if="column.key === 'quoteRate'"
               type="button"
               class="cursor-pointer border-0 bg-transparent p-0 font-semibold text-[#D97706] tabular-nums hover:underline"
-              :title="`已报价 ${record.quotedCount ?? 0} / 有效询盘 ${record.inquiries ?? 0}（点击查看识别依据）`"
+              :title="`已报价 ${record.quotedCount ?? 0} / 询盘机会 ${record.signalInquiries ?? 0}（点击查看识别依据）`"
               @click="openMetricDetail('quote', record.userId)"
             >
-              {{ pct(record.quoteRate, record.inquiries) }}
+              {{ pct(record.quoteRate, record.signalInquiries) }}
             </button>
             <span v-else-if="column.key === 'orderAmount'" class="font-semibold text-[#1D1D1F] tabular-nums">
               {{ fmtMoney(record.orderAmount) }}

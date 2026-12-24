@@ -130,7 +130,7 @@ public class ChannelAiCaseService {
                     LlmClient.Message.user("客户：" + c.getName() + (StrUtil.isBlank(c.getCompanyName()) ? "" : "（" + c.getCompanyName() + "）")
                             + "\n国家：" + StrUtil.nullToEmpty(c.getCountryCode())
                             + (StrUtil.isBlank(c.getDemandProduct()) ? "" : "\n需求产品：" + c.getDemandProduct())
-                            + "\n\n## 往来与跟进记录（按时间先后）\n" + String.join("\n", history))), 0.3);
+                            + "\n\n## 往来记录（按时间先后）\n" + String.join("\n", history))), 0.3);
         } catch (LlmClient.LlmException e) {
             throw exception(AI_LLM_FAIL, e.getMessage());
         }

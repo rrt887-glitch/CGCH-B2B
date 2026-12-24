@@ -1802,7 +1802,7 @@ jobs:
           assert [d['label'] for d in levels if d['dictType'] == 'crm_customer_level'] == ['A类客户', 'B类客户', 'C类客户', 'D类客户'], '客户级别应为 A～D'
           print('CRM：特别关注、标签与最近联系时间筛选、公海线索、A～D 客户级别')
           # 客户阶段：新建默认「新询盘」，修改后可筛选、可统计，并留一条跟进记录；标记成交时推进到「成交」
-          assert [d['label'] for d in levels if d['dictType'] == 'crm_customer_stage'] == ['新询盘', '报价', '样品', '谈判', '成交', '复购'], '客户阶段字典'
+          assert [d['label'] for d in levels if d['dictType'] == 'crm_customer_stage'] == ['新询盘', '明确需求', '报价', '样品', '升单跟进', '成交', '复购'], '客户阶段字典'
           assert call('GET', f'/crm/customer/get?id={cid}')['stage'] == 1, '新建客户默认新询盘'
           call('PUT', f'/crm/customer/update-stage?id={cid}&stage=3')
           assert [c['id'] for c in call('GET', '/crm/customer/page?pageNo=1&pageSize=50&stage=3')['list']] == [cid], '按阶段筛选'

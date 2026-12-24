@@ -101,7 +101,7 @@ public class ChannelAssistantTools {
                 prop("keyword", "string", "关键词，必填"), prop("days", "integer", "只看最近多少天，默认 30"));
         tool(tools, "get_stats", "查看询盘量、回复率、AI 处理量、线索、AI 用量（千 token）等统计",
                 prop("days", "integer", "最近多少天，默认 30"));
-        tool(tools, "customer_stage_stats", "按客户阶段统计客户人数（新询盘/报价/样品/谈判/成交/复购），回答「各阶段分别多少人」时必须用这个工具");
+        tool(tools, "customer_stage_stats", "按客户阶段统计客户人数（新询盘/明确需求/报价/样品/升单跟进/成交/复购），回答「各阶段分别多少人」时必须用这个工具");
         tool(tools, "pending_drafts", "列出 AI 已起草但还等业务员确认或处理的回复，以及原因");
         return tools;
     }

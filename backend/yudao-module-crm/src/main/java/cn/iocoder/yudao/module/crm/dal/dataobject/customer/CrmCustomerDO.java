@@ -177,7 +177,7 @@ public class CrmCustomerDO extends BaseDO {
      */
     private Boolean starred;
     /**
-     * 客户阶段，对应字典 crm_customer_stage（新询盘、报价、样品、谈判、成交、复购，可在字典里调整）
+     * 客户阶段，对应字典 crm_customer_stage（新询盘、明确需求、报价、样品、升单跟进、成交、复购，可在字典里调整）
      */
     private Integer stage;
 

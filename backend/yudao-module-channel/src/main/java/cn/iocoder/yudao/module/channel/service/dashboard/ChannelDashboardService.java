@@ -312,12 +312,14 @@ public class ChannelDashboardService {
         t.setReplyRate(ratio(t.getMailReplied() + t.getWaRepliedConversations(), t.getInquiries()));
         t.setAiShare(ratio(t.getMailAiOut() + t.getWaAiOut(), t.getMailOut() + t.getWaOut()));
 
-        // 挖需求占比 & 报价率（统一以 inquiries 为分母，同步累加到总览与各业务员行）
+        // 挖需求占比 & 报价率：分子按「会话 / 邮件线程」识别，分母同样用「有来信的会话数 + 有来信的邮件线程数」（signalInquiries），
+        // 不再用 mailIn（按封计）+ waConversations 做分母，避免一个邮件线程多封来信时比率被稀释；原 inquiries 口径保持不变
         SignalSummary signals = analyzeSignals(start, end, f, mailOwner, waOwner, null);
+        t.setSignalInquiries(signals.signalTotal);
         t.setDemandCaptured(signals.demandTotal);
-        t.setDemandRate(ratio(signals.demandTotal, t.getInquiries()));
+        t.setDemandRate(ratio(signals.demandTotal, signals.signalTotal));
         t.setQuotedCount(signals.quoteTotal);
-        t.setQuoteRate(ratio(signals.quoteTotal, t.getInquiries()));
+        t.setQuoteRate(ratio(signals.quoteTotal, signals.signalTotal));
         if (users != null) {
             signals.demandByUser.forEach((uid, cnt) -> {
                 UserRow u = user(users, uid);
@@ -331,10 +333,16 @@ public class ChannelDashboardService {
                     u.setQuotedCount(cnt);
                 }
             });
+            signals.inquiriesByUser.forEach((uid, cnt) -> {
+                UserRow u = user(users, uid);
+                if (u != null) {
+                    u.setSignalInquiries(cnt);
+                }
+            });
             users.values().forEach(u -> {
                 u.setReplyRate(ratio(u.getReplied(), u.getInquiries()));
-                u.setDemandRate(ratio(u.getDemandCaptured(), u.getInquiries()));
-                u.setQuoteRate(ratio(u.getQuotedCount(), u.getInquiries()));
+                u.setDemandRate(ratio(u.getDemandCaptured(), u.getSignalInquiries()));
+                u.setQuoteRate(ratio(u.getQuotedCount(), u.getSignalInquiries()));
             });
         }
         return t;
@@ -361,8 +369,11 @@ public class ChannelDashboardService {
     private static final class SignalSummary {
         long demandTotal;
         long quoteTotal;
+        /** 信号分母：有来信的 WA 会话数 + 有来信的邮件线程数 */
+        long signalTotal;
         final Map<Long, Long> demandByUser = new HashMap<>();
         final Map<Long, Long> quoteByUser = new HashMap<>();
+        final Map<Long, Long> inquiriesByUser = new HashMap<>();
         final List<ChannelDashboardRespVO.MetricDetailItem> details = new ArrayList<>();
     }
 
@@ -420,6 +431,11 @@ public class ChannelDashboardService {
             }
             if (!hasInbound) {
                 continue;
+            }
+            // 信号分母：仅有来信的会话计 1 个「询盘机会」，与挖需求/报价按会话计的口径一致
+            out.signalTotal++;
+            if (ownerUid != null) {
+                out.inquiriesByUser.merge(ownerUid, 1L, Long::sum);
             }
             String platform = StrUtil.blankToDefault(str(meta, "p"), "whatsapp");
             String contact = str(meta, "wid");
@@ -501,7 +517,12 @@ public class ChannelDashboardService {
             if (!hasInbound || inboundMeta == null) {
                 continue;
             }
+            // 信号分母：有来信的邮件线程计 1 个「询盘机会」（与按线程聚合的挖需求/报价同口径）
+            out.signalTotal++;
             Long ownerUid = mailOwner.get(longVal(inboundMeta, "a"));
+            if (ownerUid != null) {
+                out.inquiriesByUser.merge(ownerUid, 1L, Long::sum);
+            }
             String contact = str(inboundMeta, "faddr");
             String name = StrUtil.blankToDefault(str(inboundMeta, "fname"), contact);
             Long customerId = longVal(inboundMeta, "cid");

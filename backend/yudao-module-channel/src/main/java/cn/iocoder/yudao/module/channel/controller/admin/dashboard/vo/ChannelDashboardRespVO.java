@@ -79,13 +79,15 @@ public class ChannelDashboardRespVO {
         private long inquiries;
         /** 回复率（0~1）：已回复的邮件 + 已回复的会话 / 新询盘 */
         private double replyRate;
+        /** 信号指标分母：有来信的 WhatsApp 会话数 + 有来信的邮件线程数（挖需求/报价的分子按会话/线程计，分母同口径） */
+        private long signalInquiries;
         /** 挖需求数：客户明确给出采购数量的询盘数 */
         private long demandCaptured;
-        /** 挖需求占比（0~1）：demandCaptured / inquiries */
+        /** 挖需求占比（0~1）：demandCaptured / signalInquiries */
         private double demandRate;
         /** 已报价数：业务员实际发出报价内容或报价单的询盘数 */
         private long quotedCount;
-        /** 报价率（0~1）：quotedCount / inquiries */
+        /** 报价率（0~1）：quotedCount / signalInquiries */
         private double quoteRate;
         /** AI 发送占比（0~1）：AI 发出的消息 / 全部发出的消息 */
         private double aiShare;
@@ -113,6 +115,8 @@ public class ChannelDashboardRespVO {
         private long replied;
         /** 回复率（0~1） */
         private double replyRate;
+        /** 信号指标分母（有来信的 WhatsApp 会话数 + 有来信的邮件线程数，与挖需求/报价同口径） */
+        private long signalInquiries;
         /** 挖需求数与占比（0~1） */
         private long demandCaptured;
         private double demandRate;
