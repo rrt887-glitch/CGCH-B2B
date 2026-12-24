@@ -4,12 +4,16 @@ import cn.hutool.core.collection.CollUtil;
 import cn.iocoder.yudao.module.channel.dal.dataobject.ai.ChannelAiCaseDO;
 import cn.iocoder.yudao.module.channel.dal.dataobject.mail.ChannelMailMessageDO;
 import cn.iocoder.yudao.module.channel.dal.dataobject.mailbatch.ChannelMailBatchItemDO;
+import cn.iocoder.yudao.module.channel.dal.dataobject.outreach.ChannelOutreachPlanDO;
+import cn.iocoder.yudao.module.channel.dal.dataobject.outreach.ChannelOutreachTaskDO;
 import cn.iocoder.yudao.module.channel.dal.dataobject.reactivate.ChannelReactivateItemDO;
 import cn.iocoder.yudao.module.channel.dal.dataobject.research.ChannelResearchDO;
 import cn.iocoder.yudao.module.channel.dal.dataobject.whatsapp.ChannelWaConversationDO;
 import cn.iocoder.yudao.module.channel.dal.mysql.ai.ChannelAiCaseMapper;
 import cn.iocoder.yudao.module.channel.dal.mysql.mail.ChannelMailMessageMapper;
 import cn.iocoder.yudao.module.channel.dal.mysql.mailbatch.ChannelMailBatchItemMapper;
+import cn.iocoder.yudao.module.channel.dal.mysql.outreach.ChannelOutreachPlanMapper;
+import cn.iocoder.yudao.module.channel.dal.mysql.outreach.ChannelOutreachTaskMapper;
 import cn.iocoder.yudao.module.channel.dal.mysql.reactivate.ChannelReactivateItemMapper;
 import cn.iocoder.yudao.module.channel.dal.mysql.research.ChannelResearchMapper;
 import cn.iocoder.yudao.module.channel.dal.mysql.whatsapp.ChannelWaConversationMapper;
@@ -39,6 +43,10 @@ public class ChannelCustomerMergeHook implements CrmCustomerMergeHook {
     private ChannelMailBatchItemMapper mailBatchItemMapper;
     @Resource
     private ChannelReactivateItemMapper reactivateItemMapper;
+    @Resource
+    private ChannelOutreachPlanMapper outreachPlanMapper;
+    @Resource
+    private ChannelOutreachTaskMapper outreachTaskMapper;
 
     @Override
     public void onCustomersMerged(Long masterCustomerId, Collection<Long> mergedCustomerIds) {
@@ -63,6 +71,12 @@ public class ChannelCustomerMergeHook implements CrmCustomerMergeHook {
         reactivateItemMapper.update(null, new LambdaUpdateWrapper<ChannelReactivateItemDO>()
                 .in(ChannelReactivateItemDO::getCustomerId, mergedCustomerIds)
                 .set(ChannelReactivateItemDO::getCustomerId, masterCustomerId));
+        outreachPlanMapper.update(null, new LambdaUpdateWrapper<ChannelOutreachPlanDO>()
+                .in(ChannelOutreachPlanDO::getCustomerId, mergedCustomerIds)
+                .set(ChannelOutreachPlanDO::getCustomerId, masterCustomerId));
+        outreachTaskMapper.update(null, new LambdaUpdateWrapper<ChannelOutreachTaskDO>()
+                .in(ChannelOutreachTaskDO::getCustomerId, mergedCustomerIds)
+                .set(ChannelOutreachTaskDO::getCustomerId, masterCustomerId));
     }
 
 }

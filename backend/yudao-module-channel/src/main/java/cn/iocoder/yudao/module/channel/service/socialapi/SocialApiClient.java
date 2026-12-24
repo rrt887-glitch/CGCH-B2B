@@ -149,8 +149,11 @@ public class SocialApiClient {
     }
 
     /** 在会话里发一条文本消息 */
-    public static JsonNode sendMessage(ChannelSocialApiProperties cfg, String conversationId, String text) {
+    public static JsonNode sendMessage(ChannelSocialApiProperties cfg, String accountId, String conversationId, String text) {
         ObjectNode body = JSON.createObjectNode();
+        if (StrUtil.isNotBlank(accountId)) {
+            body.put("account_id", accountId);
+        }
         body.put("text", text);
         return call(cfg, "POST", "/v1/inbox/conversations/" + conversationId + "/messages", body);
     }

@@ -61,6 +61,7 @@ import {
   refreshTenantAiHealth,
   useTenantAiStatus,
 } from '#/components/apple/AiHealthBanner.vue';
+import OutreachDetailPanel from '#/components/cgch/OutreachDetailPanel.vue';
 import { updateCustomerTags } from '#/api/crm/cgch';
 import {
   createContact,
@@ -1733,6 +1734,12 @@ defineExpose({
               </div>
             </div>
           </section>
+
+          <!-- 2.5 7 轮智能触达进度与明细（与管理客户、会话右侧完全一致） -->
+          <OutreachDetailPanel
+            :customer-id="detail?.id"
+            @updated="emit('changed')"
+          />
 
           <!-- 3. 客户管理与直白开关（原“更多”菜单全面归位，不再藏在下拉里） -->
           <section class="cd-aside-card">

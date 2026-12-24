@@ -26,3 +26,4 @@
 | `068-crm-customer-dedup-permission.sql` | 新增 `crm:customer:dedup`（客户去重清理）菜单权限，默认授予套餐、管理员与 3 套预设角色 | 只补菜单与角色权限；install.sh 迁移后会主动清权限 Redis 缓存 |
 | `069-clean-phone-prefix.sql` | 批量清洗历史客户/线索/联系人号码中 `p:` / `tel:` 等导出前缀（如 `p:+526561865788` → `+526561865788`） | 只清洗匹配前缀的号码字段（幂等） |
 | `070-crm-customer-stage-update.sql` | 客户阶段字典新增「明确需求」（`value=7`）并调整排序，「谈判/商务谈判」（`value=4`）改名「升单跟进」 | 只更新字典表，不动老客户历史 stage 值（幂等） |
+| `071-crm-smart-outreach.sql` | 智能跟进与 7 轮客户触达表（`channel_outreach_node` / `channel_outreach_plan` / `channel_outreach_task`） | 只建表（幂等） |

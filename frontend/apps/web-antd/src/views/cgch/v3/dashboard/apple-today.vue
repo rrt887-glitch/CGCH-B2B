@@ -32,6 +32,7 @@ import {
   briefPeriodLabel as briefPeriodLabelHelper,
 } from './brief-period';
 import { crmAvatarBg, crmInitial } from '#/views/cgch/v3/crm/components/shared';
+import OutreachTodaySection from './OutreachTodaySection.vue';
 
 const props = defineProps<{
   data?: ChannelDashboardV3Api.Overview;
@@ -858,6 +859,11 @@ const channels = computed(() => [
         <div class="zero-inbox__sub">接入渠道并产生客户咨询后将自动绘制每日曲线</div>
       </div>
     </section>
+
+    <!-- 智能触达待办（7 轮新询盘跟进 · 手动提醒优先） -->
+    <div style="grid-column: 1 / -1">
+      <OutreachTodaySection />
+    </div>
 
     <!-- 底部：四大渠道实时状态条 -->
     <div class="today-channels">

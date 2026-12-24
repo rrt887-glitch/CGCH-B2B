@@ -62,6 +62,9 @@ public class ChannelMailService {
     private ApplicationEventPublisher eventPublisher;
     @Resource
     private cn.iocoder.yudao.module.channel.service.realtime.ChannelRealtimeService channelRealtimeService;
+    @org.springframework.context.annotation.Lazy
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private cn.iocoder.yudao.module.channel.service.outreach.ChannelOutreachService channelOutreachService;
 
     /** 按邮箱账号维度的同步互斥锁，防止定时任务与手动同步并发拉取同一批 UID 导致重复入库 */
     private final java.util.concurrent.ConcurrentHashMap<Long, java.util.concurrent.locks.ReentrantLock> syncLocks =
@@ -339,6 +342,13 @@ public class ChannelMailService {
             messageMapper.updateById(new ChannelMailMessageDO().setId(original.getId()).setReplied(true).setReadStatus(true));
         }
         channelRealtimeService.mailChanged(sent.getId(), "out");
+        if (channelOutreachService != null && sent.getCustomerId() != null) {
+            try {
+                channelOutreachService.onChannelOutboundSent(sent.getCustomerId(), "mail", null, sent.getSentTime());
+            } catch (Exception ex) {
+                log.warn("[send][初始化智能触达计划失败] customerId={} err={}", sent.getCustomerId(), ex.getMessage());
+            }
+        }
         return sent.getId();
     }
 

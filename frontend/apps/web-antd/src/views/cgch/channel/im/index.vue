@@ -66,6 +66,7 @@ import {
 } from 'ant-design-vue';
 
 import { getSimpleUserList } from '#/api/system/user';
+import OutreachDetailPanel from '#/components/cgch/OutreachDetailPanel.vue';
 import {
   getQuickReplies,
   getQuickReplyCategories,
@@ -5043,6 +5044,13 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
 
         <!-- 客户档案 iOS Inset Grouped 信息卡（关联客户时置顶展示核心业务信息） -->
         <template v-if="current.customerId && customerStage !== undefined">
+          <div class="mb-2.5">
+            <OutreachDetailPanel
+              compact
+              :customer-id="current.customerId"
+              @fill-draft="(s) => { text = s; }"
+            />
+          </div>
           <div class="im-info-group">
             <div v-if="customer?.countryCode" class="im-info-row">
               <span class="im-info-label">国家与时区</span>

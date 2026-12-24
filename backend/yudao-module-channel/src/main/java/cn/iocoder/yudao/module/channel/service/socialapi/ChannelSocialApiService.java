@@ -630,11 +630,17 @@ public class ChannelSocialApiService {
         if (!account.isSocialApi()) {
             throw new IllegalStateException("不是 SocialAPI 账号");
         }
+        if (StrUtil.isBlank(account.getPhoneNumberId())) {
+            throw new IllegalStateException("该社媒账号缺少 SocialAPI account_id，请重新授权绑定");
+        }
         if (StrUtil.isBlank(conv.getProviderChatId())) {
             throw new IllegalStateException("这个会话还没有 SocialAPI 会话编号，等客户先发一条消息");
         }
-        JsonNode r = SocialApiClient.sendMessage(props, conv.getProviderChatId(), text);
-        String id = r.path("platform_id").asText("");
+        JsonNode r = SocialApiClient.sendMessage(props, account.getPhoneNumberId(), conv.getProviderChatId(), text);
+        String id = StrUtil.blankToDefault(r.path("platform_id").asText(""),
+                StrUtil.blankToDefault(r.path("data").path("platform_id").asText(""),
+                        StrUtil.blankToDefault(r.path("message_id").asText(""),
+                                r.path("data").path("message_id").asText(""))));
         return StrUtil.blankToDefault(id, "sapi_out_" + IdUtil.fastSimpleUUID());
     }
 

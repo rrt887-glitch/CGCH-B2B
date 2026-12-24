@@ -38,7 +38,8 @@ describe('客户列表表格列（BIZ-37 窄屏勾选框被遮挡）', () => {
     expect(keys).toContain('latestMsg');
     expect(keys).toContain('remark');
     expect(keys).toContain('followup');
-    // 最新信息列紧跟在需求产品/预估金额之后，互不覆盖
+    // 触达进度紧跟在当前阶段之后；最新信息列紧跟在需求产品/预估金额之后，互不覆盖
+    expect(keys.indexOf('outreach')).toBe(keys.indexOf('stage') + 1);
     expect(keys.indexOf('latestMsg')).toBe(keys.indexOf('board') + 1);
   });
 

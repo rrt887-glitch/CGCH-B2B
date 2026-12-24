@@ -28,6 +28,7 @@ import {
   missingMemberIds,
 } from './member-name';
 import DealCaseShare from './deal-case-share.vue';
+import OutreachAnalytics from './outreach-analytics.vue';
 
 defineOptions({ name: 'CgchBoardOverview' });
 
@@ -632,6 +633,9 @@ onMounted(async () => {
           导出 CSV 同样如此。
         </div>
       </section>
+
+      <!-- 智能触达效果分析板块（独立于全体询盘指标） -->
+      <OutreachAnalytics :days="days" :user-id="userId" />
 
       <!-- 成交案例分享板块 -->
       <DealCaseShare />

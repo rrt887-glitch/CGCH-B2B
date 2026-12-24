@@ -91,6 +91,9 @@ public class ChannelWhatsAppService {
     private ApplicationEventPublisher eventPublisher;
     @Resource
     private cn.iocoder.yudao.module.channel.framework.oauth.ChannelOAuthProperties channelOAuthProperties;
+    @org.springframework.context.annotation.Lazy
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private cn.iocoder.yudao.module.channel.service.outreach.ChannelOutreachService channelOutreachService;
 
     @Resource
     @org.springframework.context.annotation.Lazy
@@ -323,7 +326,9 @@ public class ChannelWhatsAppService {
     private static String fetchDisplayPhone(ChannelWaAccountDO a) {
         try {
             return a.isWhatsApp() ? WaGraphClient.getDisplayPhone(a) : WaGraphClient.getMessagingProfile(a);
-        } catch (WaGraphClient.WaApiException e) {
+        } catch (WaGraphClient.WaApiException
+                | cn.iocoder.yudao.module.channel.service.socialapi.SocialApiClient.SocialApiException
+                | IllegalStateException e) {
             throw exception(WA_API_FAIL, e.getMessage());
         }
     }
@@ -338,7 +343,9 @@ public class ChannelWhatsAppService {
         }
         try {
             return WaGraphClient.listTemplates(a);
-        } catch (WaGraphClient.WaApiException e) {
+        } catch (WaGraphClient.WaApiException
+                | cn.iocoder.yudao.module.channel.service.socialapi.SocialApiClient.SocialApiException
+                | IllegalStateException e) {
             throw exception(WA_API_FAIL, e.getMessage());
         }
     }
@@ -730,7 +737,9 @@ public class ChannelWhatsAppService {
             }
             log.info("[importMessagingHistory][账号 {} 导入聊天记录 {} 条]", a.getId(), n);
             return n;
-        } catch (WaGraphClient.WaApiException e) {
+        } catch (WaGraphClient.WaApiException
+                | cn.iocoder.yudao.module.channel.service.socialapi.SocialApiClient.SocialApiException
+                | IllegalStateException e) {
             throw exception(WA_API_FAIL, e.getMessage());
         }
     }
@@ -1123,7 +1132,9 @@ public class ChannelWhatsAppService {
                             StrUtil.blankToDefault(req.getTemplateLanguage(), "en_US"), req.getTemplateParams())
                     : a.isWhatsApp() ? WaGraphClient.sendText(a, conv.getWaId(), req.getText())
                     : WaGraphClient.sendMessagingText(a, conv.getWaId(), req.getText());
-        } catch (WaGraphClient.WaApiException e) {
+        } catch (WaGraphClient.WaApiException
+                | cn.iocoder.yudao.module.channel.service.socialapi.SocialApiClient.SocialApiException
+                | IllegalStateException e) {
             throw exception(WA_API_FAIL, e.getMessage());
         }
         LocalDateTime now = LocalDateTime.now();
@@ -1137,6 +1148,14 @@ public class ChannelWhatsAppService {
         conversationMapper.updateById(new ChannelWaConversationDO().setId(conv.getId())
                 .setLastMessageTime(now).setLastMessagePreview(preview(msg)));
         channelRealtimeService.conversationChanged(msg.getConversationId(), msg.getId(), "out");
+        if (channelOutreachService != null && conv.getCustomerId() != null && !ChannelWaConversationDO.isGroup(conv.getWaId())) {
+            try {
+                channelOutreachService.onChannelOutboundSent(
+                        conv.getCustomerId(), StrUtil.blankToDefault(a.getPlatform(), "whatsapp"), conv.getId(), now);
+            } catch (Exception ex) {
+                log.warn("[send][初始化智能触达计划失败] customerId={} err={}", conv.getCustomerId(), ex.getMessage());
+            }
+        }
         return BeanUtils.toBean(msg, ChannelWaMessageRespVO.class);
     }
 
@@ -1223,7 +1242,9 @@ public class ChannelWhatsAppService {
             messageMapper.updateById(upd);
             m.setFileUrl(url).setFileSize((long) bytes.length).setMimeType(mime);
             return url;
-        } catch (WaGraphClient.WaApiException e) {
+        } catch (WaGraphClient.WaApiException
+                | cn.iocoder.yudao.module.channel.service.socialapi.SocialApiClient.SocialApiException
+                | IllegalStateException e) {
             throw exception(WA_API_FAIL, e.getMessage());
         }
     }
@@ -1389,7 +1410,7 @@ public class ChannelWhatsAppService {
             throw exception(AI_LLM_FAIL, "视频评论只能回复文字，请先移除附件"); // 评论回复只能发文字
         }
         if (a.isSocialApi()) {
-            throw exception(AI_LLM_FAIL, "当前 Facebook 托管连接暂不支持发送附件，请先移除附件");
+            throw exception(AI_LLM_FAIL, "当前 " + platformLabel(a) + " 托管连接暂不支持发送附件，请先移除附件");
         }
         if (!a.isWhatsApp()) {
             return sendMessagingMediaBytes(userId, a, conv, bytes, originalFilename, rawContentType, existingUrl, caption);
@@ -1414,7 +1435,9 @@ public class ChannelWhatsAppService {
                 String mediaId = WaGraphClient.upload(a, bytes, name, uploadMime);
                 wamid = WaGraphClient.sendMedia(a, conv.getWaId(), kind, mediaId, caption, name);
             }
-        } catch (WaGraphClient.WaApiException e) {
+        } catch (WaGraphClient.WaApiException
+                | cn.iocoder.yudao.module.channel.service.socialapi.SocialApiClient.SocialApiException
+                | IllegalStateException e) {
             throw exception(WA_API_FAIL, e.getMessage());
         }
         LocalDateTime now = LocalDateTime.now();
@@ -1427,6 +1450,14 @@ public class ChannelWhatsAppService {
         conversationMapper.updateById(new ChannelWaConversationDO().setId(conv.getId())
                 .setLastMessageTime(now).setLastMessagePreview(preview(msg)));
         channelRealtimeService.conversationChanged(msg.getConversationId(), msg.getId(), "out");
+        if (channelOutreachService != null && conv.getCustomerId() != null && !ChannelWaConversationDO.isGroup(conv.getWaId())) {
+            try {
+                channelOutreachService.onChannelOutboundSent(
+                        conv.getCustomerId(), StrUtil.blankToDefault(a.getPlatform(), "whatsapp"), conv.getId(), now);
+            } catch (Exception ex) {
+                log.warn("[send][初始化智能触达计划失败] customerId={} err={}", conv.getCustomerId(), ex.getMessage());
+            }
+        }
         return BeanUtils.toBean(msg, ChannelWaMessageRespVO.class);
     }
 
@@ -1448,7 +1479,9 @@ public class ChannelWhatsAppService {
         String mid;
         try {
             mid = WaGraphClient.sendMessagingAttachment(a, conv.getWaId(), kind, bytes, name, mime);
-        } catch (WaGraphClient.WaApiException e) {
+        } catch (WaGraphClient.WaApiException
+                | cn.iocoder.yudao.module.channel.service.socialapi.SocialApiClient.SocialApiException
+                | IllegalStateException e) {
             throw exception(WA_API_FAIL, e.getMessage());
         }
         LocalDateTime now = LocalDateTime.now();
@@ -1488,6 +1521,14 @@ public class ChannelWhatsAppService {
         conversationMapper.updateById(new ChannelWaConversationDO().setId(conv.getId())
                 .setLastMessageTime(now).setLastMessagePreview(preview(msg)));
         channelRealtimeService.conversationChanged(msg.getConversationId(), msg.getId(), "out");
+        if (channelOutreachService != null && conv.getCustomerId() != null && !ChannelWaConversationDO.isGroup(conv.getWaId())) {
+            try {
+                channelOutreachService.onChannelOutboundSent(
+                        conv.getCustomerId(), StrUtil.blankToDefault(a.getPlatform(), "whatsapp"), conv.getId(), now);
+            } catch (Exception ex) {
+                log.warn("[send][初始化智能触达计划失败] customerId={} err={}", conv.getCustomerId(), ex.getMessage());
+            }
+        }
         return BeanUtils.toBean(msg, ChannelWaMessageRespVO.class);
     }
 

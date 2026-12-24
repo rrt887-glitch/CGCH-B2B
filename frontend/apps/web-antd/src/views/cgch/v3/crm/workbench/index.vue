@@ -58,6 +58,11 @@ import { createResearch, getLatestResearch } from '#/api/channel/research';
 import AiHealthBanner, {
   useTenantAiStatus,
 } from '#/components/apple/AiHealthBanner.vue';
+import {
+  getOutreachByCustomers,
+  type OutreachCustomerProgress,
+} from '#/api/channel/outreach';
+import OutreachProgressBar from '#/components/cgch/OutreachProgressBar.vue';
 import { getTagList } from '#/api/crm/cgch';
 import { getCluePage } from '#/api/crm/clue';
 import {
@@ -850,13 +855,30 @@ async function loadPipeline() {
     const validIds = new Set(list.map((c: any) => c.id));
     selectedIds.value = selectedIds.value.filter((id) => validIds.has(id));
 
-    // 背调结果不阻塞首屏：先让客户列表渲染出来，再异步补「背调结果」列
+    // 背调结果与智能触达进度不阻塞首屏：先让客户列表渲染出来，再异步补齐
     const ids = list.slice(0, 150).map((c: any) => c.id).filter(Boolean);
     if (ids.length) {
       void fillResearchMap(ids, seq);
+      void fillOutreachMap(ids, seq);
     }
   } finally {
     loading.value = false;
+  }
+}
+
+const outreachMap = ref<Record<number, OutreachCustomerProgress>>({});
+
+async function fillOutreachMap(ids: number[], seq: number) {
+  try {
+    const res = await getOutreachByCustomers(ids);
+    if (seq !== pipelineSeq) return;
+    const next: Record<number, OutreachCustomerProgress> = {};
+    for (const [k, v] of Object.entries(res || {})) {
+      next[Number(k)] = v;
+    }
+    outreachMap.value = next;
+  } catch {
+    // 静默降级：触达接口异常不影响客户主列表
   }
 }
 
@@ -3069,6 +3091,17 @@ onBeforeUnmount(() => {
                 </div>
               </template>
 
+              <template v-else-if="column.key === 'outreach'">
+                <div @click.stop>
+                  <OutreachProgressBar
+                    :progress="outreachMap[record.id]?.progress"
+                    :reminder="outreachMap[record.id]?.reminder"
+                    compact
+                    @click="inspectCustomer(record.id)"
+                  />
+                </div>
+              </template>
+
               <template v-else-if="column.key === 'board'">
                 <div class="wb-board-cell text-[12px]">
                   <span
@@ -3299,11 +3332,31 @@ onBeforeUnmount(() => {
                       :class="
                         record._health.nextLabel
                           ? `wb-remind-btn--${record._health.nextTone}`
-                          : 'wb-remind-btn--empty'
+                          : outreachMap[record.id]?.reminder?.source === 'system'
+                            ? outreachMap[record.id]?.reminder?.overdue
+                              ? 'wb-remind-btn--danger'
+                              : 'wb-remind-btn--info'
+                            : 'wb-remind-btn--empty'
                       "
                     >
                       <IconifyIcon icon="lucide:calendar-clock" class="size-3" />
-                      <span>{{ record._health.nextLabel || '设跟进提醒' }}</span>
+                      <span v-if="record._health.nextLabel">
+                        {{ record._health.nextLabel }}
+                      </span>
+                      <span
+                        v-else-if="
+                          outreachMap[record.id]?.reminder?.source === 'system' &&
+                          outreachMap[record.id]?.reminder?.primaryTime
+                        "
+                      >
+                        智能触达 ·
+                        {{
+                          outreachMap[record.id]!.reminder!.primaryTime!
+                            .replace('T', ' ')
+                            .slice(5, 10)
+                        }}
+                      </span>
+                      <span v-else>设跟进提醒</span>
                     </button>
                   </Popover>
                 </div>

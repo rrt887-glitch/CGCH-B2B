@@ -1,0 +1,102 @@
+-- 071：CRM 智能跟进与 7 轮客户触达引擎表结构
+-- 包含：
+--   1. channel_outreach_node：话术库 -> 智能触达话术节点配置（默认 7 轮：24h/3d/7d/14d/20d/25d/30d）
+--   2. channel_outreach_plan：每个客户的触达计划（与 crm_customer.contact_next_time 手动提醒独立存储）
+--   3. channel_outreach_task：每轮触达任务与发送审计明细（幂等防重发、7 天回复归因、30 天成交归因）
+-- 可重复执行（幂等）。
+SET NAMES utf8mb4;
+
+CREATE TABLE IF NOT EXISTS `channel_outreach_node` (
+  `id` bigint NOT NULL AUTO_INCREMENT COMMENT '编号',
+  `strategy_code` varchar(64) NOT NULL DEFAULT 'new_inquiry_no_reply' COMMENT '策略编码：new_inquiry_no_reply',
+  `step_no` int NOT NULL COMMENT '轮次序号（1..7）',
+  `name` varchar(64) NOT NULL COMMENT '节点名称（如 24 小时、第 3 天）',
+  `offset_hours` int NOT NULL COMMENT '距首次有效回复的小时数（24/72/168/336/480/600/720）',
+  `purpose` varchar(128) NOT NULL COMMENT '跟进目的（如 唤醒询盘记忆、挖掘需求）',
+  `template_content` text NULL COMMENT '默认话术模板（支持动态变量）',
+  `lang_templates` mediumtext NULL COMMENT '多语言话术 JSON：{lang: text}',
+  `alt_templates` text NULL COMMENT '备选话术 JSON 数组',
+  `attachments` text NULL COMMENT '推荐素材/附件 JSON 数组',
+  `asset_hint` varchar(128) NULL COMMENT '推荐素材说明（如 产品图片、产品目录）',
+  `product_scope` varchar(255) NULL COMMENT '适用产品范围',
+  `customer_type` varchar(64) NULL COMMENT '适用客户类型',
+  `channel_scope` varchar(32) NOT NULL DEFAULT 'all' COMMENT '适用渠道：all/whatsapp/mail',
+  `exec_mode` varchar(32) NOT NULL DEFAULT 'ai_assist' COMMENT '执行模式：manual/ai_assist/auto',
+  `enabled` bit(1) NOT NULL DEFAULT b'1' COMMENT '是否启用',
+  `sort` int NOT NULL DEFAULT 0 COMMENT '排序',
+  `creator` varchar(64) NULL DEFAULT '' COMMENT '创建者',
+  `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `updater` varchar(64) NULL DEFAULT '' COMMENT '更新者',
+  `update_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  `deleted` bit(1) NOT NULL DEFAULT b'0' COMMENT '是否删除',
+  `tenant_id` bigint NOT NULL DEFAULT 0 COMMENT '租户编号',
+  PRIMARY KEY (`id`),
+  KEY `idx_outreach_node_tenant_strategy` (`tenant_id`, `strategy_code`, `deleted`, `sort`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='智能触达 7 轮节点配置';
+
+CREATE TABLE IF NOT EXISTS `channel_outreach_plan` (
+  `id` bigint NOT NULL AUTO_INCREMENT COMMENT '编号',
+  `customer_id` bigint NOT NULL COMMENT 'CRM 客户编号',
+  `owner_user_id` bigint NULL COMMENT '负责人编号',
+  `strategy_code` varchar(64) NOT NULL DEFAULT 'new_inquiry_no_reply' COMMENT '策略编码',
+  `anchor_time` datetime NOT NULL COMMENT '计时起点：首次有效回复成功时间',
+  `status` varchar(32) NOT NULL DEFAULT 'active' COMMENT '状态：active/replied/paused/do_not_contact/stopped_stage/completed_dormant',
+  `total_steps` int NOT NULL DEFAULT 7 COMMENT '总轮次',
+  `completed_steps` int NOT NULL DEFAULT 0 COMMENT '已完成轮次（跳过不计入）',
+  `current_step` int NOT NULL DEFAULT 1 COMMENT '当前待触达轮次（1..7）',
+  `next_due_time` datetime NULL COMMENT '系统下一有效节点到期时间（与手动提醒独立存储）',
+  `last_touch_time` datetime NULL COMMENT '上次成功触达时间',
+  `last_inbound_time` datetime NULL COMMENT '客户最近一次有效来信时间',
+  `replied_time` datetime NULL COMMENT '本轮计划收到有效回复的时间',
+  `replied_step` int NULL COMMENT '激活回复归因轮次',
+  `dormant` bit(1) NOT NULL DEFAULT b'0' COMMENT '30 天未回复是否标记沉睡（交由客户唤醒接力）',
+  `stop_reason` varchar(255) NULL COMMENT '停止/暂停原因',
+  `channel` varchar(32) NULL COMMENT '主触达渠道：whatsapp/mail',
+  `conversation_id` bigint NULL COMMENT '关联会话编号',
+  `creator` varchar(64) NULL DEFAULT '' COMMENT '创建者',
+  `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `updater` varchar(64) NULL DEFAULT '' COMMENT '更新者',
+  `update_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  `deleted` bit(1) NOT NULL DEFAULT b'0' COMMENT '是否删除',
+  `tenant_id` bigint NOT NULL DEFAULT 0 COMMENT '租户编号',
+  PRIMARY KEY (`id`),
+  KEY `idx_outreach_plan_customer` (`tenant_id`, `customer_id`, `deleted`),
+  KEY `idx_outreach_plan_owner_due` (`tenant_id`, `owner_user_id`, `status`, `next_due_time`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='客户智能触达计划';
+
+CREATE TABLE IF NOT EXISTS `channel_outreach_task` (
+  `id` bigint NOT NULL AUTO_INCREMENT COMMENT '编号',
+  `plan_id` bigint NOT NULL COMMENT '所属触达计划编号',
+  `customer_id` bigint NOT NULL COMMENT 'CRM 客户编号',
+  `owner_user_id` bigint NULL COMMENT '负责人编号',
+  `node_id` bigint NULL COMMENT '来源节点配置编号',
+  `step_no` int NOT NULL COMMENT '轮次序号（1..7）',
+  `step_name` varchar(64) NULL COMMENT '节点名称快照',
+  `purpose` varchar(128) NULL COMMENT '跟进目的快照',
+  `due_time` datetime NOT NULL COMMENT '计划触达时间',
+  `status` varchar(32) NOT NULL DEFAULT 'pending' COMMENT '状态：pending/draft_ready/sent/skipped/cancelled/failed',
+  `exec_mode` varchar(32) NOT NULL DEFAULT 'ai_assist' COMMENT '执行模式：manual/ai_assist/auto',
+  `channel` varchar(32) NULL COMMENT '实际/计划渠道：whatsapp/mail',
+  `conversation_id` bigint NULL COMMENT '关联会话编号',
+  `draft_content` text NULL COMMENT 'AI 或模板生成的待审草稿',
+  `sent_content` text NULL COMMENT '实际发送内容快照（不随模板修改而改变）',
+  `attachments` text NULL COMMENT '附件快照 JSON',
+  `executed_by` bigint NULL COMMENT '执行人编号（0 表示系统自动）',
+  `executed_time` datetime NULL COMMENT '实际发送/处理时间',
+  `send_mode` varchar(32) NULL COMMENT '实际发送方式：manual/ai_assist/auto',
+  `fail_reason` varchar(500) NULL COMMENT '失败或暂缓原因',
+  `replied_after` bit(1) NOT NULL DEFAULT b'0' COMMENT '触达后 7 天内是否收到有效回复',
+  `replied_time` datetime NULL COMMENT '回复时间',
+  `converted_order_id` bigint NULL COMMENT '30 天内归因成交订单编号',
+  `converted_amount` decimal(18,2) NULL COMMENT '归因成交金额',
+  `creator` varchar(64) NULL DEFAULT '' COMMENT '创建者',
+  `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `updater` varchar(64) NULL DEFAULT '' COMMENT '更新者',
+  `update_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  `deleted` bit(1) NOT NULL DEFAULT b'0' COMMENT '是否删除',
+  `tenant_id` bigint NOT NULL DEFAULT 0 COMMENT '租户编号',
+  PRIMARY KEY (`id`),
+  KEY `idx_outreach_task_plan_step` (`plan_id`, `step_no`, `deleted`),
+  KEY `idx_outreach_task_due` (`tenant_id`, `status`, `due_time`),
+  KEY `idx_outreach_task_customer` (`tenant_id`, `customer_id`, `deleted`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='客户智能触达轮次任务与发送记录';

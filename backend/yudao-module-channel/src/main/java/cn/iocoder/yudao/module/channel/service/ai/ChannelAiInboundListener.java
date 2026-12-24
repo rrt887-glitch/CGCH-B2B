@@ -40,6 +40,8 @@ public class ChannelAiInboundListener {
     private cn.iocoder.yudao.module.channel.service.policy.ChannelSendPolicyService channelSendPolicyService;
     @Resource
     private cn.iocoder.yudao.module.channel.service.notify.ChannelNotifyService channelNotifyService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private cn.iocoder.yudao.module.channel.service.outreach.ChannelOutreachService channelOutreachService;
 
     @Resource
     private cn.iocoder.yudao.module.channel.dal.mysql.whatsapp.ChannelWaConversationMapper waConversationMapper;
@@ -56,6 +58,12 @@ public class ChannelAiInboundListener {
                     // 0. 退订请求、退信：加入名单，不再建线索或回复
                     try {
                         if (channelSendPolicyService.onInbound(e.channel(), e.refId(), e.messageId())) {
+                            if (channelOutreachService != null) {
+                                try {
+                                    channelOutreachService.onChannelUnsubscribed(e.channel(), e.refId(), e.messageId());
+                                } catch (Exception ignore) {
+                                }
+                            }
                             return;
                         }
                     } catch (Exception ex) {
@@ -97,6 +105,14 @@ public class ChannelAiInboundListener {
                         channelNotifyService.onInbound(e.channel(), e.refId(), e.messageId());
                     } catch (Exception ex) {
                         log.warn("[onInbound][{} {}] 回复提醒失败: {}", e.channel(), e.refId(), ex.getMessage());
+                    }
+                    // 2.5 智能触达：客户有效回复即停（过滤自动回执）
+                    if (channelOutreachService != null) {
+                        try {
+                            channelOutreachService.onChannelInbound(e.channel(), e.refId(), e.messageId());
+                        } catch (Exception ex) {
+                            log.warn("[onInbound][{} {}] 智能触达回复停发处理失败: {}", e.channel(), e.refId(), ex.getMessage());
+                        }
                     }
                     // 3. AI 回复
                     if ("mail".equals(e.channel())) {

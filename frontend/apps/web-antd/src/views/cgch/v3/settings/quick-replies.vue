@@ -7,6 +7,9 @@
 import type { QuickReplyApi } from '#/api/channel/quick-reply';
 
 import { computed, onMounted, reactive, ref } from 'vue';
+import { useRoute } from 'vue-router';
+
+import OutreachTemplates from './outreach-templates.vue';
 
 import { useAccess } from '@vben/access';
 import { IconifyIcon } from '@vben/icons';
@@ -55,6 +58,10 @@ import {
 } from '#/views/cgch/channel/im/script-library-helper';
 
 const { aiHealth } = useTenantAiStatus();
+const route = useRoute();
+const activeLibTab = ref<'outreach' | 'quick'>(
+  route.query.tab === 'outreach' ? 'outreach' : 'quick',
+);
 const { hasAccessByCodes } = useAccess();
 const canManage = computed(() =>
   hasAccessByCodes(['channel:quick-reply:manage']),
@@ -469,13 +476,45 @@ onMounted(reloadAll);
           客户称呼。
         </p>
       </div>
-      <Button type="primary" shape="round" @click="edit()">
-        <IconifyIcon icon="lucide:plus" class="mr-1 inline size-4 align-[-3px]" />
-        添加话术
-      </Button>
+      <div class="flex items-center gap-2">
+        <div
+          class="inline-flex rounded-full border border-[#E5E5EA] bg-[#F5F5F7] p-0.5 text-[13px]"
+        >
+          <button
+            type="button"
+            class="cursor-pointer rounded-full border-0 px-3.5 py-1 font-medium transition"
+            :class="
+              activeLibTab === 'quick'
+                ? 'bg-white text-[#1D1D1F] shadow-xs'
+                : 'bg-transparent text-[#6E6E73] hover:text-[#1D1D1F]'
+            "
+            @click="activeLibTab = 'quick'"
+          >
+            常用话术
+          </button>
+          <button
+            type="button"
+            class="cursor-pointer rounded-full border-0 px-3.5 py-1 font-medium transition"
+            :class="
+              activeLibTab === 'outreach'
+                ? 'bg-white text-[#0071E3] shadow-xs'
+                : 'bg-transparent text-[#6E6E73] hover:text-[#1D1D1F]'
+            "
+            @click="activeLibTab = 'outreach'"
+          >
+            智能触达话术（7 轮）
+          </button>
+        </div>
+        <Button v-if="activeLibTab === 'quick'" type="primary" shape="round" @click="edit()">
+          <IconifyIcon icon="lucide:plus" class="mr-1 inline size-4 align-[-3px]" />
+          添加话术
+        </Button>
+      </div>
     </div>
 
-    <div class="flex flex-col gap-5 lg:flex-row">
+    <OutreachTemplates v-if="activeLibTab === 'outreach'" />
+
+    <div v-else class="flex flex-col gap-5 lg:flex-row">
       <!-- 左侧：话术分类导航栏 -->
       <aside
         class="w-full shrink-0 rounded-2xl border border-solid border-[#E5E5EA] bg-[#F9F9FB] p-3 lg:w-56"

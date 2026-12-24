@@ -51,6 +51,7 @@ export const CUSTOMER_COLUMN_DEFS: CustomerColumnDef[] = [
   { title: '客户 / 公司', key: 'buyer', width: 235, locked: true, fixed: 'left' },
   { title: '国家与当地时间', key: 'country', width: 155 },
   { title: '当前阶段', key: 'stage', width: 125 },
+  { title: '触达进度', key: 'outreach', width: 155 },
   { title: '需求产品 / 预估金额', key: 'board', width: 215 },
   { title: '最新信息', key: 'latestMsg', width: 210 },
   { title: '备注', key: 'remark', width: 180 },
