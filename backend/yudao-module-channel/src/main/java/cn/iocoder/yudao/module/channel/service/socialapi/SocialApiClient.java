@@ -143,9 +143,23 @@ public class SocialApiClient {
         return call(cfg, "GET", path, null);
     }
 
-    /** 断开账号 */
+    /** 断开账号（404 视为已断开；405 时兼容 POST /disconnect） */
     public static void disconnect(ChannelSocialApiProperties cfg, String accountId) {
-        call(cfg, "DELETE", "/v1/accounts/" + accountId, null);
+        if (StrUtil.isBlank(accountId)) {
+            return;
+        }
+        try {
+            call(cfg, "DELETE", "/v1/accounts/" + accountId, null);
+        } catch (SocialApiException e) {
+            if (StrUtil.contains(e.getMessage(), "(404)")) {
+                return;
+            }
+            if (StrUtil.contains(e.getMessage(), "(405)")) {
+                call(cfg, "POST", "/v1/accounts/" + accountId + "/disconnect", JSON.createObjectNode());
+                return;
+            }
+            throw e;
+        }
     }
 
     /** 在会话里发一条文本消息 */

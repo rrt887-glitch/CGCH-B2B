@@ -141,6 +141,9 @@ public class ChannelSocialApiService {
         }
         Long tenantId = TenantContextHolder.getRequiredTenantId();
         String brandId = ensureBrand(tenantId);
+        String targetPlatform = StrUtil.blankToDefault(platform, "facebook");
+        // 重新绑定前自动清理 SocialAPI 侧残留的孤儿账号（本地已解绑但远端仍为 Connected 的账号），避免重绑冲突
+        cleanupOrphanedRemoteAccounts(brandId, targetPlatform);
         String state = IdUtil.fastSimpleUUID();
         stringRedisTemplate.opsForValue().set(STATE_KEY + state, tenantId + ":" + userId, 30, TimeUnit.MINUTES);
         String base = StrUtil.removeSuffix(StrUtil.blankToDefault(props.getPublicBase(), ""), "/");
@@ -152,7 +155,7 @@ public class ChannelSocialApiService {
         String redirect = base + props.getCallbackPath();
         JsonNode r;
         try {
-            r = SocialApiClient.connect(props, StrUtil.blankToDefault(platform, "facebook"), brandId, redirect, state);
+            r = SocialApiClient.connect(props, targetPlatform, brandId, redirect, state);
         } catch (SocialApiClient.SocialApiException e) {
             throw ServiceExceptionUtil.exception(
                     cn.iocoder.yudao.module.channel.enums.ErrorCodeConstants.AI_LLM_FAIL, e.getMessage());
@@ -495,13 +498,38 @@ public class ChannelSocialApiService {
             if (StrUtil.isNotBlank(platformId) && messageMapper.selectByWaMessageId(acc.getId(), platformId) != null) {
                 return; // 重复投递
             }
+            LocalDateTime msgTime = time == null ? LocalDateTime.now() : time;
+            // dm.sent 回显去重：本系统通过 sendText 发出的消息已即时入库，若 SocialAPI 返回的 ID 与 webhook platform_id 不一致，
+            // 按「最近 3 分钟内同方向同正文」合并回填 waMessageId，防止会话窗出现两条一模一样的蓝色发出气泡。
+            if (!inbound && StrUtil.isNotBlank(text)) {
+                String trimmed = text.trim();
+                List<ChannelWaMessageDO> recent = messageMapper.selectRecent(conv.getId(), null, 8);
+                for (int i = recent.size() - 1; i >= 0; i--) {
+                    ChannelWaMessageDO existing = recent.get(i);
+                    if (existing.getDirection() != null
+                            && existing.getDirection() == ChannelWaMessageDO.DIRECTION_OUT
+                            && existing.getTextBody() != null
+                            && existing.getTextBody().trim().equals(trimmed)
+                            && existing.getMessageTime() != null
+                            && Math.abs(java.time.Duration.between(existing.getMessageTime(), msgTime).getSeconds()) <= 180) {
+                        if (StrUtil.isNotBlank(platformId)
+                                && (StrUtil.isBlank(existing.getWaMessageId())
+                                || existing.getWaMessageId().startsWith("sapi_out_"))) {
+                            messageMapper.updateById(new ChannelWaMessageDO()
+                                    .setId(existing.getId())
+                                    .setWaMessageId(platformId));
+                        }
+                        return;
+                    }
+                }
+            }
             ChannelWaMessageDO msg = ChannelWaMessageDO.builder()
                     .accountId(acc.getId()).conversationId(conv.getId())
                     .direction(inbound ? ChannelWaMessageDO.DIRECTION_IN : ChannelWaMessageDO.DIRECTION_OUT)
                     .waMessageId(StrUtil.blankToDefault(platformId, null))
                     .type("text").textBody(StrUtil.maxLength(text, 4000))
                     .senderName(authorName)
-                    .messageTime(time == null ? LocalDateTime.now() : time)
+                    .messageTime(msgTime)
                     .status(ChannelWaMessageDO.STATUS_SENT)
                     .build();
             messageMapper.insert(msg);
@@ -644,15 +672,110 @@ public class ChannelSocialApiService {
         return StrUtil.blankToDefault(id, "sapi_out_" + IdUtil.fastSimpleUUID());
     }
 
-    /** 断开账号 */
+    /** 断开账号：严格同步断开 SocialAPI 侧连接，避免本地删除后远端仍残留 Connected 导致无法重绑 */
     public void disconnect(ChannelWaAccountDO account) {
-        if (StrUtil.isNotBlank(account.getPhoneNumberId())) {
+        if (!props.ready() || account == null) {
+            return;
+        }
+        String remoteId = StrUtil.trim(account.getPhoneNumberId());
+        if (StrUtil.isNotBlank(remoteId)) {
             try {
-                SocialApiClient.disconnect(props, account.getPhoneNumberId());
+                SocialApiClient.disconnect(props, remoteId);
+                log.info("[disconnect][SocialAPI 已断开账号 {} (platform={})]", remoteId, account.getPlatform());
+                return;
             } catch (Exception e) {
-                log.warn("[disconnect][SocialAPI 断开失败 {}]", e.getMessage());
+                log.warn("[disconnect][SocialAPI 直接断开 {} 失败，尝试按品牌检索匹配账号：{}]", remoteId, e.getMessage());
+                // 若按 phoneNumberId 直接断开失败，尝试从当前租户品牌下检索匹配的远端账号再断开
+                boolean cleaned = tryDisconnectFromBrand(account, remoteId);
+                if (!cleaned) {
+                    throw ServiceExceptionUtil.exception(AI_LLM_FAIL,
+                            "SocialAPI 侧解除绑定失败，请稍后重试：" + e.getMessage());
+                }
             }
         }
+    }
+
+    private boolean tryDisconnectFromBrand(ChannelWaAccountDO account, String localRemoteId) {
+        ChannelSocialApiBrandDO brand = brandMapper.selectCurrent();
+        if (brand == null || StrUtil.isBlank(brand.getBrandId())) {
+            return false;
+        }
+        try {
+            JsonNode remoteAccs = SocialApiClient.listAccounts(props, brand.getBrandId());
+            JsonNode arr = remoteAccs.isArray() ? remoteAccs : remoteAccs.path("data");
+            if (!arr.isArray()) {
+                return false;
+            }
+            String targetPlatform = normalizeSocialApiPlatform(account.getPlatform());
+            for (JsonNode item : arr) {
+                String aid = StrUtil.trim(item.path("id").asText(""));
+                String plat = normalizeSocialApiPlatform(item.path("platform").asText(""));
+                String name = StrUtil.trim(item.path("name").asText(""));
+                String username = StrUtil.trim(item.path("username").asText(""));
+                boolean matched = aid.equals(localRemoteId)
+                        || (plat.equals(targetPlatform) && StrUtil.isNotBlank(account.getDisplayPhone())
+                        && (account.getDisplayPhone().equalsIgnoreCase(name)
+                        || account.getDisplayPhone().equalsIgnoreCase(username)));
+                if (matched && StrUtil.isNotBlank(aid)) {
+                    SocialApiClient.disconnect(props, aid);
+                    log.info("[disconnect][按品牌检索并断开 SocialAPI 账号 {} (brand={})]", aid, brand.getBrandId());
+                    return true;
+                }
+            }
+        } catch (Exception ex) {
+            log.warn("[disconnect][按品牌检索 SocialAPI 账号失败：{}]", ex.getMessage());
+        }
+        return false;
+    }
+
+    /** 清理当前租户品牌下「本地已解绑但 SocialAPI 侧仍处于 Connected」的残留孤儿账号 */
+    private void cleanupOrphanedRemoteAccounts(String brandId, String targetPlatform) {
+        if (StrUtil.isBlank(brandId)) {
+            return;
+        }
+        try {
+            JsonNode remoteAccs = SocialApiClient.listAccounts(props, brandId);
+            JsonNode arr = remoteAccs.isArray() ? remoteAccs : remoteAccs.path("data");
+            if (!arr.isArray()) {
+                return;
+            }
+            java.util.Set<String> localIds = new java.util.HashSet<>();
+            List<ChannelWaAccountDO> locals = accountMapper.selectList();
+            if (locals != null) {
+                for (ChannelWaAccountDO a : locals) {
+                    if (a.isSocialApi() && StrUtil.isNotBlank(a.getPhoneNumberId())) {
+                        localIds.add(a.getPhoneNumberId().trim());
+                    }
+                }
+            }
+            String normTarget = normalizeSocialApiPlatform(targetPlatform);
+            for (JsonNode item : arr) {
+                String aid = StrUtil.trim(item.path("id").asText(""));
+                String plat = normalizeSocialApiPlatform(item.path("platform").asText(""));
+                if (StrUtil.isBlank(aid) || !normTarget.equals(plat)) {
+                    continue;
+                }
+                if (!localIds.contains(aid)) {
+                    try {
+                        SocialApiClient.disconnect(props, aid);
+                        log.info("[startConnect][已自动清理 SocialAPI 残留孤儿账号 {} (brand={}, platform={})]",
+                                aid, brandId, plat);
+                    } catch (Exception ex) {
+                        log.warn("[startConnect][清理 SocialAPI 残留账号 {} 失败：{}]", aid, ex.getMessage());
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.warn("[startConnect][检查 SocialAPI 残留账号失败，继续授权流程：{}]", e.getMessage());
+        }
+    }
+
+    private static String normalizeSocialApiPlatform(String p) {
+        String s = StrUtil.trim(StrUtil.nullToEmpty(p)).toLowerCase();
+        if ("messenger".equals(s) || "fb".equals(s)) {
+            return "facebook";
+        }
+        return s;
     }
 
     /** 最近一条消息（补偿同步用，暂时不用） */
