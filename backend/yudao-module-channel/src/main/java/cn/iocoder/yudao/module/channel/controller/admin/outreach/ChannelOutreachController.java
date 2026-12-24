@@ -67,14 +67,14 @@ public class ChannelOutreachController {
     @Operation(summary = "批量查询客户触达进度与有效提醒（供客户列表展示）")
     @PreAuthorize("@ss.hasAnyPermissions('crm:customer:query', 'channel:wa-message:query')")
     public CommonResult<Map<Long, Map<String, Object>>> byCustomers(@RequestParam("customerIds") List<Long> customerIds) {
-        return success(outreachService.batchProgressByCustomers(customerIds));
+        return success(outreachService.batchProgressByCustomers(getLoginUserId(), customerIds));
     }
 
     @GetMapping("/plan/detail")
     @Operation(summary = "查询单个客户完整触达进度与 7 轮发送记录（供会话右侧与全景档案展示）")
     @PreAuthorize("@ss.hasAnyPermissions('crm:customer:query', 'channel:wa-message:query')")
     public CommonResult<Map<String, Object>> detail(@RequestParam("customerId") Long customerId) {
-        return success(outreachService.getCustomerOutreachDetail(customerId));
+        return success(outreachService.getCustomerOutreachDetail(getLoginUserId(), customerId));
     }
 
     @PostMapping("/plan/pause")
@@ -82,7 +82,7 @@ public class ChannelOutreachController {
     @PreAuthorize("@ss.hasAnyPermissions('crm:customer:update', 'channel:wa-message:send')")
     public CommonResult<Boolean> pause(@RequestParam("customerId") Long customerId,
                                        @RequestParam(value = "reason", required = false) String reason) {
-        outreachService.pausePlan(customerId, reason);
+        outreachService.pausePlan(getLoginUserId(), customerId, reason);
         return success(true);
     }
 
@@ -90,7 +90,7 @@ public class ChannelOutreachController {
     @Operation(summary = "恢复客户触达计划（自动跳过暂停期间过期节点）")
     @PreAuthorize("@ss.hasAnyPermissions('crm:customer:update', 'channel:wa-message:send')")
     public CommonResult<Boolean> resume(@RequestParam("customerId") Long customerId) {
-        outreachService.resumePlan(customerId);
+        outreachService.resumePlan(getLoginUserId(), customerId);
         return success(true);
     }
 
@@ -99,7 +99,7 @@ public class ChannelOutreachController {
     @PreAuthorize("@ss.hasAnyPermissions('crm:customer:update', 'channel:wa-message:send')")
     public CommonResult<Boolean> doNotContact(@RequestParam("customerId") Long customerId,
                                               @RequestParam(value = "reason", required = false) String reason) {
-        outreachService.markDoNotContact(customerId, reason);
+        outreachService.markDoNotContact(getLoginUserId(), customerId, reason);
         return success(true);
     }
 
@@ -140,7 +140,7 @@ public class ChannelOutreachController {
     @PreAuthorize("@ss.hasAnyPermissions('crm:customer:update', 'channel:wa-message:send')")
     public CommonResult<Boolean> skip(@RequestParam("taskId") Long taskId,
                                       @RequestParam(value = "reason", required = false) String reason) {
-        outreachService.skipTask(taskId, reason);
+        outreachService.skipTask(getLoginUserId(), taskId, reason);
         return success(true);
     }
 
@@ -149,7 +149,7 @@ public class ChannelOutreachController {
     @PreAuthorize("@ss.hasAnyPermissions('crm:customer:update', 'channel:wa-message:send')")
     public CommonResult<Boolean> defer(@RequestParam("taskId") Long taskId,
                                        @RequestParam(value = "days", defaultValue = "2") Integer days) {
-        outreachService.deferTask(taskId, days == null ? 2 : days);
+        outreachService.deferTask(getLoginUserId(), taskId, days == null ? 2 : days);
         return success(true);
     }
 

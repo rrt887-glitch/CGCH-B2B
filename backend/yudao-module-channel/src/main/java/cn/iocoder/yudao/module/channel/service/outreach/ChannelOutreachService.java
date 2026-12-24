@@ -75,7 +75,7 @@ public class ChannelOutreachService {
     @Resource
     private ChannelMailMessageMapper mailMessageMapper;
     @Resource
-    private ChannelMailAccountMapper mailAccountMapper;
+    private ChannelMailAccountMapper channelMailAccountMapper;
     @Resource
     private ChannelDashboardService channelDashboardService;
     @Resource
@@ -387,8 +387,30 @@ public class ChannelOutreachService {
                 .setStopReason("客户已有效回复"));
     }
 
+    /** 数据权限：当前登录人是否有权访问该客户（管理员/全公司，或客户负责人属于其数据范围；与看板 resolveScope 同口径） */
+    private void assertCustomerAccessible(Long userId, Long customerId) {
+        if (userId == null || customerId == null) {
+            return;
+        }
+        Scope scope = channelDashboardService.resolveScope(userId, null);
+        if (scope.isAll()) {
+            return;
+        }
+        CrmCustomerDO c = crmCustomerMapper.selectById(customerId);
+        if (c == null || c.getOwnerUserId() == null || !scope.getUserIds().contains(c.getOwnerUserId())) {
+            throw new ServiceException(403, "无权访问该客户的智能触达计划");
+        }
+    }
+
+    private void assertTaskAccessible(Long userId, ChannelOutreachTaskDO task) {
+        if (task != null) {
+            assertCustomerAccessible(userId, task.getCustomerId());
+        }
+    }
+
     /** 暂停 / 恢复 / 禁止触达 */
-    public void pausePlan(Long customerId, String reason) {
+    public void pausePlan(Long userId, Long customerId, String reason) {
+        assertCustomerAccessible(userId, customerId);
         ChannelOutreachPlanDO plan = planMapper.selectLatestByCustomer(customerId);
         if (plan == null) return;
         planMapper.updateById(new ChannelOutreachPlanDO().setId(plan.getId())
@@ -396,7 +418,8 @@ public class ChannelOutreachService {
                 .setStopReason(StrUtil.blankToDefault(reason, "业务员手动暂停")));
     }
 
-    public void resumePlan(Long customerId) {
+    public void resumePlan(Long userId, Long customerId) {
+        assertCustomerAccessible(userId, customerId);
         ChannelOutreachPlanDO plan = planMapper.selectLatestByCustomer(customerId);
         if (plan == null || ChannelOutreachPlanDO.STATUS_DO_NOT_CONTACT.equals(plan.getStatus())) {
             throw new ServiceException(400, "禁止触达的客户无法自动重启，请先解除禁联标记");
@@ -431,7 +454,8 @@ public class ChannelOutreachService {
         }
     }
 
-    public void markDoNotContact(Long customerId, String reason) {
+    public void markDoNotContact(Long userId, Long customerId, String reason) {
+        assertCustomerAccessible(userId, customerId);
         ChannelOutreachPlanDO plan = planMapper.selectLatestByCustomer(customerId);
         if (plan == null) return;
         for (ChannelOutreachTaskDO t : taskMapper.selectByPlanId(plan.getId())) {
@@ -501,7 +525,7 @@ public class ChannelOutreachService {
             if (conv != null) customerId = conv.getCustomerId();
         }
         if (customerId != null) {
-            markDoNotContact(customerId, "客户在" + channel + "渠道退订或拒绝联系");
+            markDoNotContact(null, customerId, "客户在" + channel + "渠道退订或拒绝联系");
         }
     }
 
@@ -535,11 +559,24 @@ public class ChannelOutreachService {
 
     // ==================== 3. 三处统一进度查询（管理客户 / 会话右侧 / 全景档案） ====================
 
-    public Map<Long, Map<String, Object>> batchProgressByCustomers(Collection<Long> customerIds) {
+    public Map<Long, Map<String, Object>> batchProgressByCustomers(Long loginUserId, Collection<Long> customerIds) {
         if (CollUtil.isEmpty(customerIds)) {
             return Map.of();
         }
         List<Long> ids = customerIds.stream().filter(Objects::nonNull).distinct().limit(200).toList();
+        // 数据权限：非全公司范围时，只返回负责人属于本人/下属/本部门的客户
+        if (loginUserId != null) {
+            Scope scope = channelDashboardService.resolveScope(loginUserId, null);
+            if (!scope.isAll()) {
+                Set<Long> visibleOwners = new HashSet<>(scope.getUserIds());
+                ids = crmCustomerMapper.selectByIds(ids).stream()
+                        .filter(c -> c.getOwnerUserId() != null && visibleOwners.contains(c.getOwnerUserId()))
+                        .map(CrmCustomerDO::getId).toList();
+                if (ids.isEmpty()) {
+                    return Map.of();
+                }
+            }
+        }
         List<ChannelOutreachPlanDO> plans = planMapper.selectListByCustomers(ids);
         Map<Long, ChannelOutreachPlanDO> latestPlan = new LinkedHashMap<>();
         for (ChannelOutreachPlanDO p : plans) {
@@ -577,7 +614,8 @@ public class ChannelOutreachService {
         return result;
     }
 
-    public Map<String, Object> getCustomerOutreachDetail(Long customerId) {
+    public Map<String, Object> getCustomerOutreachDetail(Long loginUserId, Long customerId) {
+        assertCustomerAccessible(loginUserId, customerId);
         CrmCustomerDO c = crmCustomerMapper.selectById(customerId);
         if (c == null) {
             throw new ServiceException(404, "客户不存在");
@@ -617,6 +655,7 @@ public class ChannelOutreachService {
         if (task == null) {
             throw new ServiceException(404, "触达任务不存在");
         }
+        assertTaskAccessible(userId, task);
         if (ChannelOutreachTaskDO.STATUS_SENT.equals(task.getStatus())
                 || ChannelOutreachTaskDO.STATUS_CANCELLED.equals(task.getStatus())
                 || ChannelOutreachTaskDO.STATUS_SKIPPED.equals(task.getStatus())) {
@@ -710,6 +749,7 @@ public class ChannelOutreachService {
             if (task == null) {
                 throw new ServiceException(404, "触达任务不存在");
             }
+            assertTaskAccessible(userId, task);
             if (ChannelOutreachTaskDO.STATUS_SENT.equals(task.getStatus())) {
                 throw new ServiceException(400, "该轮任务已发送成功，不可重复发送");
             }
@@ -737,10 +777,10 @@ public class ChannelOutreachService {
                     if (StrUtil.isBlank(c.getEmail())) {
                         throw new ServiceException(400, "该客户未填写邮箱，请切换其他渠道发送");
                     }
-                    ChannelMailAccountDO acc = mailAccountMapper.selectOne(new LambdaQueryWrapperX<ChannelMailAccountDO>()
+                    ChannelMailAccountDO acc = channelMailAccountMapper.selectOne(new LambdaQueryWrapperX<ChannelMailAccountDO>()
                             .eq(ChannelMailAccountDO::getUserId, userId).last("LIMIT 1"));
                     if (acc == null) {
-                        acc = mailAccountMapper.selectOne(new LambdaQueryWrapperX<ChannelMailAccountDO>().last("LIMIT 1"));
+                        acc = channelMailAccountMapper.selectOne(new LambdaQueryWrapperX<ChannelMailAccountDO>().last("LIMIT 1"));
                     }
                     if (acc == null) {
                         throw new ServiceException(400, "尚未配置企业发件邮箱，请先在渠道接入邮箱");
@@ -827,8 +867,9 @@ public class ChannelOutreachService {
         }
     }
 
-    public void skipTask(Long taskId, String reason) {
+    public void skipTask(Long userId, Long taskId, String reason) {
         ChannelOutreachTaskDO task = taskMapper.selectById(taskId);
+        assertTaskAccessible(userId, task);
         if (task == null || ChannelOutreachTaskDO.STATUS_SENT.equals(task.getStatus())
                 || ChannelOutreachTaskDO.STATUS_CANCELLED.equals(task.getStatus())) {
             return;
@@ -854,8 +895,9 @@ public class ChannelOutreachService {
         }
     }
 
-    public void deferTask(Long taskId, int deferDays) {
+    public void deferTask(Long userId, Long taskId, int deferDays) {
         ChannelOutreachTaskDO task = taskMapper.selectById(taskId);
+        assertTaskAccessible(userId, task);
         if (task == null || ChannelOutreachTaskDO.STATUS_SENT.equals(task.getStatus())
                 || ChannelOutreachTaskDO.STATUS_CANCELLED.equals(task.getStatus())
                 || ChannelOutreachTaskDO.STATUS_SKIPPED.equals(task.getStatus())) {

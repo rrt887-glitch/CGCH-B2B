@@ -3065,7 +3065,7 @@ jobs:
             for f in ctx/mysql/migrations/*.sql; do
               [ -f "$f" ] || continue
               case "$(basename "$f")" in
-                050-*|058-*|060-*|061-*|062-*|064-*|065-*|066-*|067-*|071-*) continue ;;
+                050-*|058-*|060-*|061-*|062-*|064-*|065-*|066-*|067-*) continue ;;
               esac
               echo "INSERT IGNORE INTO cgch_migration (name) VALUES ('$(basename "$f")');"
             done
@@ -3161,8 +3161,11 @@ jobs:
           curl -fsS -o /dev/null -D /tmp/h3.txt -H 'tenant-id: 1' http://127.0.0.1/admin-api/system/tenant/get-id-by-name?name=x || true
           grep -qi '^x-content-type-options: nosniff' /tmp/h3.txt || { echo "::error::接口响应缺少安全响应头"; cat /tmp/h3.txt; exit 1; }
           sudo bash -c 'cd /opt/cgch && docker compose exec -T mysql sh -c "mysql -uroot -p\$MYSQL_ROOT_PASSWORD -N ruoyi-vue-pro -e \"SELECT config FROM infra_file_config WHERE id=4\""' | grep -q '"domain": *"http://'
-          echo "--- 模拟老数据库：删掉 v3 新增字段并清除升级记录，验证升级脚本 ---"
+          echo "--- 全新安装必须包含智能触达 071 三张表 ---"
           dbq() { sudo bash -c 'cd /opt/cgch && docker compose exec -T mysql sh -c "mysql -uroot -p\$MYSQL_ROOT_PASSWORD -N ruoyi-vue-pro"' 2>/dev/null; }
+          ot=$(echo "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('channel_outreach_node','channel_outreach_plan','channel_outreach_task');" | dbq | tail -1)
+          [ "$ot" = "3" ] || { echo "::error title=全新安装缺少智能触达表::channel_outreach_* 仅 $ot 张（071 迁移应在新装执行）"; exit 1; }
+          echo "--- 模拟老数据库：删掉 v3 新增字段并清除升级记录，验证升级脚本 ---"
           dbq <<'SQL'
           ALTER TABLE channel_mail_message DROP COLUMN imap_uid_validity;
           DELETE FROM cgch_migration WHERE name = '045-mail-imap-uid-validity.sql';
