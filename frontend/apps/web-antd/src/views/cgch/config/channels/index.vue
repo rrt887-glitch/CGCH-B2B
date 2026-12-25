@@ -841,7 +841,7 @@ function primaryAction(
     return { key: 'poll', label: '立即同步' };
   if (
     r.wa?.authType === 'evolution' ||
-    (r.wa?.authType === 'oauth' &&
+    ((r.wa?.authType === 'oauth' || r.wa?.authType === 'socialapi') &&
       (r.wa.platform === 'messenger' || r.wa.platform === 'instagram'))
   )
     return { key: 'history', label: '同步聊天记录' };

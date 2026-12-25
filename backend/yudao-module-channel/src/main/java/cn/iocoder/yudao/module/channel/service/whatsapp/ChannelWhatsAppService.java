@@ -697,6 +697,9 @@ public class ChannelWhatsAppService {
             evolutionService.syncHistoryAsync(a);
             return -1;
         }
+        if (a.isSocialApi()) {
+            return socialApiService.syncAccountHistory(a);
+        }
         boolean ig = ChannelWaAccountDO.PLATFORM_INSTAGRAM.equals(a.getPlatform());
         if (!ig && !ChannelWaAccountDO.PLATFORM_MESSENGER.equals(a.getPlatform())) {
             throw exception(AI_LLM_FAIL, "这个账号不需要同步聊天记录");

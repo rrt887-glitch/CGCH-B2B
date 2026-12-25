@@ -191,7 +191,13 @@ public class SocialApiClient {
 
     /** 读某会话的消息 */
     public static JsonNode listMessages(ChannelSocialApiProperties cfg, String conversationId) {
-        return call(cfg, "GET", "/v1/inbox/conversations/" + conversationId + "/messages?limit=50", null);
+        return listMessages(cfg, null, conversationId);
+    }
+
+    /** 读某会话的消息（带上 account_id，兼容 SocialAPI 校验要求） */
+    public static JsonNode listMessages(ChannelSocialApiProperties cfg, String accountId, String conversationId) {
+        String query = StrUtil.isNotBlank(accountId) ? "?account_id=" + accountId + "&limit=30" : "?limit=30";
+        return call(cfg, "GET", "/v1/inbox/conversations/" + conversationId + "/messages" + query, null);
     }
 
     /** 校验 webhook 签名（v2：HMAC-SHA256(secret, timestamp + "." + rawBody)） */

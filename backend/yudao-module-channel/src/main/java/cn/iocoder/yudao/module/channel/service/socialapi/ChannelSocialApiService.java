@@ -81,6 +81,24 @@ public class ChannelSocialApiService {
     private cn.iocoder.yudao.module.channel.service.tenant.ChannelTenantGuard channelTenantGuard;
     @Resource
     private cn.iocoder.yudao.module.channel.service.file.ChannelFileHelper fileHelper;
+    @Resource
+    private cn.iocoder.yudao.module.channel.service.realtime.ChannelRealtimeService channelRealtimeService;
+
+    /** 独立守护线程池：收到 Facebook/IG 客户来信后延迟几秒异步补拉官方自动回复，绝不阻塞实时收信与推送 */
+    private final java.util.concurrent.ScheduledExecutorService echoSyncExecutor =
+            java.util.concurrent.Executors.newScheduledThreadPool(2, r -> {
+                Thread t = new Thread(r, "socialapi-echo-sync");
+                t.setDaemon(true);
+                return t;
+            });
+    /** 按会话防抖：同一会话 10 秒内连续来多条消息只补拉一次 */
+    private final java.util.concurrent.ConcurrentHashMap<Long, Long> lastEchoScheduleMs =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    @jakarta.annotation.PreDestroy
+    public void shutdownEchoSync() {
+        echoSyncExecutor.shutdown();
+    }
 
     public boolean enabled() {
         return props.ready();
@@ -623,8 +641,259 @@ public class ChannelSocialApiService {
             conversationMapper.updateById(upd);
             if (inbound) {
                 eventPublisher.publishEvent(new ChannelInboundEvent("whatsapp", conv.getId(), lastInserted.getId(), acc.getTenantId()));
+                // 延迟 6 秒异步补拉：同步 Facebook/IG 官方后台自动回复（不推 webhook 回显的消息），绝不影响当前实时同步
+                String remoteConvId = StrUtil.blankToDefault(conv.getProviderChatId(), conversationId);
+                if (StrUtil.isNotBlank(remoteConvId)) {
+                    scheduleEchoSync(acc.getTenantId(), acc.getId(), conv.getId(), remoteConvId);
+                }
+            } else {
+                // 外部在 Facebook 后台手动回复触发的 dm.sent 回显，实时通知前端刷新会话窗
+                channelRealtimeService.conversationChanged(conv.getId(), lastInserted.getId(), "out");
             }
         });
+    }
+
+    private void scheduleEchoSync(Long tenantId, Long accountId, Long convId, String remoteConvId) {
+        if (!props.ready() || tenantId == null || accountId == null || convId == null || StrUtil.isBlank(remoteConvId)) {
+            return;
+        }
+        long nowMs = System.currentTimeMillis();
+        Long prev = lastEchoScheduleMs.get(convId);
+        if (prev != null && (nowMs - prev) < 10_000L) {
+            return; // 10 秒防抖，避免客户连发多条消息重复拉取
+        }
+        if (lastEchoScheduleMs.size() > 5000) {
+            lastEchoScheduleMs.clear();
+        }
+        lastEchoScheduleMs.put(convId, nowMs);
+        echoSyncExecutor.schedule(() -> {
+            try {
+                if (!channelTenantGuard.isActive(tenantId)) {
+                    return;
+                }
+                TenantUtils.execute(tenantId, () -> {
+                    ChannelWaAccountDO acc = accountMapper.selectById(accountId);
+                    ChannelWaConversationDO conv = conversationMapper.selectById(convId);
+                    if (acc == null || conv == null || !acc.isSocialApi() || !Boolean.TRUE.equals(acc.getEnabled())) {
+                        return;
+                    }
+                    syncConversationMessages(acc, conv, true);
+                });
+            } catch (Exception e) {
+                log.debug("[scheduleEchoSync][延迟补拉会话 {} 失败（忽略，不影响实时同步）] {}", convId, e.getMessage());
+            }
+        }, 6, TimeUnit.SECONDS);
+    }
+
+    /** 渠道页「同步历史消息」：拉取该 SocialAPI 账号最近会话与消息（含 Facebook 官方自动回复与历史漏推） */
+    public int syncAccountHistory(ChannelWaAccountDO account) {
+        if (!props.ready() || account == null || !account.isSocialApi()
+                || ChannelWaAccountDO.PLATFORM_TIKTOK.equals(account.getPlatform())
+                || StrUtil.isBlank(account.getPhoneNumberId())) {
+            return 0;
+        }
+        int imported = 0;
+        try {
+            JsonNode r = SocialApiClient.listConversations(props, account.getPhoneNumberId());
+            JsonNode arr = r.isArray() ? r : (r.path("data").isArray() ? r.path("data") : r.path("conversations"));
+            if (!arr.isArray()) {
+                return 0;
+            }
+            int count = 0;
+            for (JsonNode c : arr) {
+                if (++count > 30) {
+                    break;
+                }
+                String remoteConvId = StrUtil.trim(c.path("id").asText(""));
+                if (StrUtil.isBlank(remoteConvId)) {
+                    continue;
+                }
+                ChannelWaConversationDO conv = conversationMapper
+                        .selectListByAccountIdAndProviderChatId(account.getId(), remoteConvId)
+                        .stream().findFirst().orElse(null);
+                if (conv == null) {
+                    JsonNode p = c.path("participant").isMissingNode() ? c.path("contact") : c.path("participant");
+                    String waId = StrUtil.blankToDefault(p.path("id").asText(""), "sapi_" + remoteConvId);
+                    String name = StrUtil.blankToDefault(p.path("name").asText(null), p.path("username").asText(null));
+                    conv = conversationMapper.selectByAccountIdAndWaId(account.getId(), waId);
+                    if (conv == null) {
+                        ChannelWaConversationDO row = ChannelWaConversationDO.builder()
+                                .accountId(account.getId())
+                                .platform(StrUtil.blankToDefault(account.getPlatform(), ChannelWaAccountDO.PLATFORM_MESSENGER))
+                                .waId(waId)
+                                .providerChatId(remoteConvId)
+                                .profileName(StrUtil.maxLength(name, 100))
+                                .unreadCount(0)
+                                .build();
+                        try {
+                            conversationMapper.insert(row);
+                            conv = row;
+                        } catch (Exception ignored) {
+                            conv = conversationMapper.selectByAccountIdAndWaId(account.getId(), waId);
+                        }
+                    } else if (StrUtil.isBlank(conv.getProviderChatId())) {
+                        conversationMapper.updateById(new ChannelWaConversationDO().setId(conv.getId())
+                                .setProviderChatId(remoteConvId));
+                        conv.setProviderChatId(remoteConvId);
+                    }
+                }
+                if (conv != null) {
+                    imported += syncConversationMessages(account, conv, false);
+                }
+            }
+        } catch (Exception e) {
+            log.warn("[syncAccountHistory][同步 SocialAPI 账号 {} 历史消息失败] {}", account.getId(), e.getMessage());
+            throw ServiceExceptionUtil.exception(AI_LLM_FAIL, "同步历史消息失败：" + e.getMessage());
+        }
+        return imported;
+    }
+
+    /** 拉取单个 SocialAPI 会话的最新消息并补录缺失的官方自动回复/历史记录（带完整去重，绝不重复插气泡） */
+    private int syncConversationMessages(ChannelWaAccountDO acc, ChannelWaConversationDO conv, boolean notifyRealtime) {
+        String remoteConvId = StrUtil.trim(conv.getProviderChatId());
+        if (StrUtil.isBlank(remoteConvId)) {
+            return 0;
+        }
+        JsonNode r = SocialApiClient.listMessages(props, acc.getPhoneNumberId(), remoteConvId);
+        JsonNode arr = r.isArray() ? r : (r.path("data").isArray() ? r.path("data") : r.path("messages"));
+        if (!arr.isArray() || arr.isEmpty()) {
+            return 0;
+        }
+        int added = 0;
+        List<ChannelWaMessageDO> recent = new java.util.ArrayList<>(messageMapper.selectRecent(conv.getId(), null, 30));
+        List<PendingMedia> pendingMedia = new java.util.ArrayList<>();
+        LocalDateTime latestTime = conv.getLastMessageTime();
+        String latestPreview = null;
+        Long lastNewMsgId = null;
+        int lastNewDir = ChannelWaMessageDO.DIRECTION_OUT;
+
+        for (JsonNode m : arr) {
+            String mid = StrUtil.blankToDefault(m.path("platform_id").asText(""), m.path("id").asText(""));
+            if (StrUtil.isNotBlank(mid) && messageMapper.selectByWaMessageId(acc.getId(), mid) != null) {
+                continue;
+            }
+            boolean outbound = isOutboundMessage(m, acc, conv);
+            // 延迟补拉场景只补录我方发出（官方自动回复/后台人工回复）的消息，不重复触发客户来信 AI 逻辑
+            if (notifyRealtime && !outbound) {
+                continue;
+            }
+            String text = extractText(m);
+            List<ParsedAttachment> atts = extractAttachments(m);
+            if (StrUtil.isBlank(text) && atts.isEmpty()) {
+                continue;
+            }
+            LocalDateTime msgTime = parseTime(StrUtil.blankToDefault(
+                    m.path("sent_at").asText(""),
+                    StrUtil.blankToDefault(m.path("received_at").asText(""), m.path("created_at").asText(""))));
+            if (msgTime == null) {
+                msgTime = LocalDateTime.now();
+            }
+            int dir = outbound ? ChannelWaMessageDO.DIRECTION_OUT : ChannelWaMessageDO.DIRECTION_IN;
+            // 同方向 + 同正文 + 3 分钟内去重，避免和本系统刚发出的消息重复
+            if (StrUtil.isNotBlank(text) && isDuplicateRecent(recent, dir, text.trim(), msgTime, mid)) {
+                continue;
+            }
+            String type = "text";
+            String fileUrl = null;
+            String fileName = null;
+            String mime = null;
+            ParsedAttachment firstAtt = atts.isEmpty() ? null : atts.get(0);
+            if (firstAtt != null) {
+                type = firstAtt.type();
+                fileUrl = StrUtil.emptyToNull(StrUtil.trim(firstAtt.url()));
+                fileName = firstAtt.fileName();
+                mime = firstAtt.mimeType();
+                if (StrUtil.isBlank(text) && StrUtil.isNotBlank(firstAtt.caption())) {
+                    text = firstAtt.caption();
+                }
+            }
+            ChannelWaMessageDO row = ChannelWaMessageDO.builder()
+                    .accountId(acc.getId())
+                    .conversationId(conv.getId())
+                    .direction(dir)
+                    .waMessageId(StrUtil.blankToDefault(StrUtil.maxLength(mid, 128), null))
+                    .type(type)
+                    .textBody(StrUtil.isBlank(text) ? null : StrUtil.maxLength(text, 4000))
+                    .fileUrl(fileUrl)
+                    .fileName(StrUtil.maxLength(fileName, 250))
+                    .mimeType(mime)
+                    .messageTime(msgTime)
+                    .status(ChannelWaMessageDO.STATUS_SENT)
+                    .build();
+            try {
+                messageMapper.insert(row);
+            } catch (org.springframework.dao.DuplicateKeyException ignored) {
+                continue;
+            }
+            if (firstAtt != null && StrUtil.isNotBlank(firstAtt.url())) {
+                pendingMedia.add(new PendingMedia(row.getId(), firstAtt));
+            }
+            recent.add(row);
+            added++;
+            lastNewMsgId = row.getId();
+            lastNewDir = dir;
+            if (latestTime == null || msgTime.isAfter(latestTime)) {
+                latestTime = msgTime;
+                latestPreview = buildPreview(text, type);
+            }
+        }
+        if (!pendingMedia.isEmpty()) {
+            scheduleMediaDownload(acc.getTenantId(), pendingMedia);
+        }
+        if (added > 0) {
+            if (latestPreview != null) {
+                conversationMapper.updateById(new ChannelWaConversationDO().setId(conv.getId())
+                        .setLastMessageTime(latestTime)
+                        .setLastMessagePreview(StrUtil.maxLength(latestPreview, 100)));
+            }
+            if (notifyRealtime && lastNewMsgId != null) {
+                channelRealtimeService.conversationChanged(conv.getId(), lastNewMsgId,
+                        lastNewDir == ChannelWaMessageDO.DIRECTION_OUT ? "out" : "in");
+            }
+        }
+        return added;
+    }
+
+    private boolean isDuplicateRecent(List<ChannelWaMessageDO> recent, int dir, String trimmedText,
+                                      LocalDateTime msgTime, String mid) {
+        for (ChannelWaMessageDO existing : recent) {
+            if (existing.getDirection() != null && existing.getDirection() == dir
+                    && existing.getTextBody() != null && existing.getTextBody().trim().equals(trimmedText)
+                    && existing.getMessageTime() != null
+                    && Math.abs(java.time.Duration.between(existing.getMessageTime(), msgTime).getSeconds()) <= 180) {
+                if (StrUtil.isNotBlank(mid)
+                        && (StrUtil.isBlank(existing.getWaMessageId())
+                        || existing.getWaMessageId().startsWith("sapi_out_"))) {
+                    messageMapper.updateById(new ChannelWaMessageDO()
+                            .setId(existing.getId())
+                            .setWaMessageId(StrUtil.maxLength(mid, 128)));
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isOutboundMessage(JsonNode m, ChannelWaAccountDO acc, ChannelWaConversationDO conv) {
+        String dir = StrUtil.trim(m.path("direction").asText("")).toLowerCase();
+        if ("outbound".equals(dir) || "out".equals(dir) || "sent".equals(dir)) {
+            return true;
+        }
+        if ("inbound".equals(dir) || "in".equals(dir) || "received".equals(dir)) {
+            return false;
+        }
+        if (m.path("is_echo").asBoolean(false) || m.path("from_me").asBoolean(false)) {
+            return true;
+        }
+        String senderType = StrUtil.trim(m.path("sender_type").asText("")).toLowerCase();
+        if ("page".equals(senderType) || "account".equals(senderType) || "agent".equals(senderType) || "bot".equals(senderType)) {
+            return true;
+        }
+        String authorId = StrUtil.trim(m.path("author").path("id").asText(""));
+        if (StrUtil.isNotBlank(authorId) && StrUtil.isNotBlank(conv.getWaId())) {
+            return !authorId.equals(conv.getWaId());
+        }
+        return false;
     }
 
     private record ParsedAttachment(String type, String url, String mimeType, String fileName, String caption) {}
