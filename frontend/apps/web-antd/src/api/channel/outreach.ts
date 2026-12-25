@@ -206,6 +206,15 @@ export function bootstrapOutreachPlans() {
   );
 }
 
+/** 为单个客户手动补建 7 轮触达计划（客户抽屉「暂无计划」时用） */
+export function ensureOutreachPlan(customerId: number) {
+  return requestClient.post<{
+    created: boolean;
+    planId?: number;
+    reason?: string;
+  }>('/channel/outreach/plan/ensure', undefined, { params: { customerId } });
+}
+
 export function getOutreachByCustomers(customerIds: number[]) {
   if (!customerIds.length) {
     return Promise.resolve({} as Record<string, OutreachCustomerProgress>);

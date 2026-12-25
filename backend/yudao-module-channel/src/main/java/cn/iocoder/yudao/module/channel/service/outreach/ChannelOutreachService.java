@@ -4,6 +4,7 @@ import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.iocoder.yudao.framework.common.exception.ServiceException;
 import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
+import cn.iocoder.yudao.framework.tenant.core.util.TenantUtils;
 import cn.iocoder.yudao.module.channel.controller.admin.dashboard.vo.ChannelDashboardRespVO.Scope;
 import cn.iocoder.yudao.module.channel.controller.admin.mail.vo.ChannelMailSendReqVO;
 import cn.iocoder.yudao.module.channel.controller.admin.whatsapp.vo.ChannelWaSendReqVO;
@@ -27,20 +28,30 @@ import cn.iocoder.yudao.module.channel.service.ai.LlmClient;
 import cn.iocoder.yudao.module.channel.service.dashboard.ChannelDashboardService;
 import cn.iocoder.yudao.module.channel.service.dashboard.DashboardSignalDetector;
 import cn.iocoder.yudao.module.channel.service.mail.ChannelMailService;
+import cn.iocoder.yudao.module.channel.service.notify.ChannelNotifyService;
+import cn.iocoder.yudao.module.channel.service.policy.ChannelSendPolicyService;
+import cn.iocoder.yudao.module.channel.service.tenant.ChannelTenantGuard;
 import cn.iocoder.yudao.module.channel.service.whatsapp.ChannelWhatsAppService;
 import cn.iocoder.yudao.module.crm.dal.dataobject.contract.CrmContractDO;
 import cn.iocoder.yudao.module.crm.dal.dataobject.customer.CrmCustomerDO;
+import cn.iocoder.yudao.module.crm.dal.dataobject.followup.CrmFollowUpRecordDO;
 import cn.iocoder.yudao.module.crm.dal.mysql.contract.CrmContractMapper;
 import cn.iocoder.yudao.module.crm.dal.mysql.customer.CrmCustomerMapper;
+import cn.iocoder.yudao.module.crm.dal.mysql.followup.CrmFollowUpRecordMapper;
+import cn.iocoder.yudao.module.crm.enums.common.CrmBizTypeEnum;
+import cn.iocoder.yudao.module.system.dal.dataobject.tenant.TenantDO;
+import cn.iocoder.yudao.module.system.service.tenant.TenantService;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.event.EventListener;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.Duration;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -86,6 +97,19 @@ public class ChannelOutreachService {
     private ChannelMailService channelMailService;
     @Autowired(required = false)
     private StringRedisTemplate stringRedisTemplate;
+    @Resource
+    private CrmFollowUpRecordMapper crmFollowUpRecordMapper;
+    @Resource
+    private ChannelSendPolicyService channelSendPolicyService;
+    @Resource
+    private ChannelNotifyService channelNotifyService;
+    @Resource
+    private ChannelTenantGuard channelTenantGuard;
+    @Resource
+    private TenantService tenantService;
+
+    /** 到期待办通知去重：tenant:user -> yyyy-MM-dd（每天每人一条） */
+    private final Map<String, String> outreachNotifiedDay = new java.util.concurrent.ConcurrentHashMap<>();
 
     // ==================== 1. 话术库 · 7 轮节点配置 ====================
 
@@ -159,6 +183,10 @@ public class ChannelOutreachService {
             req.setChannelScope("all");
         }
         if (StrUtil.isBlank(req.getExecMode())) {
+            req.setExecMode(ChannelOutreachNodeDO.EXEC_AI_ASSIST);
+        }
+        // 「全自动发送」已下线（当前没有自动发送调度），历史/非法值统一按「AI 起草 + 人工确认」保存
+        if (ChannelOutreachNodeDO.EXEC_AUTO.equals(req.getExecMode())) {
             req.setExecMode(ChannelOutreachNodeDO.EXEC_AI_ASSIST);
         }
         if (req.getEnabled() == null) {
@@ -492,6 +520,16 @@ public class ChannelOutreachService {
         }
     }
 
+    /** 发送成功事件监听（ChannelWhatsAppService / ChannelMailService 在消息落库后同步发布） */
+    @EventListener
+    public void onOutboundSentEvent(cn.iocoder.yudao.module.channel.service.event.ChannelOutboundSentEvent e) {
+        try {
+            onChannelOutboundSent(e.customerId(), e.channel(), e.conversationId(), e.sentAt());
+        } catch (Exception ex) {
+            log.warn("[onOutboundSentEvent][初始化智能触达计划失败] customerId={} err={}", e.customerId(), ex.getMessage(), ex);
+        }
+    }
+
     /**
      * 供 WhatsApp / 邮件发送成功时调用：若客户处于新询盘且尚未建立触达计划，自动以首次有效回复为起点建 7 轮计划。
      */
@@ -508,7 +546,10 @@ public class ChannelOutreachService {
             return;
         }
         LocalDateTime anchor = sentTime != null ? sentTime : LocalDateTime.now();
-        createPlanForCustomer(c, anchor, channel, conversationId, anchor, false);
+        ChannelOutreachPlanDO created = createPlanForCustomer(c, anchor, channel, conversationId, anchor, false);
+        if (created != null) {
+            log.info("[onChannelOutboundSent][自动建触达计划 planId={} customerId={} channel={}]", created.getId(), customerId, channel);
+        }
     }
 
     /**
@@ -646,6 +687,178 @@ public class ChannelOutreachService {
         resp.put("reminder", rv);
         resp.put("tasks", tasks);
         return resp;
+    }
+
+    // ==================== 3.5 兜底补建 / 到期通知 / 单客户补建（2026-12-25 联动增强） ====================
+
+    /** 手动为单个客户补建 7 轮触达计划（客户抽屉「暂无计划」时的按钮） */
+    public Map<String, Object> ensurePlanForCustomer(Long loginUserId, Long customerId) {
+        assertCustomerAccessible(loginUserId, customerId);
+        CrmCustomerDO c = crmCustomerMapper.selectById(customerId);
+        if (c == null) {
+            throw new ServiceException(404, "客户不存在");
+        }
+        if (planMapper.selectLatestByCustomer(customerId) != null) {
+            return Map.<String, Object>of("created", false, "reason", "该客户已有触达计划");
+        }
+        if (Boolean.TRUE.equals(c.getDealStatus()) || (c.getStage() != null && c.getStage() != 1 && c.getStage() != 7)) {
+            throw new ServiceException(400, "仅「新询盘 / 明确需求」且未成交的客户可建立 7 轮触达计划");
+        }
+        FirstReplyAnchor anchor = findFirstOutboundAnchor(customerId);
+        if (anchor == null) {
+            throw new ServiceException(400, "该客户还没有我方发出的首条消息，无法确定计时起点；先在会话里回复对方一条即可自动建立");
+        }
+        if (anchor.hasLaterCustomerReply()) {
+            throw new ServiceException(400, "客户已回复过，无需未回复触达计划");
+        }
+        LocalDateTime now = LocalDateTime.now();
+        ChannelOutreachPlanDO plan = createPlanForCustomer(c, anchor.firstReplyTime(), anchor.channel(),
+                anchor.conversationId(), now, true);
+        if (plan == null) {
+            throw new ServiceException(400, "触达节点未配置或已全部停用，请先在「话术库 → 智能触达话术（7 轮）」里开启节点");
+        }
+        return Map.<String, Object>of("created", true, "planId", plan.getId());
+    }
+
+    /** 定时兜底：给所有租户「首轮已回复、客户之后一直没回、还没有计划」的新询盘/明确需求客户补建 7 轮计划（过期节点跳过） */
+    public int ensurePlansForAllTenants() {
+        List<TenantDO> tenants = TenantUtils.executeIgnore(() -> tenantService.getTenantListByStatus(
+                cn.iocoder.yudao.framework.common.enums.CommonStatusEnum.ENABLE.getStatus()));
+        if (CollUtil.isEmpty(tenants)) {
+            return 0;
+        }
+        int created = 0;
+        for (TenantDO tenant : tenants) {
+            Long tenantId = tenant.getId();
+            if (tenantId == null || !channelTenantGuard.isActive(tenantId)) {
+                continue;
+            }
+            try {
+                Integer n = TenantUtils.execute(tenantId, () -> {
+                    List<CrmCustomerDO> customers = crmCustomerMapper.selectList(
+                            new LambdaQueryWrapperX<CrmCustomerDO>()
+                                    .in(CrmCustomerDO::getStage, List.of(1, 7))
+                                    .ne(CrmCustomerDO::getDealStatus, true)
+                                    .orderByDesc(CrmCustomerDO::getId)
+                                    .last("LIMIT 200"));
+                    return ensurePlansForCustomers(customers);
+                });
+                created += n == null ? 0 : n;
+            } catch (Exception ex) {
+                log.warn("[ensurePlansForAllTenants][租户 {} 补建触达计划失败] {}", tenantId, ex.getMessage());
+            }
+        }
+        return created;
+    }
+
+    private int ensurePlansForCustomers(List<CrmCustomerDO> customers) {
+        int created = 0;
+        LocalDateTime now = LocalDateTime.now();
+        for (CrmCustomerDO c : customers) {
+            if (planMapper.selectLatestByCustomer(c.getId()) != null) {
+                continue;
+            }
+            FirstReplyAnchor anchor = findFirstOutboundAnchor(c.getId());
+            if (anchor == null || anchor.hasLaterCustomerReply()) {
+                continue;
+            }
+            createPlanForCustomer(c, anchor.firstReplyTime(), anchor.channel(), anchor.conversationId(), now, true);
+            created++;
+        }
+        return created;
+    }
+
+    /** 定时：给有到期/逾期触达待办的负责人发站内通知（每天每人最多一条，避免刷屏） */
+    public void notifyDueTasks() {
+        LocalDateTime now = LocalDateTime.now();
+        List<ChannelOutreachTaskDO> due = TenantUtils.executeIgnore(() -> taskMapper.selectDueTasks(now, null));
+        if (CollUtil.isEmpty(due)) {
+            return;
+        }
+        Map<Long, List<ChannelOutreachTaskDO>> byTenant = due.stream()
+                .filter(t -> t.getTenantId() != null)
+                .collect(Collectors.groupingBy(ChannelOutreachTaskDO::getTenantId));
+        for (Map.Entry<Long, List<ChannelOutreachTaskDO>> e : byTenant.entrySet()) {
+            if (!channelTenantGuard.isActive(e.getKey())) {
+                continue;
+            }
+            try {
+                TenantUtils.execute(e.getKey(), () -> {
+                    notifyDueForTenant(e.getKey(), e.getValue(), now);
+                    return null;
+                });
+            } catch (Exception ex) {
+                log.warn("[notifyDueTasks][租户 {} 触达到期通知失败] {}", e.getKey(), ex.getMessage());
+            }
+        }
+    }
+
+    private void notifyDueForTenant(Long tenantId, List<ChannelOutreachTaskDO> tasks, LocalDateTime now) {
+        Set<Long> planIds = tasks.stream().map(ChannelOutreachTaskDO::getPlanId).filter(Objects::nonNull).collect(Collectors.toSet());
+        if (planIds.isEmpty()) {
+            return;
+        }
+        Map<Long, ChannelOutreachPlanDO> planMap = planMapper.selectByIds(planIds).stream()
+                .collect(Collectors.toMap(ChannelOutreachPlanDO::getId, p -> p, (a, b) -> a));
+        Set<Long> customerIds = tasks.stream().map(ChannelOutreachTaskDO::getCustomerId).filter(Objects::nonNull).collect(Collectors.toSet());
+        Map<Long, CrmCustomerDO> customerMap = customerIds.isEmpty() ? Map.of()
+                : crmCustomerMapper.selectByIds(customerIds).stream()
+                .collect(Collectors.toMap(CrmCustomerDO::getId, c -> c, (a, b) -> a));
+        Map<Long, int[]> counts = new LinkedHashMap<>();
+        for (ChannelOutreachTaskDO t : tasks) {
+            ChannelOutreachPlanDO plan = planMap.get(t.getPlanId());
+            if (plan == null || !ChannelOutreachPlanDO.STATUS_ACTIVE.equals(plan.getStatus())) {
+                continue;
+            }
+            CrmCustomerDO c = customerMap.get(t.getCustomerId());
+            if (c == null || isStageProgressed(c)) {
+                continue;
+            }
+            if (c.getContactNextTime() != null && c.getContactNextTime().isAfter(now)) {
+                continue; // 手动约定日期前暂缓，不打扰
+            }
+            Long owner = t.getOwnerUserId() != null ? t.getOwnerUserId() : c.getOwnerUserId();
+            if (owner == null) {
+                continue;
+            }
+            int[] cnt = counts.computeIfAbsent(owner, k -> new int[2]);
+            cnt[0]++;
+            if (t.getDueTime() != null && t.getDueTime().plusHours(OutreachTemplateRenderer.OVERDUE_GRACE_HOURS).isBefore(now)) {
+                cnt[1]++;
+            }
+        }
+        if (counts.isEmpty()) {
+            return;
+        }
+        String day = LocalDate.now().toString();
+        counts.forEach((owner, cnt) -> {
+            String key = tenantId + ":" + owner;
+            if (day.equals(outreachNotifiedDay.get(key))) {
+                return;
+            }
+            outreachNotifiedDay.put(key, day);
+            if (outreachNotifiedDay.size() > 5000) {
+                outreachNotifiedDay.entrySet().removeIf(en -> !day.equals(en.getValue()));
+            }
+            channelNotifyService.onOutreachDue(owner, cnt[0], cnt[1], "/v3/dashboard");
+        });
+    }
+
+    /** 触达发送成功后写入一条客户跟进记录（客户详情「跟进与聊天」里可见） */
+    private void recordOutreachFollowUp(Long customerId, Integer stepNo, String channel, String content) {
+        try {
+            Integer type = "mail".equalsIgnoreCase(channel) ? 6 : ("whatsapp".equalsIgnoreCase(channel) ? 5 : null);
+            String label = "mail".equalsIgnoreCase(channel) ? "邮件" : channel;
+            crmFollowUpRecordMapper.insert(new CrmFollowUpRecordDO()
+                    .setBizType(CrmBizTypeEnum.CRM_CUSTOMER.getType())
+                    .setBizId(customerId)
+                    .setType(type)
+                    .setContent(StrUtil.maxLength("【智能触达 · 第 " + (stepNo == null ? 1 : stepNo) + " 轮 · " + label + "】" + content, 1200))
+                    .setPicUrls(new ArrayList<>()).setFileUrls(new ArrayList<>())
+                    .setBusinessIds(new ArrayList<>()).setContactIds(new ArrayList<>()));
+        } catch (Exception ex) {
+            log.warn("[recordOutreachFollowUp][写跟进记录失败 customerId={} err={}]", customerId, ex.getMessage());
+        }
     }
 
     // ==================== 4. AI 个性化起草与安全发送（含幂等防重发） ====================
@@ -789,7 +1002,7 @@ public class ChannelOutreachService {
                             .setAccountId(acc.getId())
                             .setTo(List.of(c.getEmail().trim()))
                             .setSubject("Following up on your inquiry" + (StrUtil.isNotBlank(c.getDemandProduct()) ? " - " + c.getDemandProduct() : ""))
-                            .setText(content.trim());
+                            .setText(channelSendPolicyService.withFooter(content.trim()));
                     channelMailService.send(userId, req, "auto".equals(sendMode));
                 } else {
                     Long convId = task.getConversationId();
@@ -813,12 +1026,15 @@ public class ChannelOutreachService {
                 boolean isWindowClosed = errMsg.contains("24") || errMsg.contains("窗口")
                         || errMsg.contains("模板") || errMsg.contains("131047");
                 if (isWindowClosed) {
-                    String tip = "已超过 WhatsApp 24 小时会话窗口，请进入会话选择已审核模板或改用邮件发送";
+                    boolean metaIm = "messenger".equalsIgnoreCase(targetChannel) || "instagram".equalsIgnoreCase(targetChannel);
+                    String tip = metaIm
+                            ? "已超过 24 小时会话窗口（Meta 限制）：Messenger / Instagram 需客户先发来消息后才能回复，请改用邮件发送或等客户来信"
+                            : "已超过 WhatsApp 24 小时会话窗口，请进入会话选择已审核模板或改用邮件发送";
                     taskMapper.updateById(new ChannelOutreachTaskDO().setId(task.getId())
                             .setStatus(ChannelOutreachTaskDO.STATUS_DRAFT_READY)
                             .setDraftContent(content.trim())
                             .setFailReason(tip));
-                    return Map.of("taskId", task.getId(), "needTemplate", true, "reason", tip);
+                    return Map.of("taskId", task.getId(), "needTemplate", !("messenger".equalsIgnoreCase(targetChannel) || "instagram".equalsIgnoreCase(targetChannel)), "reason", tip);
                 }
                 taskMapper.updateById(new ChannelOutreachTaskDO().setId(task.getId())
                         .setStatus(ChannelOutreachTaskDO.STATUS_FAILED)
@@ -855,6 +1071,7 @@ public class ChannelOutreachService {
                 updPlan.setCurrentStep(nextTask.getStepNo()).setNextDueTime(nextTask.getDueTime());
             }
             planMapper.updateById(updPlan);
+            recordOutreachFollowUp(c.getId(), task.getStepNo(), targetChannel, content.trim());
             return Map.of("taskId", task.getId(), "completedSteps", completed, "nextDueTime",
                     nextTask == null || nextTask.getDueTime() == null ? "" : nextTask.getDueTime().toString());
         } finally {
@@ -942,7 +1159,8 @@ public class ChannelOutreachService {
         }).toList();
 
         // 2. 智能触达待办任务（仅限 active 计划；若客户阶段已推进则自动停发；手动约定日期前暂缓系统触达）
-        List<ChannelOutreachTaskDO> dueTasks = taskMapper.selectDueTasks(endOfToday, ownerIds);
+        // 只列「已到期」的任务（到期日当天 0 点就提前出现会让人误以为现在就该发），未到期的可在客户抽屉里提前起草发送
+        List<ChannelOutreachTaskDO> dueTasks = taskMapper.selectDueTasks(now, ownerIds);
         Set<Long> taskPlanIds = dueTasks.stream().map(ChannelOutreachTaskDO::getPlanId).filter(Objects::nonNull).collect(Collectors.toSet());
         Map<Long, ChannelOutreachPlanDO> planMap = taskPlanIds.isEmpty() ? Map.of()
                 : planMapper.selectByIds(taskPlanIds).stream()

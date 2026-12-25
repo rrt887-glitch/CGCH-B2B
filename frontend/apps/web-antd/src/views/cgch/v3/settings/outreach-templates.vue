@@ -61,7 +61,6 @@ const CHANNEL_OPTIONS = [
 const MODE_OPTIONS = [
   { label: 'AI 起草 + 人工确认（推荐）', value: 'ai_assist' },
   { label: '人工发送（仅提醒）', value: 'manual' },
-  { label: '全自动发送（满足风控与渠道窗口时）', value: 'auto' },
 ];
 
 const VARS = [
@@ -79,7 +78,6 @@ function fmtOffset(hours: number) {
 }
 
 function modeLabel(mode?: string) {
-  if (mode === 'auto') return '全自动';
   if (mode === 'manual') return '人工提醒';
   return 'AI 起草 + 人工确认';
 }

@@ -46,6 +46,8 @@ public class ChannelNotifyService {
     public static final String TYPE_REACTIVATE_REPLY = "reactivate_reply";
     /** 渠道账号掉线（账号被平台断开连接） */
     public static final String TYPE_ACCOUNT_OFFLINE = "account_offline";
+    /** 智能触达有到期 / 逾期待办 */
+    public static final String TYPE_OUTREACH_DUE = "outreach_due";
     /** 站内信模板编码前缀，对应 03-channel-seed.sql 中的模板 */
     public static final String TEMPLATE_PREFIX = "cgch_";
     /** 同一对象同类通知的最短间隔，避免客户连发消息时刷屏 */
@@ -96,6 +98,8 @@ public class ChannelNotifyService {
         TYPES.put(TYPE_REACTIVATE_REPLY, new String[]{"唤醒客户回复", "「{customer}」回复了客户唤醒「{task}」，请尽快跟进"});
         TYPES.put(TYPE_ACCOUNT_OFFLINE, new String[]{"渠道掉线",
                 "「{account}」的渠道连接已断开，暂时收不到新消息，请重新授权"});
+        TYPES.put(TYPE_OUTREACH_DUE, new String[]{"智能触达到期",
+                "你有 {dueCount} 条智能触达待办已到期（其中 {overdueCount} 条已逾期），请到今日工作台处理"});
     }
 
     // ==================== 发送 ====================
@@ -224,6 +228,15 @@ public class ChannelNotifyService {
         if (t != null) {
             send(TYPE_TAKEOVER, t.ownerUserId(), Map.of("customer", t.customer(), "minutes", minutes), t.link(), channel + ":" + refId);
         }
+    }
+
+    /** 智能触达有到期/逾期待办（每天每人最多一条，由 ChannelOutreachScheduler 触发） */
+    public void onOutreachDue(Long userId, int dueCount, int overdueCount, String link) {
+        if (userId == null || dueCount <= 0) {
+            return;
+        }
+        send(TYPE_OUTREACH_DUE, userId,
+                Map.<String, Object>of("dueCount", dueCount, "overdueCount", overdueCount), link, null);
     }
 
     /** 新询盘自动建了线索 */

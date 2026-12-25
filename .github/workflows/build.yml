@@ -3062,11 +3062,11 @@ jobs:
             echo "CREATE TABLE IF NOT EXISTS cgch_migration (name varchar(100) NOT NULL PRIMARY KEY, applied_at datetime NOT NULL DEFAULT CURRENT_TIMESTAMP);"
             # 注意：下面 case 列表是「不预标记、新装时由 cgch-migrate 真实执行」的迁移（别当成跳过列表！）
             # 列表里的迁移负责给新装/灾备重建补齐：socialapi brand 表(050)、OAuth2 弱配置(058)、
-            # 3 套预设角色与去重权限(059/063/068)、触达三张表(071) 等；删掉任一个都会让全新安装缺东西
+            # 3 套预设角色与去重权限(059/063/068)、触达三张表(071)、触达到期通知模板(072) 等；删掉任一个都会让全新安装缺东西
             for f in ctx/mysql/migrations/*.sql; do
               [ -f "$f" ] || continue
               case "$(basename "$f")" in
-                050-*|058-*|059-*|060-*|061-*|062-*|063-*|064-*|065-*|066-*|067-*|068-*|071-*) continue ;;
+                050-*|058-*|059-*|060-*|061-*|062-*|063-*|064-*|065-*|066-*|067-*|068-*|071-*|072-*) continue ;;
               esac
               echo "INSERT IGNORE INTO cgch_migration (name) VALUES ('$(basename "$f")');"
             done

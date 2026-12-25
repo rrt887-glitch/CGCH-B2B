@@ -40,7 +40,7 @@ public class ChannelAiInboundListener {
     private cn.iocoder.yudao.module.channel.service.policy.ChannelSendPolicyService channelSendPolicyService;
     @Resource
     private cn.iocoder.yudao.module.channel.service.notify.ChannelNotifyService channelNotifyService;
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @Resource
     private cn.iocoder.yudao.module.channel.service.outreach.ChannelOutreachService channelOutreachService;
 
     @Resource

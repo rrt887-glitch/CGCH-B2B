@@ -63,6 +63,13 @@ public class ChannelOutreachController {
         return success(outreachService.bootstrapExistingCustomers(getLoginUserId()));
     }
 
+    @PostMapping("/plan/ensure")
+    @Operation(summary = "为单个客户手动补建 7 轮触达计划（客户抽屉「暂无计划」时用）")
+    @PreAuthorize("@ss.hasAnyPermissions('crm:customer:query', 'channel:wa-message:query')")
+    public CommonResult<Map<String, Object>> ensure(@RequestParam("customerId") Long customerId) {
+        return success(outreachService.ensurePlanForCustomer(getLoginUserId(), customerId));
+    }
+
     @GetMapping("/plan/by-customers")
     @Operation(summary = "批量查询客户触达进度与有效提醒（供客户列表展示）")
     @PreAuthorize("@ss.hasAnyPermissions('crm:customer:query', 'channel:wa-message:query')")

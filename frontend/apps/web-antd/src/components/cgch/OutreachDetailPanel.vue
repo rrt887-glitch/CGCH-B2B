@@ -7,6 +7,7 @@ import { Button, message, Popconfirm, Spin, Tag, Textarea } from 'ant-design-vue
 
 import {
   deferOutreachTask,
+  ensureOutreachPlan,
   generateOutreachDraft,
   getOutreachDetail,
   markOutreachDoNotContact,
@@ -39,6 +40,7 @@ const expanded = ref(!props.compact);
 const busyTaskId = ref<number | null>(null);
 const editingTaskId = ref<number | null>(null);
 const draftText = ref('');
+const ensuring = ref(false);
 
 const activeTask = computed<OutreachTask | null>(() => {
   const list = detail.value?.tasks || [];
@@ -199,6 +201,25 @@ async function handleDoNotContact() {
     emit('updated');
   } catch (err: any) {
     message.error(err?.message || '操作失败');
+  }
+}
+
+async function handleEnsurePlan() {
+  if (!props.customerId || ensuring.value) return;
+  ensuring.value = true;
+  try {
+    const res = await ensureOutreachPlan(props.customerId);
+    if (res?.created) {
+      message.success('已建立 7 轮触达计划');
+    } else {
+      message.info(res?.reason || '该客户已有触达计划');
+    }
+    await load();
+    emit('updated');
+  } catch (err: any) {
+    message.error(err?.message || '建立触达计划失败');
+  } finally {
+    ensuring.value = false;
   }
 }
 
@@ -390,6 +411,11 @@ defineExpose({ reload: load });
 
       <div v-else class="mt-1.5 text-[12px] text-[#94a3b8]">
         暂无进行中的 7 轮触达计划（仅对「新询盘」阶段且我方首轮回复后未回复客户自动启用）。
+        <div class="mt-2">
+          <Button size="small" :loading="ensuring" @click="handleEnsurePlan">
+            为 TA 建立 7 轮触达计划
+          </Button>
+        </div>
       </div>
     </Spin>
   </div>

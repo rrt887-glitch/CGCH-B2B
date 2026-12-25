@@ -91,9 +91,6 @@ public class ChannelWhatsAppService {
     private ApplicationEventPublisher eventPublisher;
     @Resource
     private cn.iocoder.yudao.module.channel.framework.oauth.ChannelOAuthProperties channelOAuthProperties;
-    @org.springframework.context.annotation.Lazy
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    private cn.iocoder.yudao.module.channel.service.outreach.ChannelOutreachService channelOutreachService;
 
     @Resource
     @org.springframework.context.annotation.Lazy
@@ -1148,13 +1145,10 @@ public class ChannelWhatsAppService {
         conversationMapper.updateById(new ChannelWaConversationDO().setId(conv.getId())
                 .setLastMessageTime(now).setLastMessagePreview(preview(msg)));
         channelRealtimeService.conversationChanged(msg.getConversationId(), msg.getId(), "out");
-        if (channelOutreachService != null && conv.getCustomerId() != null && !ChannelWaConversationDO.isGroup(conv.getWaId())) {
-            try {
-                channelOutreachService.onChannelOutboundSent(
-                        conv.getCustomerId(), StrUtil.blankToDefault(a.getPlatform(), "whatsapp"), conv.getId(), now);
-            } catch (Exception ex) {
-                log.warn("[send][初始化智能触达计划失败] customerId={} err={}", conv.getCustomerId(), ex.getMessage());
-            }
+        if (conv.getCustomerId() != null && !ChannelWaConversationDO.isGroup(conv.getWaId())) {
+            // 发送成功后同步发布事件，由 ChannelOutreachService 监听并（必要时）自动建 7 轮触达计划
+            eventPublisher.publishEvent(new cn.iocoder.yudao.module.channel.service.event.ChannelOutboundSentEvent(
+                    conv.getCustomerId(), StrUtil.blankToDefault(a.getPlatform(), "whatsapp"), conv.getId(), now));
         }
         return BeanUtils.toBean(msg, ChannelWaMessageRespVO.class);
     }
@@ -1450,13 +1444,10 @@ public class ChannelWhatsAppService {
         conversationMapper.updateById(new ChannelWaConversationDO().setId(conv.getId())
                 .setLastMessageTime(now).setLastMessagePreview(preview(msg)));
         channelRealtimeService.conversationChanged(msg.getConversationId(), msg.getId(), "out");
-        if (channelOutreachService != null && conv.getCustomerId() != null && !ChannelWaConversationDO.isGroup(conv.getWaId())) {
-            try {
-                channelOutreachService.onChannelOutboundSent(
-                        conv.getCustomerId(), StrUtil.blankToDefault(a.getPlatform(), "whatsapp"), conv.getId(), now);
-            } catch (Exception ex) {
-                log.warn("[send][初始化智能触达计划失败] customerId={} err={}", conv.getCustomerId(), ex.getMessage());
-            }
+        if (conv.getCustomerId() != null && !ChannelWaConversationDO.isGroup(conv.getWaId())) {
+            // 发送成功后同步发布事件，由 ChannelOutreachService 监听并（必要时）自动建 7 轮触达计划
+            eventPublisher.publishEvent(new cn.iocoder.yudao.module.channel.service.event.ChannelOutboundSentEvent(
+                    conv.getCustomerId(), StrUtil.blankToDefault(a.getPlatform(), "whatsapp"), conv.getId(), now));
         }
         return BeanUtils.toBean(msg, ChannelWaMessageRespVO.class);
     }
@@ -1521,13 +1512,10 @@ public class ChannelWhatsAppService {
         conversationMapper.updateById(new ChannelWaConversationDO().setId(conv.getId())
                 .setLastMessageTime(now).setLastMessagePreview(preview(msg)));
         channelRealtimeService.conversationChanged(msg.getConversationId(), msg.getId(), "out");
-        if (channelOutreachService != null && conv.getCustomerId() != null && !ChannelWaConversationDO.isGroup(conv.getWaId())) {
-            try {
-                channelOutreachService.onChannelOutboundSent(
-                        conv.getCustomerId(), StrUtil.blankToDefault(a.getPlatform(), "whatsapp"), conv.getId(), now);
-            } catch (Exception ex) {
-                log.warn("[send][初始化智能触达计划失败] customerId={} err={}", conv.getCustomerId(), ex.getMessage());
-            }
+        if (conv.getCustomerId() != null && !ChannelWaConversationDO.isGroup(conv.getWaId())) {
+            // 发送成功后同步发布事件，由 ChannelOutreachService 监听并（必要时）自动建 7 轮触达计划
+            eventPublisher.publishEvent(new cn.iocoder.yudao.module.channel.service.event.ChannelOutboundSentEvent(
+                    conv.getCustomerId(), StrUtil.blankToDefault(a.getPlatform(), "whatsapp"), conv.getId(), now));
         }
         return BeanUtils.toBean(msg, ChannelWaMessageRespVO.class);
     }
