@@ -712,9 +712,12 @@ public class ChannelSocialApiService {
                         .selectListByAccountIdAndProviderChatId(account.getId(), remoteConvId)
                         .stream().findFirst().orElse(null);
                 if (conv == null) {
+                    // 会话列表是扁平字段 participant_id / participant_name（兼容嵌套 participant/contact 结构）
                     JsonNode p = c.path("participant").isMissingNode() ? c.path("contact") : c.path("participant");
-                    String waId = StrUtil.blankToDefault(p.path("id").asText(""), "sapi_" + remoteConvId);
-                    String name = StrUtil.blankToDefault(p.path("name").asText(null), p.path("username").asText(null));
+                    String waId = StrUtil.blankToDefault(c.path("participant_id").asText(""),
+                            StrUtil.blankToDefault(p.path("id").asText(""), "sapi_" + remoteConvId));
+                    String name = StrUtil.blankToDefault(c.path("participant_name").asText(null),
+                            StrUtil.blankToDefault(p.path("name").asText(null), p.path("username").asText(null)));
                     conv = conversationMapper.selectByAccountIdAndWaId(account.getId(), waId);
                     if (conv == null) {
                         ChannelWaConversationDO row = ChannelWaConversationDO.builder()
@@ -767,7 +770,11 @@ public class ChannelSocialApiService {
         Long lastNewMsgId = null;
         int lastNewDir = ChannelWaMessageDO.DIRECTION_OUT;
 
-        for (JsonNode m : arr) {
+        // SocialAPI 返回 newest-first；而本站消息列表按 id 排序（selectRecent），所以必须按时间正序插入，否则历史消息会倒序显示
+        java.util.List<JsonNode> ordered = new java.util.ArrayList<>();
+        arr.forEach(ordered::add);
+        java.util.Collections.reverse(ordered);
+        for (JsonNode m : ordered) {
             String mid = StrUtil.blankToDefault(m.path("platform_id").asText(""), m.path("id").asText(""));
             if (StrUtil.isNotBlank(mid) && messageMapper.selectByWaMessageId(acc.getId(), mid) != null) {
                 continue;
@@ -817,6 +824,7 @@ public class ChannelSocialApiService {
                     .fileUrl(fileUrl)
                     .fileName(StrUtil.maxLength(fileName, 250))
                     .mimeType(mime)
+                    .senderName(outbound ? null : m.path("sender_name").asText(null))
                     .messageTime(msgTime)
                     .status(ChannelWaMessageDO.STATUS_SENT)
                     .build();
@@ -875,11 +883,12 @@ public class ChannelSocialApiService {
     }
 
     private static boolean isOutboundMessage(JsonNode m, ChannelWaAccountDO acc, ChannelWaConversationDO conv) {
+        // SocialAPI 消息列表的 direction 取值是 incoming / outgoing（兼容 outbound/inbound 等写法）
         String dir = StrUtil.trim(m.path("direction").asText("")).toLowerCase();
-        if ("outbound".equals(dir) || "out".equals(dir) || "sent".equals(dir)) {
+        if ("outbound".equals(dir) || "out".equals(dir) || "sent".equals(dir) || "outgoing".equals(dir)) {
             return true;
         }
-        if ("inbound".equals(dir) || "in".equals(dir) || "received".equals(dir)) {
+        if ("inbound".equals(dir) || "in".equals(dir) || "received".equals(dir) || "incoming".equals(dir)) {
             return false;
         }
         if (m.path("is_echo").asBoolean(false) || m.path("from_me").asBoolean(false)) {
@@ -890,6 +899,9 @@ public class ChannelSocialApiService {
             return true;
         }
         String authorId = StrUtil.trim(m.path("author").path("id").asText(""));
+        if (StrUtil.isBlank(authorId)) {
+            authorId = StrUtil.trim(m.path("sender_id").asText("")); // 消息列表接口的发送者字段
+        }
         if (StrUtil.isNotBlank(authorId) && StrUtil.isNotBlank(conv.getWaId())) {
             return !authorId.equals(conv.getWaId());
         }
