@@ -361,6 +361,9 @@ onMounted(load);
                 <Tag :color="item.overdue ? 'red' : 'blue'" class="!mr-0">
                   第 {{ item.stepNo }} 轮 · {{ item.stepName }}
                 </Tag>
+                <Tag v-if="item.notDueYet" color="default" class="!mr-0">
+                  未到点
+                </Tag>
                 <span class="text-[11.5px] text-[#64748b]">
                   计划 {{ fmtTime(item.dueTime) }}
                 </span>
@@ -453,7 +456,7 @@ onMounted(load);
         v-else
         class="mt-4 rounded-xl bg-[#f8fafc] py-6 text-center text-[12.5px] text-[#94a3b8]"
       >
-        当前暂无到期需要触达的新询盘客户；如您有历史新询盘老客户，可点击右上角「同步老客户触达计划」一键启用。
+        当前没有今天到期或已逾期的待触达客户；如您有历史新询盘老客户，可点击右上角「同步老客户触达计划」一键启用。
       </div>
     </Spin>
   </section>

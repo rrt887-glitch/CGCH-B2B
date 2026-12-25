@@ -118,6 +118,8 @@ export interface OutreachTodayItem {
   purpose?: string;
   dueTime?: string;
   overdue: boolean;
+  /** 到期日当天但还没到点（今日工作台提前展示，可提前起草/发送） */
+  notDueYet?: boolean;
   status: string;
   channel?: string;
   conversationId?: number | null;

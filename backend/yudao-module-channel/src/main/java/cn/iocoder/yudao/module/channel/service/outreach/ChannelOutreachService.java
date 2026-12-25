@@ -1159,8 +1159,8 @@ public class ChannelOutreachService {
         }).toList();
 
         // 2. 智能触达待办任务（仅限 active 计划；若客户阶段已推进则自动停发；手动约定日期前暂缓系统触达）
-        // 只列「已到期」的任务（到期日当天 0 点就提前出现会让人误以为现在就该发），未到期的可在客户抽屉里提前起草发送
-        List<ChannelOutreachTaskDO> dueTasks = taskMapper.selectDueTasks(now, ownerIds);
+        // 列出「到期日当天及已逾期」的任务：当天 0 点起就能看到今天要发的（未到点标 notDueYet，方便趁窗口内提前起草发送）
+        List<ChannelOutreachTaskDO> dueTasks = taskMapper.selectDueTasks(endOfToday, ownerIds);
         Set<Long> taskPlanIds = dueTasks.stream().map(ChannelOutreachTaskDO::getPlanId).filter(Objects::nonNull).collect(Collectors.toSet());
         Map<Long, ChannelOutreachPlanDO> planMap = taskPlanIds.isEmpty() ? Map.of()
                 : planMapper.selectByIds(taskPlanIds).stream()
@@ -1192,6 +1192,7 @@ public class ChannelOutreachService {
             }
             boolean overdue = t.getDueTime() != null
                     && t.getDueTime().plusHours(OutreachTemplateRenderer.OVERDUE_GRACE_HOURS).isBefore(now);
+            boolean notDueYet = t.getDueTime() != null && t.getDueTime().isAfter(now);
             if (overdue) overdueCount++;
             stepCounts.merge(t.getStepNo() == null ? 1 : t.getStepNo(), 1L, Long::sum);
 
@@ -1213,6 +1214,7 @@ public class ChannelOutreachService {
             item.put("draftContent", t.getDraftContent());
             item.put("failReason", t.getFailReason());
             item.put("overdue", overdue);
+            item.put("notDueYet", notDueYet);
             item.put("hasManualReminder", manualCustomerIds.contains(c.getId()));
             systemItems.add(item);
         }
