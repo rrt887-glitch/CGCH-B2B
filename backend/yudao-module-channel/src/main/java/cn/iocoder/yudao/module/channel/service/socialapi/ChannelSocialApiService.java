@@ -54,6 +54,12 @@ public class ChannelSocialApiService {
             .connectTimeout(java.time.Duration.ofSeconds(5))
             .followRedirects(java.net.http.HttpClient.Redirect.NEVER)
             .build();
+    /** 媒体转存线程池：SocialAPI 要求 webhook 10 秒内返回 2xx（超时会重试），媒体下载不能卡在回调事务里 */
+    private static final java.util.concurrent.ExecutorService MEDIA_POOL = java.util.concurrent.Executors.newFixedThreadPool(2, r -> {
+        Thread t = new Thread(r, "socialapi-media");
+        t.setDaemon(true);
+        return t;
+    });
 
     @Resource
     private ChannelSocialApiProperties props;
@@ -546,14 +552,15 @@ public class ChannelSocialApiService {
             Long primaryFileSize = null;
             String primaryText = StrUtil.isNotBlank(text) ? text : StrUtil.nullToEmpty(fallbackLabel);
 
+            List<PendingMedia> pendingMedia = new java.util.ArrayList<>();
             if (!attachments.isEmpty()) {
                 ParsedAttachment first = attachments.get(0);
                 primaryType = first.type();
-                SavedMedia saved = persistAttachment(first);
-                primaryFileUrl = saved.url();
-                primaryFileName = saved.fileName();
-                primaryMime = saved.mimeType();
-                primaryFileSize = saved.fileSize();
+                // 先落库平台原始直链（页面立即可看），媒体由事务提交后的异步任务转存并回填本地地址。
+                // 不在 webhook 事务里同步下载：SocialAPI 要求 10 秒内返回 2xx，超时会重试并可能重复入库。
+                primaryFileUrl = StrUtil.emptyToNull(StrUtil.trim(first.url()));
+                primaryFileName = first.fileName();
+                primaryMime = first.mimeType();
                 if (StrUtil.isBlank(primaryText) && StrUtil.isNotBlank(first.caption())) {
                     primaryText = first.caption();
                 }
@@ -574,12 +581,14 @@ public class ChannelSocialApiService {
                     .status(ChannelWaMessageDO.STATUS_SENT)
                     .build();
             messageMapper.insert(msg);
+            if (!attachments.isEmpty() && isDownloadable(attachments.get(0).url())) {
+                pendingMedia.add(new PendingMedia(msg.getId(), attachments.get(0)));
+            }
 
             // 若单条消息含多个附件（如客户一次发多张产品图），为其余附件补插媒体消息，避免漏图
             ChannelWaMessageDO lastInserted = msg;
             for (int idx = 1; idx < attachments.size(); idx++) {
                 ParsedAttachment extra = attachments.get(idx);
-                SavedMedia extraSaved = persistAttachment(extra);
                 String extraMid = StrUtil.isNotBlank(platformId) ? StrUtil.maxLength(platformId, 120) + "#" + idx : null;
                 ChannelWaMessageDO extraMsg = ChannelWaMessageDO.builder()
                         .accountId(acc.getId()).conversationId(conv.getId())
@@ -587,17 +596,20 @@ public class ChannelSocialApiService {
                         .waMessageId(extraMid)
                         .type(extra.type())
                         .textBody(StrUtil.isBlank(extra.caption()) ? null : StrUtil.maxLength(extra.caption(), 4000))
-                        .fileUrl(extraSaved.url())
-                        .fileName(StrUtil.maxLength(extraSaved.fileName(), 250))
-                        .mimeType(extraSaved.mimeType())
-                        .fileSize(extraSaved.fileSize())
+                        .fileUrl(StrUtil.emptyToNull(StrUtil.trim(extra.url())))
+                        .fileName(StrUtil.maxLength(extra.fileName(), 250))
+                        .mimeType(extra.mimeType())
                         .senderName(authorName)
                         .messageTime(msgTime)
                         .status(ChannelWaMessageDO.STATUS_SENT)
                         .build();
                 messageMapper.insert(extraMsg);
+                if (isDownloadable(extra.url())) {
+                    pendingMedia.add(new PendingMedia(extraMsg.getId(), extra));
+                }
                 lastInserted = extraMsg;
             }
+            scheduleMediaDownload(acc.getTenantId(), pendingMedia);
 
             String previewText = buildPreview(primaryText, lastInserted.getType());
             ChannelWaConversationDO upd = new ChannelWaConversationDO().setId(conv.getId())
@@ -617,6 +629,55 @@ public class ChannelSocialApiService {
 
     private record ParsedAttachment(String type, String url, String mimeType, String fileName, String caption) {}
     private record SavedMedia(String url, String fileName, String mimeType, Long fileSize) {}
+    private record PendingMedia(Long msgId, ParsedAttachment att) {}
+
+    private static boolean isDownloadable(String url) {
+        String u = StrUtil.trim(url);
+        return StrUtil.isNotBlank(u) && (u.startsWith("http://") || u.startsWith("https://"));
+    }
+
+    /**
+     * 事务提交后异步下载媒体并回填本地地址（防止平台直链过期打不开）。
+     * 先返回 200 再处理是 SocialAPI 官方要求：超时会重试；失败则保留平台直链（与原先回退逻辑一致）。
+     */
+    private void scheduleMediaDownload(Long tenantId, List<PendingMedia> pending) {
+        if (pending == null || pending.isEmpty()) {
+            return;
+        }
+        Runnable submit = () -> MEDIA_POOL.execute(() -> {
+            try {
+                TenantUtils.execute(tenantId, () -> {
+                    for (PendingMedia pm : pending) {
+                        try {
+                            SavedMedia saved = persistAttachment(pm.att());
+                            if (StrUtil.isNotBlank(saved.url()) && !saved.url().equals(pm.att().url())) {
+                                messageMapper.updateById(new ChannelWaMessageDO().setId(pm.msgId())
+                                        .setFileUrl(saved.url())
+                                        .setFileName(StrUtil.maxLength(saved.fileName(), 250))
+                                        .setMimeType(saved.mimeType())
+                                        .setFileSize(saved.fileSize()));
+                            }
+                        } catch (Exception e) {
+                            log.debug("[scheduleMediaDownload][消息 {} 下载失败，保留直链] {}", pm.msgId(), e.getMessage());
+                        }
+                    }
+                });
+            } catch (Exception e) {
+                log.warn("[scheduleMediaDownload][tenant={} 异步转存失败] {}", tenantId, e.getMessage());
+            }
+        });
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            submit.run();
+                        }
+                    });
+        } else {
+            submit.run();
+        }
+    }
 
     private static String extractText(JsonNode d) {
         String t = d.path("content").path("text").asText("");
@@ -741,9 +802,31 @@ public class ChannelSocialApiService {
             java.net.http.HttpRequest req = java.net.http.HttpRequest.newBuilder(uri)
                     .timeout(java.time.Duration.ofSeconds(8))
                     .GET().build();
-            java.net.http.HttpResponse<byte[]> resp = MEDIA_HTTP.send(req, java.net.http.HttpResponse.BodyHandlers.ofByteArray());
-            if (resp.statusCode() >= 200 && resp.statusCode() < 300 && resp.body() != null
-                    && resp.body().length > 0 && resp.body().length <= 15 * 1024 * 1024) {
+            java.net.http.HttpResponse<java.io.InputStream> resp = MEDIA_HTTP.send(req,
+                    java.net.http.HttpResponse.BodyHandlers.ofInputStream());
+            // 流式读取并限制 15MB，避免先把超大响应整个读进内存再判断
+            byte[] downloaded = null;
+            if (resp.statusCode() >= 200 && resp.statusCode() < 300 && resp.body() != null) {
+                try (java.io.InputStream in = resp.body()) {
+                    java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+                    byte[] buf = new byte[8192];
+                    int n;
+                    int total = 0;
+                    boolean tooBig = false;
+                    while ((n = in.read(buf)) > 0) {
+                        total += n;
+                        if (total > 15 * 1024 * 1024) {
+                            tooBig = true;
+                            break;
+                        }
+                        bos.write(buf, 0, n);
+                    }
+                    if (!tooBig && total > 0) {
+                        downloaded = bos.toByteArray();
+                    }
+                }
+            }
+            if (downloaded != null) {
                 String mime = StrUtil.blankToDefault(att.mimeType(),
                         resp.headers().firstValue("Content-Type").orElse("application/octet-stream"));
                 int semi = mime.indexOf(';');
@@ -757,8 +840,8 @@ public class ChannelSocialApiService {
                         : mime.contains("ogg") ? ".ogg"
                         : mime.contains("pdf") ? ".pdf" : ".bin";
                 String fname = StrUtil.blankToDefault(att.fileName(), att.type() + ext);
-                String localUrl = fileHelper.save(resp.body(), fname, "socialapi", mime);
-                return new SavedMedia(localUrl, fname, mime, (long) resp.body().length);
+                String localUrl = fileHelper.save(downloaded, fname, "socialapi", mime);
+                return new SavedMedia(localUrl, fname, mime, (long) downloaded.length);
             }
         } catch (Exception e) {
             log.debug("[persistAttachment][下载 SocialAPI 媒体失败，回退直链] url={} err={}", url, e.getMessage());
