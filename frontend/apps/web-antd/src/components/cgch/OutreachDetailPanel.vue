@@ -5,6 +5,8 @@ import { computed, ref, watch } from 'vue';
 
 import { Button, message, Popconfirm, Spin, Tag, Textarea } from 'ant-design-vue';
 
+import { fmtDateTime } from '#/utils/datetime';
+
 import {
   deferOutreachTask,
   ensureOutreachPlan,
@@ -79,9 +81,8 @@ watch(
   { immediate: true },
 );
 
-function fmtTime(t?: string | null) {
-  if (!t) return '—';
-  return t.replace('T', ' ').slice(5, 16);
+function fmtTime(t?: unknown) {
+  return fmtDateTime(t, 'MM-DD HH:mm', '—');
 }
 
 function statusMeta(status: string): { label: string; color: string } {

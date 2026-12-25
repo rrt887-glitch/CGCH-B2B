@@ -3978,11 +3978,19 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                       v-if="
                         it.m.type !== 'lottieStickerMessage' &&
                         it.m.type !== 'contacts' &&
-                        it.m.type !== 'location'
+                        it.m.type !== 'location' &&
+                        (it.m.textBody || (!MEDIA_LABEL[it.m.type] && !it.m.fileUrl && !it.m.templateName))
                       "
                       class="whitespace-pre-wrap break-words"
                     >
-                      {{ it.m.textBody }}
+                      <template v-if="it.m.textBody">{{ it.m.textBody }}</template>
+                      <span
+                        v-else
+                        class="text-[12.5px] italic"
+                        :class="it.m.direction === 2 ? 'text-white/75' : 'text-[#8E8E93]'"
+                      >
+                        [非文本消息（图片/贴纸/语音或分享），请在原平台查看]
+                      </span>
                     </div>
                     <div
                       v-if="translations[it.m.id]"
@@ -5042,15 +5050,17 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
           </div>
         </div>
 
+        <!-- 7 轮智能触达进度（所有已关联 CRM 客户均展示：有计划显示进度条，无计划显示暂无进行中） -->
+        <div v-if="current.customerId" class="mb-2.5">
+          <OutreachDetailPanel
+            compact
+            :customer-id="current.customerId"
+            @fill-draft="(s) => { text = s; }"
+          />
+        </div>
+
         <!-- 客户档案 iOS Inset Grouped 信息卡（关联客户时置顶展示核心业务信息） -->
         <template v-if="current.customerId && customerStage !== undefined">
-          <div class="mb-2.5">
-            <OutreachDetailPanel
-              compact
-              :customer-id="current.customerId"
-              @fill-draft="(s) => { text = s; }"
-            />
-          </div>
           <div class="im-info-group">
             <div v-if="customer?.countryCode" class="im-info-row">
               <span class="im-info-label">国家与时区</span>

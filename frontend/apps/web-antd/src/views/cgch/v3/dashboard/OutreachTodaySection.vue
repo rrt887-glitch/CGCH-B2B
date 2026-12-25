@@ -9,6 +9,8 @@ import { useRouter } from 'vue-router';
 
 import { Button, message, Spin, Tag, Textarea } from 'ant-design-vue';
 
+import { fmtDateTime } from '#/utils/datetime';
+
 import {
   batchGenerateOutreachDraft,
   bootstrapOutreachPlans,
@@ -74,9 +76,8 @@ async function load() {
   }
 }
 
-function fmtTime(t?: string | null) {
-  if (!t) return '—';
-  return t.replace('T', ' ').slice(5, 16);
+function fmtTime(t?: unknown) {
+  return fmtDateTime(t, 'MM-DD HH:mm', '—');
 }
 
 async function handleBootstrap() {

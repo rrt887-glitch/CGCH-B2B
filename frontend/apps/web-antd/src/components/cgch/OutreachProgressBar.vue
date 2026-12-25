@@ -5,6 +5,8 @@ import { computed } from 'vue';
 
 import { Popover } from 'ant-design-vue';
 
+import { fmtDateTime } from '#/utils/datetime';
+
 const props = withDefaults(
   defineProps<{
     progress?: OutreachProgress | null;
@@ -53,10 +55,7 @@ const statusLabel = (s: string) => {
   return map[s] || s;
 };
 
-const fmtTime = (t?: string | null) => {
-  if (!t) return '—';
-  return t.replace('T', ' ').slice(5, 16);
-};
+const fmtTime = (t?: unknown) => fmtDateTime(t, 'MM-DD HH:mm', '—');
 </script>
 
 <template>

@@ -63,6 +63,7 @@ import {
   type OutreachCustomerProgress,
 } from '#/api/channel/outreach';
 import OutreachProgressBar from '#/components/cgch/OutreachProgressBar.vue';
+import { fmtDateTime } from '#/utils/datetime';
 import { getTagList } from '#/api/crm/cgch';
 import { getCluePage } from '#/api/crm/clue';
 import {
@@ -3351,9 +3352,11 @@ onBeforeUnmount(() => {
                       >
                         智能触达 ·
                         {{
-                          outreachMap[record.id]!.reminder!.primaryTime!
-                            .replace('T', ' ')
-                            .slice(5, 10)
+                          fmtDateTime(
+                            outreachMap[record.id]!.reminder!.primaryTime,
+                            'MM-DD',
+                            '',
+                          )
                         }}
                       </span>
                       <span v-else>设跟进提醒</span>

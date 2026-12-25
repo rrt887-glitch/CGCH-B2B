@@ -8,7 +8,6 @@ import { IconifyIcon } from '@vben/icons';
 import { useUserStore } from '@vben/stores';
 
 import {
-  Button,
   Empty,
   Input,
   message,
@@ -233,24 +232,24 @@ defineExpose({ reload: loadCases });
 </script>
 
 <template>
-  <section class="bo-card mt-4">
-    <div class="bo-card__head">
-      <div>
-        <h3>成交案例分享</h3>
-        <span>AI 自动读取成交客户的聊天、邮件与订单复盘生成（自动脱敏），供团队复用与 AI 长期学习</span>
+  <section class="mt-4 rounded-2xl border border-[#e5e7eb] bg-white p-5">
+    <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+      <div class="min-w-0">
+        <h3 class="m-0 text-[16px] font-bold tracking-tight text-[#1D1D1F]">
+          成交案例分享
+        </h3>
+        <p class="m-0 mt-1 text-[12px] text-[#64748B]">
+          AI 自动读取成交客户的聊天、邮件与订单复盘生成（自动脱敏），供团队复用与 AI 长期学习
+        </p>
       </div>
-      <Button
-        type="primary"
-        size="small"
-        shape="round"
-        class="!border-[#7C3AED] !bg-[#7C3AED]"
+      <button
+        type="button"
+        class="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border-0 bg-[#7C3AED] px-3.5 text-[12.5px] font-medium whitespace-nowrap text-white shadow-xs transition hover:bg-[#6D28D9]"
         @click="openGenerateModal"
       >
-        <span class="inline-flex items-center gap-1">
-          <IconifyIcon icon="lucide:sparkles" class="size-3.5" />
-          <span>AI 生成案例</span>
-        </span>
-      </Button>
+        <IconifyIcon icon="lucide:sparkles" class="size-3.5 shrink-0" />
+        <span>AI 生成案例</span>
+      </button>
     </div>
 
     <Spin :spinning="loading">

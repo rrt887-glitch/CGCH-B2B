@@ -50,6 +50,10 @@ public class ChannelSocialApiService {
 
     private static final String STATE_KEY = "cgch:socialapi:state:";
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final java.net.http.HttpClient MEDIA_HTTP = java.net.http.HttpClient.newBuilder()
+            .connectTimeout(java.time.Duration.ofSeconds(5))
+            .followRedirects(java.net.http.HttpClient.Redirect.NEVER)
+            .build();
 
     @Resource
     private ChannelSocialApiProperties props;
@@ -69,6 +73,8 @@ public class ChannelSocialApiService {
     private TenantService tenantService;
     @Resource
     private cn.iocoder.yudao.module.channel.service.tenant.ChannelTenantGuard channelTenantGuard;
+    @Resource
+    private cn.iocoder.yudao.module.channel.service.file.ChannelFileHelper fileHelper;
 
     public boolean enabled() {
         return props.ready();
@@ -456,11 +462,21 @@ public class ChannelSocialApiService {
         }
         String platformId = d.path("platform_id").asText("");
         String conversationId = d.path("conversation_id").asText("");
-        String text = d.path("content").path("text").asText("");
+        String text = extractText(d);
+        List<ParsedAttachment> attachments = extractAttachments(d);
         JsonNode author = d.path("author");
         String authorId = StrUtil.blankToDefault(author.path("id").asText(""), "unknown");
         String authorName = StrUtil.blankToDefault(author.path("name").asText(null), author.path("username").asText(null));
         LocalDateTime time = parseTime(d.path("received_at").asText(""));
+
+        // 兜底：既无正文也无有效附件时（如表情赞、贴纸、广告卡片、分享等），生成可读提示，避免前端渲染空白气泡
+        final String fallbackLabel = (StrUtil.isBlank(text) && attachments.isEmpty())
+                ? buildNonTextFallback(d)
+                : null;
+        if (fallbackLabel != null) {
+            log.info("[ingest][SocialAPI 非文本消息无正文/附件，降级展示] account={} conv={} label={} rawKeys={}",
+                    accountId, conversationId, fallbackLabel, d.toString().length() > 300 ? d.toString().substring(0, 300) : d.toString());
+        }
 
         if (!channelTenantGuard.isActive(acc.getTenantId())) {
             return; // 租户已停用或已到期，忽略外部消息推送
@@ -523,29 +539,231 @@ public class ChannelSocialApiService {
                     }
                 }
             }
+            String primaryType = "text";
+            String primaryFileUrl = null;
+            String primaryFileName = null;
+            String primaryMime = null;
+            Long primaryFileSize = null;
+            String primaryText = StrUtil.isNotBlank(text) ? text : StrUtil.nullToEmpty(fallbackLabel);
+
+            if (!attachments.isEmpty()) {
+                ParsedAttachment first = attachments.get(0);
+                primaryType = first.type();
+                SavedMedia saved = persistAttachment(first);
+                primaryFileUrl = saved.url();
+                primaryFileName = saved.fileName();
+                primaryMime = saved.mimeType();
+                primaryFileSize = saved.fileSize();
+                if (StrUtil.isBlank(primaryText) && StrUtil.isNotBlank(first.caption())) {
+                    primaryText = first.caption();
+                }
+            }
+
             ChannelWaMessageDO msg = ChannelWaMessageDO.builder()
                     .accountId(acc.getId()).conversationId(conv.getId())
                     .direction(inbound ? ChannelWaMessageDO.DIRECTION_IN : ChannelWaMessageDO.DIRECTION_OUT)
                     .waMessageId(StrUtil.blankToDefault(platformId, null))
-                    .type("text").textBody(StrUtil.maxLength(text, 4000))
+                    .type(primaryType)
+                    .textBody(StrUtil.isBlank(primaryText) ? null : StrUtil.maxLength(primaryText, 4000))
+                    .fileUrl(primaryFileUrl)
+                    .fileName(StrUtil.maxLength(primaryFileName, 250))
+                    .mimeType(primaryMime)
+                    .fileSize(primaryFileSize)
                     .senderName(authorName)
                     .messageTime(msgTime)
                     .status(ChannelWaMessageDO.STATUS_SENT)
                     .build();
             messageMapper.insert(msg);
+
+            // 若单条消息含多个附件（如客户一次发多张产品图），为其余附件补插媒体消息，避免漏图
+            ChannelWaMessageDO lastInserted = msg;
+            for (int idx = 1; idx < attachments.size(); idx++) {
+                ParsedAttachment extra = attachments.get(idx);
+                SavedMedia extraSaved = persistAttachment(extra);
+                String extraMid = StrUtil.isNotBlank(platformId) ? StrUtil.maxLength(platformId, 120) + "#" + idx : null;
+                ChannelWaMessageDO extraMsg = ChannelWaMessageDO.builder()
+                        .accountId(acc.getId()).conversationId(conv.getId())
+                        .direction(inbound ? ChannelWaMessageDO.DIRECTION_IN : ChannelWaMessageDO.DIRECTION_OUT)
+                        .waMessageId(extraMid)
+                        .type(extra.type())
+                        .textBody(StrUtil.isBlank(extra.caption()) ? null : StrUtil.maxLength(extra.caption(), 4000))
+                        .fileUrl(extraSaved.url())
+                        .fileName(StrUtil.maxLength(extraSaved.fileName(), 250))
+                        .mimeType(extraSaved.mimeType())
+                        .fileSize(extraSaved.fileSize())
+                        .senderName(authorName)
+                        .messageTime(msgTime)
+                        .status(ChannelWaMessageDO.STATUS_SENT)
+                        .build();
+                messageMapper.insert(extraMsg);
+                lastInserted = extraMsg;
+            }
+
+            String previewText = buildPreview(primaryText, lastInserted.getType());
             ChannelWaConversationDO upd = new ChannelWaConversationDO().setId(conv.getId())
-                    .setLastMessageTime(msg.getMessageTime())
-                    .setLastMessagePreview(StrUtil.maxLength(text, 100))
+                    .setLastMessageTime(lastInserted.getMessageTime())
+                    .setLastMessagePreview(StrUtil.maxLength(previewText, 100))
                     .setProviderChatId(StrUtil.blankToDefault(conv.getProviderChatId(), conversationId));
             if (inbound) {
-                upd.setLastInboundTime(msg.getMessageTime())
+                upd.setLastInboundTime(lastInserted.getMessageTime())
                         .setUnreadCount((conv.getUnreadCount() == null ? 0 : conv.getUnreadCount()) + 1);
             }
             conversationMapper.updateById(upd);
             if (inbound) {
-                eventPublisher.publishEvent(new ChannelInboundEvent("whatsapp", conv.getId(), msg.getId(), acc.getTenantId()));
+                eventPublisher.publishEvent(new ChannelInboundEvent("whatsapp", conv.getId(), lastInserted.getId(), acc.getTenantId()));
             }
         });
+    }
+
+    private record ParsedAttachment(String type, String url, String mimeType, String fileName, String caption) {}
+    private record SavedMedia(String url, String fileName, String mimeType, Long fileSize) {}
+
+    private static String extractText(JsonNode d) {
+        String t = d.path("content").path("text").asText("");
+        if (StrUtil.isBlank(t)) t = d.path("text").asText("");
+        if (StrUtil.isBlank(t)) t = d.path("content").path("caption").asText("");
+        if (StrUtil.isBlank(t)) t = d.path("content").path("body").asText("");
+        if (StrUtil.isBlank(t)) t = d.path("raw_payload").path("message").path("text").asText("");
+        return StrUtil.nullToEmpty(t);
+    }
+
+    private static List<ParsedAttachment> extractAttachments(JsonNode d) {
+        List<ParsedAttachment> out = new java.util.ArrayList<>();
+        JsonNode[] candidates = new JsonNode[]{
+                d.path("attachments"),
+                d.path("content").path("attachments"),
+                d.path("content").path("media"),
+                d.path("metadata").path("attachments"),
+                d.path("raw_payload").path("message").path("attachments")
+        };
+        JsonNode arr = null;
+        for (JsonNode c : candidates) {
+            if (c != null && c.isArray() && !c.isEmpty()) {
+                arr = c;
+                break;
+            }
+        }
+        if (arr == null) {
+            // 兼容单对象 media_url / url
+            String singleUrl = StrUtil.blankToDefault(d.path("content").path("url").asText(""),
+                    d.path("content").path("media_url").asText(""));
+            if (StrUtil.isNotBlank(singleUrl)) {
+                String t = normalizeMediaType(d.path("content").path("type").asText(""), "", singleUrl);
+                out.add(new ParsedAttachment(t, singleUrl, "", "", ""));
+            }
+            return out;
+        }
+        for (JsonNode item : arr) {
+            String rawType = StrUtil.blankToDefault(item.path("type").asText(""), item.path("media_type").asText(""));
+            String url = StrUtil.blankToDefault(item.path("url").asText(""),
+                    StrUtil.blankToDefault(item.path("media_url").asText(""),
+                            StrUtil.blankToDefault(item.path("file_url").asText(""),
+                                    item.path("payload").path("url").asText(""))));
+            String mime = StrUtil.blankToDefault(item.path("mime_type").asText(""), item.path("content_type").asText(""));
+            String name = StrUtil.blankToDefault(item.path("name").asText(""),
+                    StrUtil.blankToDefault(item.path("filename").asText(""), item.path("title").asText("")));
+            String title = item.path("title").asText("");
+            if (StrUtil.isBlank(url) && StrUtil.isBlank(title)) {
+                continue;
+            }
+            String normType = normalizeMediaType(rawType, mime, url);
+            String caption = StrUtil.isBlank(url) && StrUtil.isNotBlank(title) ? "[分享] " + title : "";
+            out.add(new ParsedAttachment(normType, url, mime, name, caption));
+        }
+        return out;
+    }
+
+    private static String normalizeMediaType(String rawType, String mime, String url) {
+        String rt = StrUtil.trim(StrUtil.nullToEmpty(rawType)).toLowerCase();
+        if (rt.contains("sticker")) return "sticker";
+        if (rt.contains("image") || rt.contains("photo") || rt.contains("picture")) return "image";
+        if (rt.contains("video") || rt.contains("reel")) return "video";
+        if (rt.contains("audio") || rt.contains("voice")) return "audio";
+        if (rt.contains("file") || rt.contains("document") || rt.contains("pdf")) return "document";
+        String m = StrUtil.trim(StrUtil.nullToEmpty(mime)).toLowerCase();
+        if (m.startsWith("image/")) return "image";
+        if (m.startsWith("video/")) return "video";
+        if (m.startsWith("audio/")) return "audio";
+        String u = StrUtil.trim(StrUtil.nullToEmpty(url)).toLowerCase();
+        if (u.contains(".jpg") || u.contains(".jpeg") || u.contains(".png") || u.contains(".webp") || u.contains(".gif")) {
+            return "image";
+        }
+        if (u.contains(".mp4") || u.contains(".mov")) return "video";
+        if (u.contains(".mp3") || u.contains(".ogg") || u.contains(".m4a") || u.contains(".wav")) return "audio";
+        return StrUtil.isNotBlank(url) ? "document" : "text";
+    }
+
+    private static String buildNonTextFallback(JsonNode d) {
+        String ct = StrUtil.trim(StrUtil.blankToDefault(d.path("content").path("type").asText(""),
+                StrUtil.blankToDefault(d.path("type").asText(""), d.path("metadata").path("type").asText("")))).toLowerCase();
+        if (ct.contains("image") || ct.contains("photo")) return "[图片]";
+        if (ct.contains("video") || ct.contains("reel")) return "[视频]";
+        if (ct.contains("audio") || ct.contains("voice")) return "[语音消息]";
+        if (ct.contains("sticker")) return "[贴纸]";
+        if (ct.contains("story")) return "[动态/快拍互动]";
+        if (ct.contains("share") || ct.contains("post") || ct.contains("ad")) return "[分享/广告卡片]";
+        if (ct.contains("like") || ct.contains("reaction")) return "[表情点赞]";
+        return "[非文本消息（图片/贴纸/语音或分享），请在 Facebook/Instagram 查看]";
+    }
+
+    private static String buildPreview(String text, String type) {
+        if (StrUtil.isNotBlank(text)) {
+            return text;
+        }
+        return switch (StrUtil.nullToEmpty(type)) {
+            case "image" -> "[图片]";
+            case "video" -> "[视频]";
+            case "audio" -> "[语音]";
+            case "sticker" -> "[贴纸]";
+            case "document" -> "[文件]";
+            default -> "[新消息]";
+        };
+    }
+
+    /** 将 SocialAPI 回调中的临时媒体链接下载并持久化到本地存储，防止平台链接过期打不开 */
+    private SavedMedia persistAttachment(ParsedAttachment att) {
+        String url = StrUtil.trim(att.url());
+        if (StrUtil.isBlank(url) || (!url.startsWith("http://") && !url.startsWith("https://"))) {
+            return new SavedMedia(StrUtil.emptyToNull(url), att.fileName(), att.mimeType(), null);
+        }
+        try {
+            java.net.URI uri = java.net.URI.create(url);
+            String host = uri.getHost();
+            if (StrUtil.isBlank(host)) {
+                return new SavedMedia(url, att.fileName(), att.mimeType(), null);
+            }
+            for (java.net.InetAddress addr : java.net.InetAddress.getAllByName(host)) {
+                if (addr.isLoopbackAddress() || addr.isAnyLocalAddress()
+                        || addr.isLinkLocalAddress() || addr.isSiteLocalAddress()) {
+                    return new SavedMedia(null, att.fileName(), att.mimeType(), null);
+                }
+            }
+            java.net.http.HttpRequest req = java.net.http.HttpRequest.newBuilder(uri)
+                    .timeout(java.time.Duration.ofSeconds(8))
+                    .GET().build();
+            java.net.http.HttpResponse<byte[]> resp = MEDIA_HTTP.send(req, java.net.http.HttpResponse.BodyHandlers.ofByteArray());
+            if (resp.statusCode() >= 200 && resp.statusCode() < 300 && resp.body() != null
+                    && resp.body().length > 0 && resp.body().length <= 15 * 1024 * 1024) {
+                String mime = StrUtil.blankToDefault(att.mimeType(),
+                        resp.headers().firstValue("Content-Type").orElse("application/octet-stream"));
+                int semi = mime.indexOf(';');
+                if (semi > 0) mime = mime.substring(0, semi).trim();
+                String ext = mime.contains("png") ? ".png"
+                        : mime.contains("webp") ? ".webp"
+                        : mime.contains("gif") ? ".gif"
+                        : mime.contains("jpeg") || mime.contains("jpg") ? ".jpg"
+                        : mime.contains("mp4") ? ".mp4"
+                        : mime.contains("mpeg") || mime.contains("mp3") ? ".mp3"
+                        : mime.contains("ogg") ? ".ogg"
+                        : mime.contains("pdf") ? ".pdf" : ".bin";
+                String fname = StrUtil.blankToDefault(att.fileName(), att.type() + ext);
+                String localUrl = fileHelper.save(resp.body(), fname, "socialapi", mime);
+                return new SavedMedia(localUrl, fname, mime, (long) resp.body().length);
+            }
+        } catch (Exception e) {
+            log.debug("[persistAttachment][下载 SocialAPI 媒体失败，回退直链] url={} err={}", url, e.getMessage());
+        }
+        return new SavedMedia(url, att.fileName(), att.mimeType(), null);
     }
 
     private static LocalDateTime parseTime(String iso) {
