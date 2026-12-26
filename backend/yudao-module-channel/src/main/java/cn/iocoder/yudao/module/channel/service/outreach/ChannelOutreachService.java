@@ -555,6 +555,89 @@ public class ChannelOutreachService {
         return closed;
     }
 
+    /**
+     * 旧数据迁移：部署前按 7 轮逻辑建的「受限渠道」计划（totalSteps>1）→ 关掉旧计划并作废剩余任务；
+     * 若 24h 窗口还开着且还排得下，则按方案 B 重建为 1 条「窗口内提醒」（窗口已关则交给 expire 收尾）。
+     */
+    private boolean migrateLegacyWindowPlan(ChannelOutreachPlanDO plan, LocalDateTime now) {
+        if (plan == null || plan.getConversationId() == null) {
+            return false;
+        }
+        Integer total = plan.getTotalSteps();
+        if (total == null || total <= 1) {
+            return false; // 已经是新的窗口内提醒计划
+        }
+        String ch = StrUtil.nullToEmpty(plan.getChannel()).toLowerCase();
+        if (!("messenger".equals(ch) || "instagram".equals(ch) || "whatsapp".equals(ch))) {
+            return false;
+        }
+        LocalDateTime winEnd = channelWindowEnd(plan.getConversationId());
+        if (winEnd == null || LocalDateTime.MIN.equals(winEnd) || !winEnd.isAfter(now)) {
+            return false; // 不是受限渠道 / 窗口已关（交给 expireClosedWindowPlan）
+        }
+        CrmCustomerDO c = crmCustomerMapper.selectById(plan.getCustomerId());
+        if (c == null) {
+            return false;
+        }
+        List<ChannelOutreachTaskDO> tasks = taskMapper.selectByPlanId(plan.getId());
+        for (ChannelOutreachTaskDO t : tasks) {
+            if (ChannelOutreachTaskDO.STATUS_PENDING.equals(t.getStatus())
+                    || ChannelOutreachTaskDO.STATUS_DRAFT_READY.equals(t.getStatus())
+                    || ChannelOutreachTaskDO.STATUS_FAILED.equals(t.getStatus())) {
+                taskMapper.updateById(new ChannelOutreachTaskDO().setId(t.getId())
+                        .setStatus(ChannelOutreachTaskDO.STATUS_SKIPPED)
+                        .setFailReason("已按新策略改为窗口内提醒（旧 7 轮计划作废）"));
+            }
+        }
+        planMapper.updateById(new ChannelOutreachPlanDO().setId(plan.getId())
+                .setStatus(ChannelOutreachPlanDO.STATUS_COMPLETED_DORMANT)
+                .setDormant(true)
+                .setStopReason("受限渠道已切换为窗口内提醒策略，旧 7 轮计划作废"));
+        createPlanForCustomer(c, plan.getAnchorTime(), plan.getChannel(), plan.getConversationId(), now, true);
+        return true;
+    }
+
+    private int migrateLegacyWindowPlansForTenant(LocalDateTime now) {
+        List<ChannelOutreachPlanDO> plans = planMapper.selectActiveByOwners(null);
+        if (CollUtil.isEmpty(plans)) {
+            return 0;
+        }
+        int n = 0;
+        for (ChannelOutreachPlanDO plan : plans) {
+            try {
+                if (migrateLegacyWindowPlan(plan, now)) {
+                    n++;
+                }
+            } catch (Exception ex) {
+                log.warn("[migrateLegacyWindowPlan][计划 {} 迁移失败] {}", plan.getId(), ex.getMessage());
+            }
+        }
+        return n;
+    }
+
+    /** 定时兜底：把旧 7 轮受限渠道计划迁移为窗口内提醒（部署前的历史数据） */
+    public int migrateLegacyWindowPlansForAllTenants() {
+        List<TenantDO> tenants = TenantUtils.executeIgnore(() -> tenantService.getTenantListByStatus(
+                cn.iocoder.yudao.framework.common.enums.CommonStatusEnum.ENABLE.getStatus()));
+        if (CollUtil.isEmpty(tenants)) {
+            return 0;
+        }
+        int migrated = 0;
+        for (TenantDO tenant : tenants) {
+            Long tenantId = tenant.getId();
+            if (tenantId == null || !channelTenantGuard.isActive(tenantId)) {
+                continue;
+            }
+            try {
+                Integer n = TenantUtils.execute(tenantId, () -> migrateLegacyWindowPlansForTenant(LocalDateTime.now()));
+                migrated += n == null ? 0 : n;
+            } catch (Exception ex) {
+                log.warn("[migrateLegacyWindowPlans][租户 {} 迁移失败] {}", tenantId, ex.getMessage());
+            }
+        }
+        return migrated;
+    }
+
     /** 收到客户有效回复时立即停止当前触达计划并完成 7 天回复归因 */
     @Transactional(rollbackFor = Exception.class)
     public void onCustomerInboundReply(Long customerId, String subject, String body, LocalDateTime replyTime) {
@@ -1331,6 +1414,13 @@ public class ChannelOutreachService {
         Collection<Long> ownerIds = scope.isAll() ? null : (scope.getUserIds().isEmpty() ? List.of(-1L) : scope.getUserIds());
         LocalDateTime now = LocalDateTime.now();
         LocalDateTime endOfToday = now.toLocalDate().plusDays(1).atStartOfDay();
+
+        // 旧数据迁移：部署前按 7 轮逻辑建的受限渠道计划 → 转为窗口内提醒（幂等，无则跳过）
+        try {
+            migrateLegacyWindowPlansForTenant(now);
+        } catch (Exception ex) {
+            log.warn("[getTodayWorkbench][迁移旧受限渠道计划失败] {}", ex.getMessage());
+        }
 
         // 1. 手动跟进提醒（绝对优先展示）
         com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<CrmCustomerDO> mq = new LambdaQueryWrapperX<CrmCustomerDO>()

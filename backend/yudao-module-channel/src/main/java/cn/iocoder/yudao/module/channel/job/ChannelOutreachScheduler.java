@@ -30,6 +30,14 @@ public class ChannelOutreachScheduler {
             log.warn("[run][智能触达兜底补建计划失败] {}", e.getMessage());
         }
         try {
+            int migrated = channelOutreachService.migrateLegacyWindowPlansForAllTenants();
+            if (migrated > 0) {
+                log.info("[run][旧 7 轮受限渠道计划迁移为窗口内提醒 {} 个]", migrated);
+            }
+        } catch (Exception e) {
+            log.warn("[run][迁移旧受限渠道计划失败] {}", e.getMessage());
+        }
+        try {
             int closed = channelOutreachService.expireClosedWindowRemindersForAllTenants();
             if (closed > 0) {
                 log.info("[run][收尾窗口已关闭的渠道提醒 {} 个]", closed);
