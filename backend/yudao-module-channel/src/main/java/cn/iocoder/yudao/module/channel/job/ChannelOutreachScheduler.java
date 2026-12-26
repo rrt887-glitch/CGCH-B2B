@@ -30,6 +30,14 @@ public class ChannelOutreachScheduler {
             log.warn("[run][智能触达兜底补建计划失败] {}", e.getMessage());
         }
         try {
+            int closed = channelOutreachService.expireClosedWindowRemindersForAllTenants();
+            if (closed > 0) {
+                log.info("[run][收尾窗口已关闭的渠道提醒 {} 个]", closed);
+            }
+        } catch (Exception e) {
+            log.warn("[run][收尾窗口已关闭的渠道提醒失败] {}", e.getMessage());
+        }
+        try {
             channelOutreachService.notifyDueTasks();
         } catch (Exception e) {
             log.warn("[run][智能触达到期通知失败] {}", e.getMessage());

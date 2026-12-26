@@ -14,6 +14,7 @@ import cn.iocoder.yudao.module.channel.dal.dataobject.mail.ChannelMailMessageDO;
 import cn.iocoder.yudao.module.channel.dal.dataobject.outreach.ChannelOutreachNodeDO;
 import cn.iocoder.yudao.module.channel.dal.dataobject.outreach.ChannelOutreachPlanDO;
 import cn.iocoder.yudao.module.channel.dal.dataobject.outreach.ChannelOutreachTaskDO;
+import cn.iocoder.yudao.module.channel.dal.dataobject.whatsapp.ChannelWaAccountDO;
 import cn.iocoder.yudao.module.channel.dal.dataobject.whatsapp.ChannelWaConversationDO;
 import cn.iocoder.yudao.module.channel.dal.dataobject.whatsapp.ChannelWaMessageDO;
 import cn.iocoder.yudao.module.channel.dal.mysql.mail.ChannelMailAccountMapper;
@@ -21,6 +22,7 @@ import cn.iocoder.yudao.module.channel.dal.mysql.mail.ChannelMailMessageMapper;
 import cn.iocoder.yudao.module.channel.dal.mysql.outreach.ChannelOutreachNodeMapper;
 import cn.iocoder.yudao.module.channel.dal.mysql.outreach.ChannelOutreachPlanMapper;
 import cn.iocoder.yudao.module.channel.dal.mysql.outreach.ChannelOutreachTaskMapper;
+import cn.iocoder.yudao.module.channel.dal.mysql.whatsapp.ChannelWaAccountMapper;
 import cn.iocoder.yudao.module.channel.dal.mysql.whatsapp.ChannelWaConversationMapper;
 import cn.iocoder.yudao.module.channel.dal.mysql.whatsapp.ChannelWaMessageMapper;
 import cn.iocoder.yudao.module.channel.service.ai.ChannelAiService;
@@ -81,6 +83,8 @@ public class ChannelOutreachService {
     private CrmContractMapper crmContractMapper;
     @Resource
     private ChannelWaConversationMapper waConversationMapper;
+    @Resource
+    private ChannelWaAccountMapper channelWaAccountMapper;
     @Resource
     private ChannelWaMessageMapper waMessageMapper;
     @Resource
@@ -248,8 +252,11 @@ public class ChannelOutreachService {
                 skipped++;
                 continue;
             }
-            createPlanForCustomer(c, anchor.firstReplyTime(), anchor.channel(), anchor.conversationId(), now, true);
-            created++;
+            if (createPlanForCustomer(c, anchor.firstReplyTime(), anchor.channel(), anchor.conversationId(), now, true) != null) {
+                created++;
+            } else {
+                skipped++;
+            }
         }
         return Map.of("created", created, "skipped", skipped);
     }
@@ -313,12 +320,21 @@ public class ChannelOutreachService {
                 || ChannelOutreachPlanDO.STATUS_DO_NOT_CONTACT.equals(existing.getStatus()))) {
             return existing;
         }
+        LocalDateTime ref = now == null ? LocalDateTime.now() : now;
+        // 方案B：有 24h 会话窗口的渠道（Messenger / Instagram / WhatsApp 官方号）不再排 7 轮，
+        // 只在「窗口关闭前」排 1 次提醒；窗口已关/来不及则不建，等客户来信后再触发。
+        if (channelWindowEnd(conversationId) != null) {
+            LocalDateTime windowDue = windowReminderDue(conversationId, anchorTime, ref);
+            if (windowDue == null) {
+                return null;
+            }
+            return createWindowReminderPlan(c, anchorTime, channel, conversationId, windowDue);
+        }
         List<ChannelOutreachNodeDO> nodes = listNodes(ChannelOutreachNodeDO.STRATEGY_NEW_INQUIRY_NO_REPLY)
                 .stream().filter(n -> Boolean.TRUE.equals(n.getEnabled())).toList();
         if (nodes.isEmpty()) {
             return null;
         }
-        LocalDateTime ref = now == null ? LocalDateTime.now() : now;
         ChannelOutreachPlanDO plan = ChannelOutreachPlanDO.builder()
                 .customerId(c.getId())
                 .ownerUserId(c.getOwnerUserId())
@@ -372,6 +388,171 @@ public class ChannelOutreachService {
         }
         planMapper.updateById(plan);
         return plan;
+    }
+
+    // ==================== 2.5 渠道 24h 窗口感知（方案B：受限渠道只在窗口内提醒 1 次） ====================
+
+    /** 渠道 24h 会话窗口小时数（Messenger / Instagram / WhatsApp 官方号等；Evolution 扫码号 / 官网 IM / 邮件不受限） */
+    private static final int CHANNEL_WINDOW_HOURS = 24;
+    /** 受限渠道的窗口内提醒提前量：在窗口关闭前 2 小时提醒 */
+    private static final int WINDOW_REMIND_BEFORE_HOURS = 2;
+
+    /**
+     * 渠道 24h 会话窗口的关闭时间。
+     * 返回 null：不受窗口限制（官网 IM / 视频评论 / Evolution 扫码号 / 邮件等）。
+     * 返回 LocalDateTime.MIN：是受限渠道，但会话没有客户来信时间（窗口已关，无法发送）。
+     */
+    private LocalDateTime channelWindowEnd(Long conversationId) {
+        if (conversationId == null) {
+            return null;
+        }
+        ChannelWaConversationDO conv = waConversationMapper.selectById(conversationId);
+        if (conv == null) {
+            return null;
+        }
+        if (conv.isWeb() || cn.iocoder.yudao.module.channel.service.social.ChannelSocialService.isSocial(conv.getPlatform())) {
+            return null; // 官网 IM、视频评论没有 24h 窗口
+        }
+        ChannelWaAccountDO acc = channelWaAccountMapper.selectById(conv.getAccountId());
+        if (acc == null || acc.isEvolution()) {
+            return null; // Evolution 扫码接入的 WhatsApp 没有客服窗口限制
+        }
+        LocalDateTime lastIn = conv.getLastInboundTime();
+        return lastIn == null ? LocalDateTime.MIN : lastIn.plusHours(CHANNEL_WINDOW_HOURS);
+    }
+
+    /**
+     * 受限渠道的「窗口内提醒」到期时间：窗口关闭前 2 小时；若我们首轮发得太晚，则改为首轮后 30 分钟（仍须在窗口内）。
+     * 窗口已关闭 / 来不及 → 返回 null（不建计划，等客户来信后再触发）。
+     */
+    private LocalDateTime windowReminderDue(Long conversationId, LocalDateTime anchorTime, LocalDateTime ref) {
+        LocalDateTime winEnd = channelWindowEnd(conversationId);
+        if (winEnd == null || LocalDateTime.MIN.equals(winEnd) || !winEnd.isAfter(ref) || anchorTime == null) {
+            return null;
+        }
+        LocalDateTime due = winEnd.minusHours(WINDOW_REMIND_BEFORE_HOURS);
+        if (due.isBefore(anchorTime)) {
+            due = anchorTime.plusMinutes(30);
+        }
+        if (!due.isBefore(winEnd) || !due.isAfter(ref)) {
+            return null;
+        }
+        return due;
+    }
+
+    /** 方案B：受限渠道只建 1 个「窗口内提醒」任务（窗口关闭前提醒去会话内跟进/原生回复），不再排 7 轮 */
+    private ChannelOutreachPlanDO createWindowReminderPlan(CrmCustomerDO c, LocalDateTime anchorTime, String channel,
+                                                           Long conversationId, LocalDateTime due) {
+        List<ChannelOutreachNodeDO> nodes = listNodes(ChannelOutreachNodeDO.STRATEGY_NEW_INQUIRY_NO_REPLY)
+                .stream().filter(n -> Boolean.TRUE.equals(n.getEnabled())).toList();
+        ChannelOutreachNodeDO firstNode = nodes.isEmpty() ? null : nodes.get(0);
+        String plat = StrUtil.blankToDefault(channel, "messenger");
+        ChannelOutreachPlanDO plan = ChannelOutreachPlanDO.builder()
+                .customerId(c.getId())
+                .ownerUserId(c.getOwnerUserId())
+                .strategyCode(ChannelOutreachNodeDO.STRATEGY_NEW_INQUIRY_NO_REPLY)
+                .anchorTime(anchorTime)
+                .status(ChannelOutreachPlanDO.STATUS_ACTIVE)
+                .totalSteps(1)
+                .completedSteps(0)
+                .currentStep(1)
+                .dormant(false)
+                .channel(plat)
+                .conversationId(conversationId)
+                .build();
+        planMapper.insert(plan);
+        ChannelOutreachTaskDO task = ChannelOutreachTaskDO.builder()
+                .planId(plan.getId())
+                .customerId(c.getId())
+                .ownerUserId(c.getOwnerUserId())
+                .nodeId(firstNode == null ? null : firstNode.getId())
+                .stepNo(1)
+                .stepName("窗口内提醒")
+                .purpose("24h 会话窗口关闭前提醒：在会话内跟进一条，或去原生回复")
+                .dueTime(due)
+                .status(ChannelOutreachTaskDO.STATUS_PENDING)
+                .execMode(ChannelOutreachNodeDO.EXEC_AI_ASSIST)
+                .channel(plat)
+                .conversationId(conversationId)
+                .attachments(firstNode == null ? null : firstNode.getAttachments())
+                .repliedAfter(false)
+                .build();
+        taskMapper.insert(task);
+        plan.setNextDueTime(due).setCurrentStep(1);
+        planMapper.updateById(plan);
+        return plan;
+    }
+
+    /**
+     * 若该计划是受限渠道且 24h 窗口已关闭：把未处理的任务标记为跳过，计划结束（等客户来信后再重新触发）。
+     * 返回 true 表示已按「窗口关闭」处理（调用方应跳过该任务/不提醒）。
+     */
+    private boolean expireClosedWindowPlan(ChannelOutreachPlanDO plan, LocalDateTime now) {
+        if (plan == null || plan.getConversationId() == null) {
+            return false;
+        }
+        String ch = StrUtil.nullToEmpty(plan.getChannel()).toLowerCase();
+        if (!("messenger".equals(ch) || "instagram".equals(ch) || "whatsapp".equals(ch))) {
+            return false;
+        }
+        LocalDateTime winEnd = channelWindowEnd(plan.getConversationId());
+        if (winEnd == null) {
+            return false;
+        }
+        if (!LocalDateTime.MIN.equals(winEnd) && winEnd.isAfter(now)) {
+            return false;
+        }
+        List<ChannelOutreachTaskDO> tasks = taskMapper.selectByPlanId(plan.getId());
+        for (ChannelOutreachTaskDO t : tasks) {
+            if (ChannelOutreachTaskDO.STATUS_PENDING.equals(t.getStatus())
+                    || ChannelOutreachTaskDO.STATUS_DRAFT_READY.equals(t.getStatus())
+                    || ChannelOutreachTaskDO.STATUS_FAILED.equals(t.getStatus())) {
+                taskMapper.updateById(new ChannelOutreachTaskDO().setId(t.getId())
+                        .setStatus(ChannelOutreachTaskDO.STATUS_SKIPPED)
+                        .setFailReason("24h 会话窗口已关闭，未发送（等客户来信后再跟进）"));
+            }
+        }
+        planMapper.updateById(new ChannelOutreachPlanDO().setId(plan.getId())
+                .setStatus(ChannelOutreachPlanDO.STATUS_COMPLETED_DORMANT)
+                .setDormant(true).setNextDueTime(null)
+                .setStopReason("渠道 24h 会话窗口已关闭，窗口内提醒未处理，已结束（等客户来信）"));
+        return true;
+    }
+
+    /** 定时兜底：把所有租户里「窗口已关闭」的受限渠道计划/提醒收尾（不再挂在待办里，也不再通知） */
+    public int expireClosedWindowRemindersForAllTenants() {
+        List<TenantDO> tenants = TenantUtils.executeIgnore(() -> tenantService.getTenantListByStatus(
+                cn.iocoder.yudao.framework.common.enums.CommonStatusEnum.ENABLE.getStatus()));
+        if (CollUtil.isEmpty(tenants)) {
+            return 0;
+        }
+        int closed = 0;
+        for (TenantDO tenant : tenants) {
+            Long tenantId = tenant.getId();
+            if (tenantId == null || !channelTenantGuard.isActive(tenantId)) {
+                continue;
+            }
+            try {
+                Integer n = TenantUtils.execute(tenantId, () -> {
+                    List<ChannelOutreachPlanDO> plans = planMapper.selectActiveByOwners(null);
+                    if (CollUtil.isEmpty(plans)) {
+                        return 0;
+                    }
+                    LocalDateTime now = LocalDateTime.now();
+                    int c = 0;
+                    for (ChannelOutreachPlanDO plan : plans) {
+                        if (expireClosedWindowPlan(plan, now)) {
+                            c++;
+                        }
+                    }
+                    return c;
+                });
+                closed += n == null ? 0 : n;
+            } catch (Exception ex) {
+                log.warn("[expireClosedWindowReminders][租户 {} 收尾失败] {}", tenantId, ex.getMessage());
+            }
+        }
+        return closed;
     }
 
     /** 收到客户有效回复时立即停止当前触达计划并完成 7 天回复归因 */
@@ -535,8 +716,18 @@ public class ChannelOutreachService {
      */
     public void onChannelOutboundSent(Long customerId, String channel, Long conversationId, LocalDateTime sentTime) {
         if (customerId == null) return;
-        if (planMapper.selectLatestByCustomer(customerId) != null) {
-            return;
+        ChannelOutreachPlanDO latest = planMapper.selectLatestByCustomer(customerId);
+        if (latest != null) {
+            boolean restricted = channelWindowEnd(conversationId) != null;
+            // 受限渠道（24h 窗口）：每轮「我方回复→客户没回」都可在窗口内提醒一次；已结束的计划允许重新建，
+            // 进行中/暂停/禁联的仍跳过。不受限渠道保持「一个客户一份 7 轮计划」的规则。
+            boolean blocking = !restricted
+                    || ChannelOutreachPlanDO.STATUS_ACTIVE.equals(latest.getStatus())
+                    || ChannelOutreachPlanDO.STATUS_PAUSED.equals(latest.getStatus())
+                    || ChannelOutreachPlanDO.STATUS_DO_NOT_CONTACT.equals(latest.getStatus());
+            if (blocking) {
+                return;
+            }
         }
         CrmCustomerDO c = crmCustomerMapper.selectById(customerId);
         if (c == null || Boolean.TRUE.equals(c.getDealStatus())) {
@@ -715,6 +906,9 @@ public class ChannelOutreachService {
         ChannelOutreachPlanDO plan = createPlanForCustomer(c, anchor.firstReplyTime(), anchor.channel(),
                 anchor.conversationId(), now, true);
         if (plan == null) {
+            if (channelWindowEnd(anchor.conversationId()) != null) {
+                throw new ServiceException(400, "该渠道有 24 小时会话窗口：当前窗口已关闭或剩余时间不足，无法安排窗口内提醒（等客户来信后再试）");
+            }
             throw new ServiceException(400, "触达节点未配置或已全部停用，请先在「话术库 → 智能触达话术（7 轮）」里开启节点");
         }
         return Map.<String, Object>of("created", true, "planId", plan.getId());
@@ -762,8 +956,9 @@ public class ChannelOutreachService {
             if (anchor == null || anchor.hasLaterCustomerReply()) {
                 continue;
             }
-            createPlanForCustomer(c, anchor.firstReplyTime(), anchor.channel(), anchor.conversationId(), now, true);
-            created++;
+            if (createPlanForCustomer(c, anchor.firstReplyTime(), anchor.channel(), anchor.conversationId(), now, true) != null) {
+                created++;
+            }
         }
         return created;
     }
@@ -808,6 +1003,10 @@ public class ChannelOutreachService {
         for (ChannelOutreachTaskDO t : tasks) {
             ChannelOutreachPlanDO plan = planMap.get(t.getPlanId());
             if (plan == null || !ChannelOutreachPlanDO.STATUS_ACTIVE.equals(plan.getStatus())) {
+                continue;
+            }
+            // 窗口已关闭的受限渠道提醒：先收尾，不计入到期通知
+            if (expireClosedWindowPlan(plan, now)) {
                 continue;
             }
             CrmCustomerDO c = customerMap.get(t.getCustomerId());
@@ -1182,6 +1381,10 @@ public class ChannelOutreachService {
             }
             CrmCustomerDO c = custMap.get(t.getCustomerId());
             if (c == null) continue;
+            // 受限渠道（24h 窗口）的提醒：窗口已关闭 → 自动收尾，不再当待触达
+            if (expireClosedWindowPlan(plan, now)) {
+                continue;
+            }
             if (isStageProgressed(c)) {
                 stopPlanForStageChange(plan, null);
                 continue;
