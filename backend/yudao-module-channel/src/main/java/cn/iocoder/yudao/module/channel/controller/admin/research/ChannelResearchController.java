@@ -47,7 +47,8 @@ public class ChannelResearchController {
                 (String) req.get("phone"),
                 (String) req.get("rawQuery"),
                 toLong(req.get("customerId")),
-                toLong(req.get("clueId"))));
+                toLong(req.get("clueId")),
+                Boolean.TRUE.equals(req.get("force"))));
     }
 
     @GetMapping("/page")
@@ -100,12 +101,39 @@ public class ChannelResearchController {
         return success(true);
     }
 
-    /** 历史失败记录里可能残留 Java 异常原文：只展示可理解的原因，技术细节留在日志里（ZHISHU-05） */
+    /** 历史失败记录里可能残留 Java 异常或英文上游错误原文：统一翻译成可读可操作的原因，技术细节留在日志里（ZHISHU-05） */
     static String friendlyReason(String detail) {
         if (detail == null || detail.isBlank()) {
             return detail;
         }
         String d = detail;
+        String lower = d.toLowerCase(java.util.Locale.ROOT);
+        if (lower.contains("timed out") || lower.contains("timeout")) {
+            return "大模型或网络响应超时，请稍后点击「重新背调」重试";
+        }
+        if (lower.contains("http 401") || lower.contains("http 403") || lower.contains("invalid_api_key")
+                || lower.contains("incorrect api key") || lower.contains("authentication") || lower.contains("unauthorized")) {
+            return "大模型 API Key 无效或已失效，请在「AI 助手 → 左下角引擎配置」检查密钥";
+        }
+        if (lower.contains("http 402") || lower.contains("insufficient") || lower.contains("quota")
+                || lower.contains("balance") || lower.contains("billing") || lower.contains("arrears")) {
+            return "大模型服务商账户余额或配额不足，请检查大模型平台额度";
+        }
+        if (lower.contains("http 429") || lower.contains("rate limit") || lower.contains("ratelimit")
+                || lower.contains("too many requests")) {
+            return "大模型接口请求过于频繁触发限流，请稍等片刻后重试";
+        }
+        if (lower.contains("http 404") || lower.contains("model_not_found") || lower.contains("does not exist")) {
+            return "所配置的大模型名称不可用或不存在，请在「AI 助手 → 左下角引擎配置」核对模型名称";
+        }
+        if (lower.contains("http 500") || lower.contains("http 502") || lower.contains("http 503")
+                || lower.contains("http 504") || lower.contains("bad gateway")
+                || lower.contains("service unavailable") || lower.contains("overloaded")) {
+            return "大模型上游服务暂时繁忙，请稍后点击「重新背调」重试";
+        }
+        if (lower.contains("connection refused") || lower.contains("unknownhost") || lower.contains("connect failed")) {
+            return "无法连接所配置的大模型接口地址，请检查「AI 助手 → 引擎配置」中的 Base URL";
+        }
         if (d.contains("out of bounds") || d.contains("Index ") || d.contains("NullPointer")
                 || d.contains("java.") || d.contains("Exception") || d.contains("Error")) {
             return "背调处理出现技术异常（已记录日志），请稍后重试或更换官网/线索";

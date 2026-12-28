@@ -677,6 +677,9 @@ defineExpose({ reload, setExtra, currentParams: params });
 .crm-list__rail {
   display: flex;
   flex: 0 0 198px;
+  width: 198px;
+  max-width: 198px;
+  min-width: 0;
   flex-direction: column;
   padding: 12px 10px;
   overflow: hidden;
@@ -951,6 +954,7 @@ defineExpose({ reload, setExtra, currentParams: params });
 
 .crm-list__table {
   flex: 1;
+  min-width: 0;
   min-height: 0;
 }
 
@@ -993,6 +997,7 @@ defineExpose({ reload, setExtra, currentParams: params });
     left: 0;
     z-index: 12;
     width: 215px;
+    max-width: 215px;
     max-height: 100%;
     background: #fff !important;
     box-shadow: 0 12px 32px rgb(0 0 0 / 14%);

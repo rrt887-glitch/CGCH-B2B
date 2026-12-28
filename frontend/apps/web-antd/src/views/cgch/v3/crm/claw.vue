@@ -150,7 +150,11 @@ function go(key: string) {
 .sm__rail {
   display: flex;
   flex: 0 0 218px;
+  width: 218px;
+  max-width: 218px;
+  min-width: 0;
   flex-direction: column;
+  overflow: hidden;
   padding: 16px 12px 14px;
   background: rgb(255 255 255 / 54%);
   border-right: 0.5px solid rgb(0 0 0 / 6.5%);
@@ -363,6 +367,7 @@ function go(key: string) {
 
 .sm__pane {
   flex: 1;
+  min-width: 0;
   min-height: 0;
   overflow: auto;
   animation: ap-fade-up 200ms var(--ap-ease-out) both;

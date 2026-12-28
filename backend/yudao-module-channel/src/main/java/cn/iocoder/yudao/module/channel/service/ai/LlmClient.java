@@ -174,6 +174,11 @@ public final class LlmClient {
     }
 
     private static Result chat(String baseUrl, String apiKey, String model, List<Message> messages, double temperature, boolean jsonMode) {
+        return chatWithRetry(baseUrl, apiKey, model, messages, temperature, jsonMode, 0);
+    }
+
+    private static Result chatWithRetry(String baseUrl, String apiKey, String model, List<Message> messages,
+                                        double temperature, boolean jsonMode, int attempt) {
         if (StrUtil.hasBlank(baseUrl, apiKey, model)) {
             throw new LlmException("请先在数字员工设置中填写大模型接口地址、API Key 和模型名称");
         }
@@ -188,21 +193,29 @@ public final class LlmClient {
             ArrayNode arr = body.putArray("messages");
             messages.forEach(m -> arr.addObject().put("role", m.role()).put("content", m.content()));
             String url = StrUtil.removeSuffix(baseUrl.trim(), "/") + "/chat/completions";
+            // 结构化深度报告（如全网背调）上下文长、字段多，给 150s 超时避免推理模型/高峰期被 90s 截断
+            Duration timeout = Duration.ofSeconds(jsonMode ? 150 : 90);
             HttpResponse<String> resp = HTTP.send(HttpRequest.newBuilder(URI.create(url))
-                            .timeout(Duration.ofSeconds(90))
+                            .timeout(timeout)
                             .header("Authorization", "Bearer " + apiKey)
                             .header("Content-Type", "application/json")
                             .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body))).build(),
                     HttpResponse.BodyHandlers.ofString());
             JsonNode json = StrUtil.isBlank(resp.body()) ? JSON.createObjectNode() : JSON.readTree(resp.body());
             if (resp.statusCode() >= 300 || json.has("error")) {
-                if (jsonMode && resp.statusCode() == 400) {
-                    return chat(baseUrl, apiKey, model, messages, temperature, false);
+                int sc = resp.statusCode();
+                if (jsonMode && (sc == 400 || sc == 422
+                        || StrUtil.containsAnyIgnoreCase(resp.body(), "response_format", "json_object"))) {
+                    return chatWithRetry(baseUrl, apiKey, model, messages, temperature, false, attempt);
+                }
+                if (attempt == 0 && (sc == 429 || sc == 502 || sc == 503 || sc == 504)) {
+                    Thread.sleep(1500);
+                    return chatWithRetry(baseUrl, apiKey, model, messages, temperature, jsonMode, 1);
                 }
                 JsonNode err = json.path("error");
-                String msg = err.isTextual() ? err.asText() : err.path("message").asText("HTTP " + resp.statusCode());
-                ChannelAiHealthTracker.recordHttpFailure(resp.statusCode(), msg, baseUrl);
-                throw new LlmException("大模型调用失败：" + msg);
+                String msg = err.isTextual() ? err.asText() : err.path("message").asText("HTTP " + sc);
+                ChannelAiHealthTracker.recordHttpFailure(sc, msg, baseUrl);
+                throw new LlmException("大模型调用失败(HTTP " + sc + ")：" + msg);
             }
             String content = json.path("choices").path(0).path("message").path("content").asText("");
             if (StrUtil.isBlank(content)) {
@@ -216,6 +229,17 @@ public final class LlmClient {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new LlmException("请求被中断");
+        } catch (java.io.IOException e) {
+            if (attempt == 0) {
+                try {
+                    Thread.sleep(1200);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw new LlmException("请求被中断");
+                }
+                return chatWithRetry(baseUrl, apiKey, model, messages, temperature, jsonMode, 1);
+            }
+            throw new LlmException("无法连接大模型接口：" + StrUtil.blankToDefault(e.getMessage(), e.getClass().getSimpleName()));
         } catch (Exception e) {
             throw new LlmException("无法连接大模型接口：" + StrUtil.blankToDefault(e.getMessage(), e.getClass().getSimpleName()));
         }

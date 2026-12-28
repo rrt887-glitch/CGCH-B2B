@@ -56,6 +56,7 @@ export namespace ChannelResearchApi {
     rawQuery?: string;
     customerId?: number;
     clueId?: number;
+    force?: boolean;
   }
 }
 

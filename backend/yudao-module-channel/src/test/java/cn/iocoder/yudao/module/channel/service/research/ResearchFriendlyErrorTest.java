@@ -24,4 +24,24 @@ class ResearchFriendlyErrorTest {
         assertEquals("技术异常（已记录日志），请稍后重试或更换官网/线索",
                 ChannelResearchService.friendlyError(new IllegalStateException("boom")));
     }
+
+    @Test
+    void 大模型超时与密钥额度限流翻译为可操作提示() {
+        assertTrue(ChannelResearchService.friendlyError(
+                new RuntimeException("无法连接大模型接口：HttpTimeoutException: request timed out")).contains("超时"));
+        assertTrue(ChannelResearchService.friendlyError(
+                new RuntimeException("大模型调用失败(HTTP 401)：AuthenticationError: Incorrect API key")).contains("API Key"));
+        assertTrue(ChannelResearchService.friendlyError(
+                new RuntimeException("大模型调用失败(HTTP 402)：InsufficientQuotaError")).contains("余额"));
+        assertTrue(ChannelResearchService.friendlyError(
+                new RuntimeException("大模型调用失败(HTTP 429)：RateLimitError")).contains("限流"));
+    }
+
+    @Test
+    void 超长粘贴询盘不把整段对话存为公司名() {
+        String pasted = "Are you purchasing for personal use or commercial wholesale? Commercial wholesale What type of business do you operate? Food wholesaler & distributor";
+        String title = ChannelResearchService.sanitizeCandidateName(pasted);
+        assertTrue(title.length() <= 52, title);
+        assertEquals("Acme Lighting Co., Ltd.", ChannelResearchService.sanitizeCandidateName("Acme Lighting Co., Ltd."));
+    }
 }

@@ -112,6 +112,31 @@ public class ChannelResearchService {
         fetcher = new WebsiteFetcher(StrUtil.split(allowedPrivateHosts, ',', true, true));
     }
 
+    /** 服务启动/发版重启后，自动回收各租户遗留超过 5 分钟的僵尸 running 背调记录，避免界面一直卡在「背调中」 */
+    @org.springframework.context.event.EventListener(org.springframework.boot.context.event.ApplicationReadyEvent.class)
+    public void recoverOrphanedRunningOnStartup() {
+        try {
+            TenantUtils.executeIgnore(() -> {
+                java.time.LocalDateTime cutoff = java.time.LocalDateTime.now().minusMinutes(5);
+                List<ChannelResearchDO> stuck = channelResearchMapper.selectList(
+                        new LambdaQueryWrapperX<ChannelResearchDO>()
+                                .eq(ChannelResearchDO::getStatus, ChannelResearchDO.STATUS_RUNNING)
+                                .lt(ChannelResearchDO::getCreateTime, cutoff)
+                                .last("LIMIT 200"));
+                for (ChannelResearchDO row : stuck) {
+                    channelResearchMapper.updateById(new ChannelResearchDO().setId(row.getId())
+                            .setStatus(ChannelResearchDO.STATUS_FAILED)
+                            .setReasonDetail("服务升级或重启中断，请点击「重新背调」继续"));
+                }
+                if (!stuck.isEmpty()) {
+                    log.info("[recoverOrphanedRunningOnStartup][已自动回收 {} 条中断的背调任务]", stuck.size());
+                }
+            });
+        } catch (Exception e) {
+            log.warn("[recoverOrphanedRunningOnStartup][回收中断背调任务异常] {}", e.getMessage());
+        }
+    }
+
     @PreDestroy
     public void shutdown() {
         executor.shutdown();
@@ -125,9 +150,15 @@ public class ChannelResearchService {
         return create(userId, website, companyName, facebookUrl, linkedinUrl, null, null, null, customerId, clueId);
     }
 
-    /** 发起背调：支持任意碎片线索（电话/邮箱/官网/公司名/社媒/客户/线索），AI 自动全网反查 */
+    /** 发起背调（10 参旧签名兼容） */
     public Long create(Long userId, String website, String companyName, String facebookUrl, String linkedinUrl,
             String email, String phone, String rawQuery, Long customerId, Long clueId) {
+        return create(userId, website, companyName, facebookUrl, linkedinUrl, email, phone, rawQuery, customerId, clueId, false);
+    }
+
+    /** 发起背调：支持任意碎片线索（电话/邮箱/官网/公司名/社媒/客户/线索），force=true 时显式重跑不复用 24h 旧报告 */
+    public Long create(Long userId, String website, String companyName, String facebookUrl, String linkedinUrl,
+            String email, String phone, String rawQuery, Long customerId, Long clueId, boolean force) {
         CrmCustomerDO customer = customerId == null ? null : crmCustomerMapper.selectById(customerId);
         CrmClueDO clue = clueId == null ? null : crmClueMapper.selectById(clueId);
         if (customerId != null && customer == null) {
@@ -179,7 +210,7 @@ public class ChannelResearchService {
             }
             String cleaned = leftover.replaceAll("[\\s,，;；|]+", " ").trim();
             if (nameRaw == null && StrUtil.isNotBlank(cleaned)) {
-                nameRaw = cleaned;
+                nameRaw = sanitizeCandidateName(cleaned);
             }
         }
 
@@ -232,8 +263,13 @@ public class ChannelResearchService {
         ChannelResearchDO dup = (site != null || customerId != null || clueId != null)
                 ? findRecentDuplicate(site, customerId, clueId) : null;
         if (dup != null) {
-            if (ChannelResearchDO.STATUS_FAILED.equals(dup.getStatus())) {
-                // 失败记录不复用结果，而是复用这一条重新执行：避免同一官网失败记录越堆越多（ZHISHU-02）
+            java.time.LocalDateTime lastTouch = dup.getUpdateTime() != null ? dup.getUpdateTime() : dup.getCreateTime();
+            boolean stuckRunning = ChannelResearchDO.STATUS_RUNNING.equals(dup.getStatus())
+                    && lastTouch != null
+                    && lastTouch.isBefore(java.time.LocalDateTime.now().minusMinutes(4));
+            boolean explicitRerun = force && ChannelResearchDO.STATUS_DONE.equals(dup.getStatus());
+            if (ChannelResearchDO.STATUS_FAILED.equals(dup.getStatus()) || stuckRunning || explicitRerun) {
+                // 失败记录、卡死超过 4 分钟的僵尸 running 记录或用户显式点击「重新背调」时，复用原记录重新执行（ZHISHU-02）
                 channelResearchMapper.updateById(new ChannelResearchDO().setId(dup.getId())
                         .setStatus(ChannelResearchDO.STATUS_RUNNING).setReasonDetail("")
                         .setCompanyName(StrUtil.maxLength(name, 200)).setWebsite(site)
@@ -268,9 +304,37 @@ public class ChannelResearchService {
         }));
     }
 
-    /** 把技术异常翻译成用户能看懂的原因（ZHISHU-05） */
+    /** 把技术异常翻译成用户能看懂且可操作的业务原因（ZHISHU-05） */
     static String friendlyError(Throwable e) {
         String msg = StrUtil.nullToEmpty(e == null ? null : e.getMessage());
+        String lower = msg.toLowerCase(Locale.ROOT);
+        // 优先识别跨租户高频的大模型/网络类错误，给出明确可操作提示（不吞成模糊的“技术异常”）
+        if (lower.contains("timed out") || lower.contains("timeout") || msg.contains("超时")) {
+            return "大模型或网络响应超时，请稍后点击「重新背调」重试";
+        }
+        if (lower.contains("http 401") || lower.contains("http 403") || lower.contains("invalid_api_key")
+                || lower.contains("incorrect api key") || lower.contains("authentication") || lower.contains("unauthorized")) {
+            return "大模型 API Key 无效或已失效，请在「AI 助手 → 左下角引擎配置」检查密钥";
+        }
+        if (lower.contains("http 402") || lower.contains("insufficient") || lower.contains("quota")
+                || lower.contains("balance") || lower.contains("billing") || lower.contains("arrears")) {
+            return "大模型服务商账户余额或配额不足，请检查大模型平台额度";
+        }
+        if (lower.contains("http 429") || lower.contains("rate limit") || lower.contains("ratelimit")
+                || lower.contains("too many requests")) {
+            return "大模型接口请求过于频繁触发限流，请稍等片刻后重试";
+        }
+        if (lower.contains("http 404") || lower.contains("model_not_found") || lower.contains("does not exist")) {
+            return "所配置的大模型名称不可用或不存在，请在「AI 助手 → 左下角引擎配置」核对模型名称";
+        }
+        if (lower.contains("http 500") || lower.contains("http 502") || lower.contains("http 503")
+                || lower.contains("http 504") || lower.contains("bad gateway")
+                || lower.contains("service unavailable") || lower.contains("overloaded")) {
+            return "大模型上游服务暂时繁忙，请稍后点击「重新背调」重试";
+        }
+        if (lower.contains("connection refused") || lower.contains("unknownhost") || lower.contains("connect failed")) {
+            return "无法连接所配置的大模型接口地址，请检查「AI 助手 → 引擎配置」中的 Base URL";
+        }
         boolean technical = msg.contains("out of bounds") || msg.contains("Index ") || msg.contains("NullPointer")
                 || msg.contains("java.") || msg.contains("Exception") || msg.contains("Error")
                 // 没有中文的异常信息多为框架/网络英文原文，也不直接展示
@@ -279,6 +343,28 @@ public class ChannelResearchService {
             return "技术异常（已记录日志），请稍后重试或更换官网/线索";
         }
         return StrUtil.subPre(msg, 180);
+    }
+
+    /**
+     * 防止用户把整段询盘聊天/问卷（如 200 字英文问答）粘进搜索框时整段被当成公司名：
+     * 完整原文仍通过 rawQuery 传给大模型研判，此处仅提取简洁标题供列表展示与检索。
+     */
+    static String sanitizeCandidateName(String cleaned) {
+        if (StrUtil.isBlank(cleaned)) return null;
+        String s = cleaned.trim();
+        if (s.length() <= 56 && !s.contains("?") && !s.contains("？")) {
+            return s;
+        }
+        // 取问号/句号/冒号前的首段短语，最多保留 48 个字符
+        int cut = -1;
+        for (char sep : new char[]{'?', '？', '。', '\n'}) {
+            int idx = s.indexOf(sep);
+            if (idx >= 4 && (cut < 0 || idx < cut)) {
+                cut = idx;
+            }
+        }
+        String head = cut > 0 ? s.substring(0, cut).trim() : s;
+        return head.length() > 48 ? head.substring(0, 48).trim() + "…" : head;
     }
 
     private static String firstNonBlank(String... values) {
@@ -353,8 +439,9 @@ public class ChannelResearchService {
         try {
             String phone = firstNonBlank(c.getWhatsapp(), c.getMobile(), c.getTelephone());
             run(r.getId(), new ResearchClues(StrUtil.trimToNull(c.getEmail()), phone, null));
-        } catch (Exception e) {
-            fail(r.getId(), "背调失败：" + e.getMessage());
+        } catch (Throwable e) {
+            log.warn("[runForCustomer][客户({}) 背调失败]", customerId, e);
+            fail(r.getId(), "背调失败：" + friendlyError(e));
         }
         return channelResearchMapper.selectById(r.getId());
     }
@@ -381,8 +468,11 @@ public class ChannelResearchService {
 
     private void run(Long id, ResearchClues clues) {
         ChannelResearchDO r = channelResearchMapper.selectById(id);
+        if (r == null) {
+            return;
+        }
         ChannelAiConfigDO cfg = channelAiService.getConfig();
-        if (StrUtil.hasBlank(cfg.getLlmBaseUrl(), cfg.getLlmApiKey(), cfg.getLlmModel())) {
+        if (cfg == null || StrUtil.hasBlank(cfg.getLlmBaseUrl(), cfg.getLlmApiKey(), cfg.getLlmModel())) {
             fail(id, "请先在数字员工设置中配置大模型");
             return;
         }
@@ -390,14 +480,14 @@ public class ChannelResearchService {
             fail(id, "AI 用量余额不足");
             return;
         }
-        // 1. 官网公开页面（若已有官网先抓）
+        // 1. 官网公开页面（若已有官网先抓；任何 URL/重定向格式异常均降级记入 siteNote，不中断整体背调）
         List<WebsiteFetcher.Page> pages = new ArrayList<>();
         String siteNote = null;
-        if (r.getWebsite() != null) {
+        if (StrUtil.isNotBlank(r.getWebsite())) {
             try {
-                pages = fetcher.fetchSiteWithFallback(URI.create(r.getWebsite()));
+                pages = fetcher.fetchSiteWithFallback(URI.create(r.getWebsite().trim()));
                 if (!pages.isEmpty()) { // 记下实际可访问的地址（可能已从 https 改为 http）
-                    URI actual = URI.create(pages.get(0).url());
+                    URI actual = URI.create(pages.get(0).url().trim().replace(" ", "%20"));
                     String root = actual.getScheme() + "://" + actual.getHost() + (actual.getPort() > 0 ? ":" + actual.getPort() : "") + "/";
                     if (!root.equals(r.getWebsite())) {
                         r.setWebsite(root);
@@ -406,12 +496,25 @@ public class ChannelResearchService {
                 }
             } catch (WebsiteFetcher.FetchException e) {
                 siteNote = e.getMessage();
+            } catch (Exception e) {
+                log.info("[run][背调({}) 官网抓取异常，降级继续] site={} err={}", id, r.getWebsite(), e.getMessage());
+                siteNote = "官网地址或重定向异常，未能直接读取官网页面";
             }
         }
-        // 2. 我方往来记录
-        List<String> history = history(r);
+        // 2. 我方往来记录（单源异常不阻断整体背调）
+        List<String> history = List.of();
+        try {
+            history = history(r);
+        } catch (Exception e) {
+            log.warn("[run][背调({}) 读取往来记录异常，降级继续] {}", id, e.getMessage());
+        }
         // 3. 第一阶段：多线索全网定向反查（电话 / 邮箱 / 公司名 / 官网 / 社媒）
-        List<WebSearchClient.Hit> hits = search(cfg, r, clues);
+        List<WebSearchClient.Hit> hits = List.of();
+        try {
+            hits = search(cfg, r, clues);
+        } catch (Exception e) {
+            log.warn("[run][背调({}) 联网搜索异常，降级继续] {}", id, e.getMessage());
+        }
         if (StrUtil.isBlank(cfg.getSearchApiKey())) {
             String warn = "未配置联网搜索 API Key，本次未执行全网搜索（可在「AI 助手 → 左下角引擎配置」填入 Tavily Key 以反查电话、邮箱与反爬官网）";
             siteNote = StrUtil.isBlank(siteNote) ? warn : siteNote + "；" + warn;
@@ -421,9 +524,9 @@ public class ChannelResearchService {
             String discovered = discoverOfficialWebsite(hits);
             if (discovered != null) {
                 try {
-                    pages = fetcher.fetchSiteWithFallback(URI.create(discovered));
+                    pages = fetcher.fetchSiteWithFallback(URI.create(discovered.trim()));
                     if (!pages.isEmpty()) {
-                        URI actual = URI.create(pages.get(0).url());
+                        URI actual = URI.create(pages.get(0).url().trim().replace(" ", "%20"));
                         String root = actual.getScheme() + "://" + actual.getHost() + (actual.getPort() > 0 ? ":" + actual.getPort() : "") + "/";
                         r.setWebsite(root);
                         channelResearchMapper.updateById(new ChannelResearchDO().setId(id).setWebsite(root));
@@ -448,11 +551,17 @@ public class ChannelResearchService {
             JsonNode report = parseReport(res.content());
             channelAiUsageService.consume("research", id, r.getUserId(), res.promptTokens() + res.completionTokens(), "深度背调");
             List<Map<String, String>> sources = new ArrayList<>();
-            pages.forEach(p -> sources.add(Map.of("url", p.url(), "title", StrUtil.nullToEmpty(p.title()),
-                    "snippet", StrUtil.maxLength(p.text(), SNIPPET), "type", "website")));
+            pages.forEach(p -> sources.add(Map.of(
+                    "url", StrUtil.nullToEmpty(p.url()),
+                    "title", StrUtil.nullToEmpty(p.title()),
+                    "snippet", StrUtil.nullToEmpty(StrUtil.maxLength(p.text(), SNIPPET)),
+                    "type", "website")));
             Set<String> seen = sources.stream().map(x -> x.get("url")).collect(Collectors.toSet());
-            hits.stream().filter(h -> seen.add(h.url())).forEach(h -> sources.add(Map.of("url", h.url(), "title", StrUtil.nullToEmpty(h.title()),
-                    "snippet", StrUtil.maxLength(h.content(), SNIPPET), "type", "search")));
+            hits.stream().filter(h -> StrUtil.isNotBlank(h.url()) && seen.add(h.url())).forEach(h -> sources.add(Map.of(
+                    "url", StrUtil.nullToEmpty(h.url()),
+                    "title", StrUtil.nullToEmpty(h.title()),
+                    "snippet", StrUtil.nullToEmpty(StrUtil.maxLength(h.content(), SNIPPET)),
+                    "type", "search")));
             String name = StrUtil.blankToDefault(report.path("companyName").asText(null), r.getCompanyName());
             channelResearchMapper.updateById(new ChannelResearchDO().setId(id).setStatus(ChannelResearchDO.STATUS_DONE)
                     .setReport(report.toString()).setSources(JsonUtils.toJsonString(sources))
@@ -489,10 +598,12 @@ public class ChannelResearchService {
                 queries.add("\"" + digits + "\" company OR supplier OR buyer");
             }
         }
-        // 3) 公司名 / 官网 / 社媒常规深度检索
+        // 3) 公司名 / 官网 / 社媒常规深度检索（排除超长询盘句子，避免整句加双引号导致搜出 0 条）
         String company = StrUtil.trimToNull(r.getCompanyName());
+        boolean companyIsLongSentence = company != null
+                && (company.length() > 56 || company.contains("?") || company.contains("？") || company.endsWith("…"));
         boolean companyIsContact = company != null && (company.equals(clues.email()) || company.equals(clues.phone()));
-        String who = (company != null && !companyIsContact) ? "\"" + company + "\"" : host;
+        String who = (company != null && !companyIsContact && !companyIsLongSentence) ? "\"" + company + "\"" : host;
         if (StrUtil.isBlank(who)) who = socialHandle(r.getFacebookUrl());
         if (StrUtil.isBlank(who)) who = socialHandle(r.getLinkedinUrl());
         if (StrUtil.isNotBlank(who)) {
@@ -551,7 +662,8 @@ public class ChannelResearchService {
         }
         mq.ne(ChannelMailMessageDO::getFolder, ChannelMailMessageDO.FOLDER_DRAFT).orderByDesc(ChannelMailMessageDO::getId).last("LIMIT 8");
         for (ChannelMailMessageDO m : channelMailMessageMapper.selectList(mq)) {
-            out.add((m.getDirection() == ChannelMailMessageDO.DIRECTION_IN ? "客户来信" : "我方发出") + "（邮件 "
+            boolean in = Integer.valueOf(ChannelMailMessageDO.DIRECTION_IN).equals(m.getDirection());
+            out.add((in ? "客户来信" : "我方发出") + "（邮件 "
                     + (m.getSentTime() == null ? "" : m.getSentTime().format(DAY)) + "）主题：" + StrUtil.nullToEmpty(m.getSubject())
                     + "；" + HtmlText.snippet(m.getTextBody(), m.getHtmlBody(), 300));
         }
@@ -566,7 +678,8 @@ public class ChannelResearchService {
             Collections.reverse(msgs);
             for (ChannelWaMessageDO m : msgs) {
                 if (StrUtil.isNotBlank(m.getTextBody())) {
-                    out.add((m.getDirection() == ChannelWaMessageDO.DIRECTION_IN ? "客户" : "我方") + "（WhatsApp "
+                    boolean in = Integer.valueOf(ChannelWaMessageDO.DIRECTION_IN).equals(m.getDirection());
+                    out.add((in ? "客户" : "我方") + "（WhatsApp "
                             + (m.getMessageTime() == null ? "" : m.getMessageTime().format(DAY)) + "）：" + StrUtil.maxLength(m.getTextBody(), 300));
                 }
             }

@@ -70,12 +70,13 @@ public class WebsiteFetcher {
             s = "https://" + s;
         }
         try {
-            URI u = new URI(s);
+            URI u = new URI(s.replace(" ", "%20"));
             if (StrUtil.isBlank(u.getHost())) {
                 throw new FetchException("官网地址不正确：" + input);
             }
-            return new URI(u.getScheme().toLowerCase(Locale.ROOT), null, u.getHost().toLowerCase(Locale.ROOT), u.getPort(), "/", null, null);
-        } catch (URISyntaxException e) {
+            String asciiHost = IDN.toASCII(u.getHost().toLowerCase(Locale.ROOT));
+            return new URI(u.getScheme().toLowerCase(Locale.ROOT), null, asciiHost, u.getPort(), "/", null, null);
+        } catch (URISyntaxException | IllegalArgumentException e) {
             throw new FetchException("官网地址不正确：" + input);
         }
     }
@@ -115,10 +116,10 @@ public class WebsiteFetcher {
                 if (!sameSite(root, u) || !INTERESTING.matcher(u.getPath() + " " + a.text()).find()) {
                     continue;
                 }
-                if (next.stream().noneMatch(x -> x.equals(u)) && !u.equals(URI.create(home.location()))) {
+                if (next.stream().noneMatch(x -> x.equals(u)) && ! href.equals(home.location())) {
                     next.add(u);
                 }
-            } catch (URISyntaxException ignored) {
+            } catch (Exception ignored) {
                 // 跳过不规范的链接
             }
         }
@@ -166,7 +167,11 @@ public class WebsiteFetcher {
                 if (loc == null) {
                     throw new FetchException("网站重定向缺少目标地址");
                 }
-                current = current.resolve(loc);
+                try {
+                    current = current.resolve(loc.trim().replace(" ", "%20"));
+                } catch (IllegalArgumentException e) {
+                    throw new FetchException("网站重定向地址格式异常：" + StrUtil.maxLength(loc, 120));
+                }
                 continue;
             }
             if (code >= 400) {

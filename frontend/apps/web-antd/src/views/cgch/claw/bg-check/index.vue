@@ -181,6 +181,7 @@ function retryCurrent() {
     linkedinUrl: current.value.linkedinUrl || undefined,
     customerId: current.value.customerId,
     clueId: current.value.clueId,
+    force: true,
   });
 }
 
@@ -1401,9 +1402,13 @@ onMounted(async () => {
 .bgc__left {
   display: flex;
   flex: 0 0 244px;
+  width: 244px;
+  max-width: 244px;
+  min-width: 0;
   flex-direction: column;
   gap: 10px;
   min-height: 0;
+  overflow: hidden;
   padding: 14px 10px 10px;
   background: rgb(255 255 255 / 88%);
   border: 0.5px solid rgb(60 60 67 / 9%);
@@ -1481,6 +1486,8 @@ onMounted(async () => {
   position: relative;
   display: flex;
   align-items: center;
+  min-width: 0;
+  overflow: hidden;
   border-radius: 12px;
   transition:
     background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
@@ -1545,6 +1552,8 @@ onMounted(async () => {
 }
 
 .bgc-item__title {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   font-size: 12.5px;
   font-weight: 600;
@@ -2136,6 +2145,8 @@ onMounted(async () => {
 
   .bgc__left {
     flex: none;
+    width: 100%;
+    max-width: 100%;
     max-height: 220px;
   }
 

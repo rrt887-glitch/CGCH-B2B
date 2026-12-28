@@ -544,8 +544,12 @@ onMounted(() => {
 .cc__side {
   display: flex;
   flex: 0 0 256px;
+  width: 256px;
+  max-width: 256px;
+  min-width: 0;
   flex-direction: column;
   min-height: 0;
+  overflow: hidden;
   padding: 14px 12px;
   background: rgb(255 255 255 / 76%);
   border-radius: 18px;
@@ -679,6 +683,8 @@ onMounted(() => {
   display: flex;
   gap: 9px;
   align-items: center;
+  min-width: 0;
+  overflow: hidden;
   padding: 9px 10px;
   margin-bottom: 3px;
   cursor: pointer;
@@ -713,6 +719,8 @@ onMounted(() => {
 }
 
 .cc__chat-title {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   font-size: 13px;
   font-weight: 500;

@@ -1103,7 +1103,11 @@ function goStep(key: string) {
 .agent__rail {
   display: flex;
   flex: 0 0 218px;
+  width: 218px;
+  max-width: 218px;
+  min-width: 0;
   flex-direction: column;
+  overflow: hidden;
   padding: 16px 12px 14px;
   background: rgb(255 255 255 / 54%);
   border-right: 0.5px solid rgb(0 0 0 / 6.5%);
@@ -1451,6 +1455,8 @@ function goStep(key: string) {
 
   .agent__rail {
     flex: 0 0 auto;
+    width: 100%;
+    max-width: 100%;
     padding: 8px 10px;
     border-right: 0;
     border-bottom: 0.5px solid rgb(0 0 0 / 6.5%);

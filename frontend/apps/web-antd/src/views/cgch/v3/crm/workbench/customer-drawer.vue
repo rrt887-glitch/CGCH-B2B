@@ -1005,6 +1005,7 @@ async function handleTriggerResearch() {
       customerId: detail.value.id,
       companyName: detail.value.companyName || detail.value.name,
       website: detail.value.website || undefined,
+      force: Boolean(latestResearch.value),
     });
     message.success('已启动 AI 背调，预计 15~30 秒完成');
     if (rid) startResearchPoll(rid);
