@@ -23,7 +23,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.stream.Collectors;
 
-import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
+import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
 import static cn.iocoder.yudao.module.channel.enums.ErrorCodeConstants.AI_LLM_FAIL;
 
 /**
@@ -134,7 +134,8 @@ public class ChannelAgentSettingsService {
             upd.setSalesStyle(StrUtil.maxLength(StrUtil.nullToEmpty((String) req.get("salesStyle")), 3000));
         }
         if (req.get("webSearch") instanceof Map<?, ?> ws) {
-            upd.setSearchBaseUrl(StrUtil.maxLength(StrUtil.nullToEmpty(StrUtil.trim((String) ws.get("baseUrl"))), 255));
+            String rawBase = StrUtil.trim((String) ws.get("baseUrl"));
+            upd.setSearchBaseUrl(StrUtil.isBlank(rawBase) ? "" : StrUtil.maxLength(WebSearchClient.normalizeBaseUrl(rawBase), 255));
             if (ws.get("apiKey") instanceof String k && StrUtil.isNotBlank(k)) {
                 upd.setSearchApiKey(k.trim()); // 不填表示不修改
             }
@@ -165,7 +166,7 @@ public class ChannelAgentSettingsService {
         ChannelAiConfigDO cfg = channelAiService.getConfig();
         if (StrUtil.hasBlank(cfg.getLlmBaseUrl(), cfg.getLlmApiKey(), cfg.getLlmModel())) {
             throw exception(AI_LLM_FAIL, "请先在「设置」中配置大模型");
-        }
+        }
         ChannelAgentSettings.Learn learn = ChannelAgentSettings.learn(cfg);
         LocalDateTime since = LocalDateTime.now().minusDays(Math.max(1, learn.getDays()));
         List<String> threads = new ArrayList<>();

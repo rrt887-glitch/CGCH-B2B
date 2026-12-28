@@ -71,4 +71,16 @@ public class ChannelAiConfigVO {
     @Schema(description = "脱敏后的 API Key 预览（仅查询返回，例如 sk-9f8a••••••••3c1d）")
     private String llmApiKeyMasked;
 
+    @Schema(description = "联网搜索接口地址（Tavily 兼容），为空时默认 https://api.tavily.com", example = "https://api.tavily.com")
+    private String searchBaseUrl;
+
+    @Schema(description = "联网搜索 API Key（保存时不填表示不修改，查询时不返回）")
+    private String searchApiKey;
+
+    @Schema(description = "是否已填写联网搜索 API Key（仅查询返回）")
+    private Boolean hasSearchKey;
+
+    @Schema(description = "脱敏后的联网搜索 API Key 预览（仅查询返回）")
+    private String searchApiKeyMasked;
+
 }

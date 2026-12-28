@@ -63,8 +63,26 @@ public final class WebSearchClient {
         }
     }
 
+    /** 规范化搜索接口根地址：去掉末尾斜杠与误填的 /search 后缀，避免拼出 /search/search 404 */
+    public static String normalizeBaseUrl(String baseUrl) {
+        String s = StrUtil.trim(baseUrl);
+        if (StrUtil.isBlank(s)) {
+            return DEFAULT_BASE_URL;
+        }
+        while (s.endsWith("/")) {
+            s = s.substring(0, s.length() - 1);
+        }
+        if (s.toLowerCase(java.util.Locale.ROOT).endsWith("/search")) {
+            s = s.substring(0, s.length() - "/search".length());
+            while (s.endsWith("/")) {
+                s = s.substring(0, s.length() - 1);
+            }
+        }
+        return StrUtil.isBlank(s) ? DEFAULT_BASE_URL : s;
+    }
+
     private static List<Hit> searchOnce(String baseUrl, String apiKey, String query) throws java.io.IOException {
-        String url = StrUtil.removeSuffix(StrUtil.blankToDefault(StrUtil.trim(baseUrl), DEFAULT_BASE_URL), "/") + "/search";
+        String url = normalizeBaseUrl(baseUrl) + "/search";
         try {
             String body = JSON.writeValueAsString(Map.of("api_key", apiKey, "query", StrUtil.maxLength(query, 380),
                     "max_results", 5, "search_depth", "basic"));

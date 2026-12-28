@@ -15,7 +15,7 @@ import { useUserStore } from '@vben/stores';
 
 import { AutoComplete, Button, Drawer, Input, InputPassword, message, Modal, Select, Tooltip } from 'ant-design-vue';
 
-import { getAgentSettings, saveAgentSettings } from '#/api/channel/agent';
+import { getAgentSettings } from '#/api/channel/agent';
 import {
   getAiConfig,
   revealAiApiKey,
@@ -35,6 +35,7 @@ import {
   refreshAgentReadiness,
   sharedAgentName,
   sharedReadiness,
+  useAgentSettings,
 } from './use-settings';
 
 defineOptions({ name: 'CgchV3Agent' });
@@ -351,8 +352,9 @@ const embedModelOptions = computed(
 );
 
 const webSearchForm = reactive({
-  baseUrl: 'https://api.tavily.com/search',
+  baseUrl: 'https://api.tavily.com',
   apiKey: '',
+  apiKeyMasked: '',
   hasKey: false,
 });
 const tavilyGuideOpen = ref(false);
@@ -411,11 +413,11 @@ async function loadModelConfig() {
     editingKey.value = !cfg.hasApiKey;
     keyRevealed.value = false;
     revealedPlainKey.value = '';
-    if (agentSet?.webSearch) {
-      webSearchForm.baseUrl = agentSet.webSearch.baseUrl || 'https://api.tavily.com/search';
-      webSearchForm.hasKey = Boolean(agentSet.webSearch.hasKey);
-      webSearchForm.apiKey = '';
-    }
+    const rawSearchBase = cfg.searchBaseUrl || agentSet?.webSearch?.baseUrl || 'https://api.tavily.com';
+    webSearchForm.baseUrl = rawSearchBase.trim().replace(/\/+$/, '').replace(/\/search$/i, '') || 'https://api.tavily.com';
+    webSearchForm.hasKey = Boolean(cfg.hasSearchKey ?? agentSet?.webSearch?.hasKey);
+    webSearchForm.apiKeyMasked = cfg.searchApiKeyMasked || '';
+    webSearchForm.apiKey = '';
   } catch {
     // 忽略无配置权限时的静默降级
   }
@@ -495,19 +497,26 @@ async function handleTestModel() {
 async function handleSaveModel() {
   savingModel.value = true;
   try {
-    const payload = { ...modelForm };
+    const payload: ChannelAiApi.Config = { ...modelForm };
     if (!editingKey.value) payload.llmApiKey = '';
-    await saveAiConfig(payload);
-    if (webSearchForm.apiKey.trim() || webSearchForm.hasKey) {
-      await saveAgentSettings({
-        webSearch: {
-          baseUrl: webSearchForm.baseUrl.trim() || 'https://api.tavily.com/search',
-          apiKey: webSearchForm.apiKey.trim() || undefined,
-        },
-      }).catch(() => {});
+    const trimmedSearchKey = webSearchForm.apiKey.trim();
+    if (trimmedSearchKey || webSearchForm.hasKey) {
+      payload.searchBaseUrl =
+        webSearchForm.baseUrl.trim().replace(/\/+$/, '').replace(/\/search$/i, '') ||
+        'https://api.tavily.com';
     }
+    if (trimmedSearchKey) {
+      payload.searchApiKey = trimmedSearchKey;
+    } else {
+      delete payload.searchApiKey;
+    }
+    await saveAiConfig(payload);
     message.success('大模型与联网搜索配置已保存并立即生效');
-    await Promise.all([loadModelConfig(), refreshAgentReadiness()]);
+    await Promise.all([
+      loadModelConfig(),
+      refreshAgentReadiness(),
+      useAgentSettings().load(true).catch(() => undefined),
+    ]);
     refreshTenantAiHealth(true);
     modelDrawerOpen.value = false;
   } finally {
@@ -980,6 +989,13 @@ function goStep(key: string) {
                 {{ webSearchForm.hasKey ? '已配置' : '未配置' }}
               </span>
             </div>
+          </div>
+          <div
+            v-if="webSearchForm.hasKey && webSearchForm.apiKeyMasked"
+            class="mb-1.5 flex items-center justify-between rounded-lg bg-white/80 px-2.5 py-1 font-mono text-[11.5px] text-[#3A3A3C]"
+          >
+            <span class="truncate">当前密钥：{{ webSearchForm.apiKeyMasked }}</span>
+            <span class="shrink-0 font-sans text-[11px] text-[#1E7E34]">已生效</span>
           </div>
           <InputPassword
             v-model:value="webSearchForm.apiKey"

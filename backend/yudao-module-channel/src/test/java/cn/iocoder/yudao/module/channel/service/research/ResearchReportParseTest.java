@@ -1,8 +1,10 @@
 package cn.iocoder.yudao.module.channel.service.research;
 
+import cn.iocoder.yudao.module.channel.service.ai.WebSearchClient;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -76,6 +78,28 @@ class ResearchReportParseTest {
         assertEquals("先澄清品类再报价", rep.get("quoteAdvice"));
         assertEquals("联系人\"Vicki Luo\"询价 500 pcs", rep.get("summary"));
         assertInstanceOf(Map.class, rep.get("buyerKind"));
+    }
+
+    @Test
+    void 联系方式等字符串数组里混入对象元素时自动拍平为可读文本() {
+        String stored = "{\"summary\":\"测试\",\"companyContacts\":["
+                + "{\"type\":\"Email\",\"value\":\"sales@acme.com\"},"
+                + "{\"name\":\"Sales Dept\",\"email\":\"info@acme.com\",\"phone\":\"+1-555-0100\"}"
+                + "],\"talkingPoints\":[{\"title\":\"切入\",\"detail\":\"重点谈交期\"}]}";
+
+        Map<String, Object> rep = ChannelResearchService.parseStoredReportAsMap(stored);
+        assertNotNull(rep);
+        assertEquals(List.of("Email：sales@acme.com", "名称：Sales Dept，邮箱：info@acme.com，电话：+1-555-0100"), rep.get("companyContacts"));
+        assertEquals(List.of("切入：重点谈交期"), rep.get("talkingPoints"));
+    }
+
+    @Test
+    void 联网搜索地址规范化自动剥离重复的search后缀() {
+        assertEquals("https://api.tavily.com", WebSearchClient.normalizeBaseUrl(null));
+        assertEquals("https://api.tavily.com", WebSearchClient.normalizeBaseUrl(""));
+        assertEquals("https://api.tavily.com", WebSearchClient.normalizeBaseUrl("https://api.tavily.com/"));
+        assertEquals("https://api.tavily.com", WebSearchClient.normalizeBaseUrl("https://api.tavily.com/search"));
+        assertEquals("https://api.tavily.com", WebSearchClient.normalizeBaseUrl("https://api.tavily.com/search/"));
     }
 
     private static String quoteForJson(String s) {

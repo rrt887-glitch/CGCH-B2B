@@ -26,6 +26,10 @@ export namespace ChannelAiApi {
     notifyMuted?: string;
     hasApiKey?: boolean;
     llmApiKeyMasked?: string;
+    searchBaseUrl?: string;
+    searchApiKey?: string;
+    hasSearchKey?: boolean;
+    searchApiKeyMasked?: string;
   }
 
   export interface Knowledge {

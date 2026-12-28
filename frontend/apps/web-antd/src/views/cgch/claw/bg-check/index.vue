@@ -361,6 +361,68 @@ function ensureHref(url?: string) {
   return /^https?:\/\//i.test(url) ? url : `https://${url}`;
 }
 
+const REPORT_OBJ_LABELS: Record<string, string> = {
+  email: '邮箱',
+  mail: '邮箱',
+  phone: '电话',
+  tel: '电话',
+  telephone: '电话',
+  mobile: '手机',
+  whatsapp: 'WhatsApp',
+  address: '地址',
+  website: '官网',
+  url: '链接',
+  linkedin: 'LinkedIn',
+  facebook: 'Facebook',
+  contact: '联系',
+  name: '名称',
+  title: '标题',
+  detail: '详情',
+  description: '说明',
+  reason: '依据',
+};
+
+/** 兜底格式化背调报告条目：兼容大模型偶发返回对象（如 {type, value} / {email, phone}），杜绝 [object Object] */
+function fmtReportItem(v: unknown): string {
+  if (v == null) return '';
+  if (typeof v === 'string') return v.trim();
+  if (typeof v === 'number' || typeof v === 'boolean') return String(v);
+  if (Array.isArray(v)) {
+    return v.map(fmtReportItem).filter(Boolean).join('、');
+  }
+  if (typeof v === 'object') {
+    const obj = v as Record<string, unknown>;
+    const nonEmptyEntries = Object.entries(obj).filter(([, val]) => Boolean(fmtReportItem(val)));
+    if (nonEmptyEntries.length <= 2) {
+      const labelKey = ['type', 'label', 'channel', 'platform', 'name', 'title', 'key'].find(
+        (k) => typeof obj[k] === 'string' && String(obj[k]).trim(),
+      );
+      const valKey = ['value', 'contact', 'detail', 'text', 'content', 'info', 'email', 'phone', 'address', 'url'].find(
+        (k) => k !== labelKey && obj[k] != null && String(obj[k]).trim(),
+      );
+      if (labelKey && valKey) {
+        const l = fmtReportItem(obj[labelKey]);
+        const val = fmtReportItem(obj[valKey]);
+        return l && val ? `${l}：${val}` : l || val;
+      }
+    }
+    const parts = nonEmptyEntries
+      .map(([k, val]) => {
+        const text = fmtReportItem(val);
+        const label = REPORT_OBJ_LABELS[k.toLowerCase()];
+        return label ? `${label}：${text}` : text;
+      })
+      .filter(Boolean);
+    return parts.join('，');
+  }
+  return String(v);
+}
+
+function fmtReportList(arr: unknown, sep = '、'): string {
+  if (!Array.isArray(arr)) return fmtReportItem(arr);
+  return arr.map(fmtReportItem).filter(Boolean).join(sep);
+}
+
 async function copyText(text: string, label = '已复制到剪贴板') {
   try {
     await navigator.clipboard.writeText(text);
@@ -377,7 +439,7 @@ function copyBrief() {
     rep.value.summary ? `概况：${rep.value.summary}` : '',
     rep.value.quoteAdvice ? `报价建议：${rep.value.quoteAdvice}` : '',
     rep.value.paymentAdvice ? `付款建议：${rep.value.paymentAdvice}` : '',
-    rep.value.risks?.length ? `风险提示：${rep.value.risks.join('；')}` : '',
+    rep.value.risks?.length ? `风险提示：${fmtReportList(rep.value.risks, '；')}` : '',
   ].filter(Boolean);
   void copyText(lines.join('\n'), '已复制背调摘要');
 }
@@ -915,7 +977,7 @@ onMounted(async () => {
                 <span>签约与报价前风险提示（{{ rep.risks.length }}）</span>
               </div>
               <ul class="bgc-risk-strip__list">
-                <li v-for="(rk, i) in rep.risks" :key="i">{{ rk }}</li>
+                <li v-for="(rk, i) in rep.risks" :key="i">{{ fmtReportItem(rk) }}</li>
               </ul>
             </div>
 
@@ -948,36 +1010,36 @@ onMounted(async () => {
                 <div class="bgc-kv-val">
                   <div class="flex flex-wrap gap-x-5 gap-y-1">
                     <span v-if="rep.purchasing.suppliers?.length">
-                      <b>采购来源：</b>{{ rep.purchasing.suppliers.join('、') }}
+                      <b>采购来源：</b>{{ fmtReportList(rep.purchasing.suppliers, '、') }}
                     </span>
                     <span v-if="rep.purchasing.products?.length">
-                      <b>采购品类：</b>{{ rep.purchasing.products.join('、') }}
+                      <b>采购品类：</b>{{ fmtReportList(rep.purchasing.products, '、') }}
                     </span>
                     <span v-if="rep.purchasing.volume">
-                      <b>预估采购量：</b>{{ rep.purchasing.volume }}
+                      <b>预估采购量：</b>{{ fmtReportItem(rep.purchasing.volume) }}
                     </span>
                   </div>
                   <div v-if="rep.purchasing.basis" class="mt-1 text-xs text-[#636366]">
-                    依据：{{ rep.purchasing.basis }}
+                    依据：{{ fmtReportItem(rep.purchasing.basis) }}
                   </div>
                 </div>
               </div>
 
               <div v-if="rep.mainProducts?.length" class="bgc-kv-item">
                 <div class="bgc-kv-label">主营产品</div>
-                <div class="bgc-kv-val">{{ rep.mainProducts.join('、') }}</div>
+                <div class="bgc-kv-val">{{ fmtReportList(rep.mainProducts, '、') }}</div>
               </div>
               <div v-if="rep.markets?.length" class="bgc-kv-item">
                 <div class="bgc-kv-label">覆盖市场</div>
-                <div class="bgc-kv-val">{{ rep.markets.join('、') }}</div>
+                <div class="bgc-kv-val">{{ fmtReportList(rep.markets, '、') }}</div>
               </div>
               <div v-if="rep.scale" class="bgc-kv-item">
                 <div class="bgc-kv-label">企业规模线索</div>
-                <div class="bgc-kv-val">{{ rep.scale }}</div>
+                <div class="bgc-kv-val">{{ fmtReportItem(rep.scale) }}</div>
               </div>
               <div v-if="rep.certifications?.length" class="bgc-kv-item">
                 <div class="bgc-kv-label">行业认证资质</div>
-                <div class="bgc-kv-val">{{ rep.certifications.join('、') }}</div>
+                <div class="bgc-kv-val">{{ fmtReportList(rep.certifications, '、') }}</div>
               </div>
               <div
                 v-if="current.website || current.facebookUrl || current.linkedinUrl"
@@ -1017,7 +1079,7 @@ onMounted(async () => {
               </div>
               <div v-if="rep.companyContacts?.length" class="bgc-kv-item">
                 <div class="bgc-kv-label">公开联系方式</div>
-                <div class="bgc-kv-val">{{ rep.companyContacts.join('；') }}</div>
+                <div class="bgc-kv-val">{{ fmtReportList(rep.companyContacts, '；') }}</div>
               </div>
             </div>
           </div>
@@ -1063,12 +1125,12 @@ onMounted(async () => {
               </div>
               <ul v-if="rep.talkingPoints?.length" class="bgc-talk-list">
                 <li v-for="(tp, i) in rep.talkingPoints" :key="i">
-                  <span class="flex-1">{{ tp }}</span>
+                  <span class="flex-1">{{ fmtReportItem(tp) }}</span>
                   <button
                     type="button"
                     class="bgc-copy-mini"
                     title="复制这条切入话术"
-                    @click="copyText(tp, '已复制破冰切入点')"
+                    @click="copyText(fmtReportItem(tp), '已复制破冰切入点')"
                   >
                     <IconifyIcon icon="lucide:copy" class="size-3" />
                   </button>
@@ -1088,8 +1150,13 @@ onMounted(async () => {
             </div>
             <ul class="bgc-bullets">
               <li v-for="(p, i) in rep.recommendedProducts" :key="i">
-                <b>{{ p.name }}</b>
-                <span v-if="p.reason" class="text-[#636366]">：{{ p.reason }}</span>
+                <template v-if="typeof p === 'string'">
+                  <span>{{ p }}</span>
+                </template>
+                <template v-else>
+                  <b>{{ p.name }}</b>
+                  <span v-if="p.reason" class="text-[#636366]">：{{ p.reason }}</span>
+                </template>
               </li>
             </ul>
           </div>
@@ -1107,7 +1174,7 @@ onMounted(async () => {
                 </div>
               </div>
               <ul class="bgc-bullets">
-                <li v-for="(x, i) in rep?.[s.key]" :key="i">{{ x }}</li>
+                <li v-for="(x, i) in rep?.[s.key]" :key="i">{{ fmtReportItem(x) }}</li>
               </ul>
             </div>
           </div>

@@ -110,6 +110,16 @@ public class ChannelAiService {
         if (StrUtil.isBlank(req.getLlmApiKey())) {
             req.setLlmApiKey(null); // 不填表示不修改
         }
+        if (StrUtil.isBlank(req.getSearchApiKey())) {
+            req.setSearchApiKey(null); // 不填表示不修改
+        } else {
+            req.setSearchApiKey(req.getSearchApiKey().trim());
+        }
+        if (StrUtil.isBlank(req.getSearchBaseUrl())) {
+            req.setSearchBaseUrl(null);
+        } else {
+            req.setSearchBaseUrl(StrUtil.maxLength(WebSearchClient.normalizeBaseUrl(req.getSearchBaseUrl()), 255));
+        }
         if (old == null) {
             req.setId(null);
             channelAiConfigMapper.insert(req);

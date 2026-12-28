@@ -55,14 +55,14 @@ public class ChannelAiController {
 
     @GetMapping("/agent-settings")
     @Operation(summary = "获取智能体配置")
-    @PreAuthorize("@ss.hasPermission('channel:ai:config')")
+    @PreAuthorize("@ss.hasPermission('channel:ai:config') or @ss.hasAnyRoles('tenant_admin', 'super_admin')")
     public CommonResult<Map<String, Object>> getAgentSettings() {
         return success(agentSettingsService.get());
     }
 
     @PutMapping("/agent-settings")
     @Operation(summary = "保存智能体配置，只更新请求里带的部分（skills、handoff、opening、learn、salesStyle、humanPauseHours）")
-    @PreAuthorize("@ss.hasPermission('channel:ai:config')")
+    @PreAuthorize("@ss.hasPermission('channel:ai:config') or @ss.hasAnyRoles('tenant_admin', 'super_admin')")
     public CommonResult<Boolean> saveAgentSettings(@RequestBody Map<String, Object> req) {
         agentSettingsService.save(req);
         return success(true);
@@ -139,8 +139,11 @@ public class ChannelAiController {
         ChannelAiConfigVO vo = BeanUtils.toBean(c, ChannelAiConfigVO.class);
         vo.setHasApiKey(StrUtil.isNotBlank(c.getLlmApiKey()));
         vo.setLlmApiKeyMasked(maskApiKey(c.getLlmApiKey()));
+        vo.setHasSearchKey(StrUtil.isNotBlank(c.getSearchApiKey()));
+        vo.setSearchApiKeyMasked(maskApiKey(c.getSearchApiKey()));
         vo.setDeepModel(StrUtil.nullToEmpty(ChannelAgentSettings.skills(c).getDeepModel()));
         vo.setLlmApiKey(null);
+        vo.setSearchApiKey(null);
         return success(vo);
     }
 
@@ -160,7 +163,7 @@ public class ChannelAiController {
         if (k.length() <= 8) {
             return k.substring(0, Math.min(2, k.length())) + "••••••";
         }
-        int head = k.startsWith("sk-") ? 6 : 4;
+        int head = (k.startsWith("sk-") || k.startsWith("tvly-")) ? 6 : 4;
         return k.substring(0, head) + "••••••••••••" + k.substring(k.length() - 4);
     }
 

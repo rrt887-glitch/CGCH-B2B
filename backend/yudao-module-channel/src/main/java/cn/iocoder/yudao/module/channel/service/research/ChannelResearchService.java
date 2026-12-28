@@ -740,7 +740,7 @@ public class ChannelResearchService {
                 + "businessType（manufacturer/brand/distributor/wholesaler/retailer/e-commerce/trading/other 之一）, "
                 + "buyerKind（{\"kind\": \"trader\" 贸易商/转卖 | \"end_user\" 终端工厂/自用 | \"unknown\", \"reason\": 依据}）, "
                 + "mainProducts（数组）, markets（数组）, scale（规模线索，原文依据）, certifications（数组）, "
-                + "companyContacts（数组，官网公开的公司联系方式）, "
+                + "companyContacts（字符串数组，官网公开的公司联系方式，每项用纯字符串如 \"邮箱：sales@xxx.com\"、\"电话：+1-xxx\"，不要返回对象）, "
                 + "purchasing（{\"suppliers\": 最近的供应商或采购来源数组, \"products\": 采购的品类数组, \"volume\": 采购量或频率线索, \"basis\": 依据}）, "
                 + "creditSignals（数组：付款能力与信用线索，如成立年限、规模、负面信息）, "
                 + "purchasingSignals（数组：他们可能向我们采购什么、依据是什么）, painPoints（数组：对方可能的痛点，如交期、价格、新品、认证）, "
@@ -836,7 +836,8 @@ public class ChannelResearchService {
 
     /**
      * 读取已入库的背调 report JSON；若属于历史解析失败导致整段原始 JSON 被塞进 summary 的脏记录，
-     * 自动二次修复为结构化报告，确保历史记录无需重跑也能正常展示。
+     * 自动二次修复为结构化报告，并将字符串数组字段里偶发的对象元素规范化为可读文本，
+     * 确保所有前端页面与历史记录无需重跑也能正常展示（杜绝 [object Object]）。
      */
     public static JsonNode parseStoredReport(String storedJson) {
         if (StrUtil.isBlank(storedJson)) {
@@ -844,17 +845,149 @@ public class ChannelResearchService {
         }
         JsonNode node = tryParseObject(storedJson, LENIENT_JSON);
         if (node == null) {
-            return parseReport(storedJson);
-        }
-        String summary = node.path("summary").asText("");
-        if (looksLikeEmbeddedJsonReport(summary)) {
-            JsonNode recovered = parseReport(summary);
-            if (recovered != null && recovered.isObject()
-                    && !looksLikeEmbeddedJsonReport(recovered.path("summary").asText(""))) {
-                return recovered;
+            node = parseReport(storedJson);
+        } else {
+            String summary = node.path("summary").asText("");
+            if (looksLikeEmbeddedJsonReport(summary)) {
+                JsonNode recovered = parseReport(summary);
+                if (recovered != null && recovered.isObject()
+                        && !looksLikeEmbeddedJsonReport(recovered.path("summary").asText(""))) {
+                    node = recovered;
+                }
             }
         }
-        return node;
+        return normalizeReportNode(node);
+    }
+
+    private static final List<String> STRING_ARRAY_FIELDS = List.of(
+            "companyContacts", "mainProducts", "markets", "certifications",
+            "creditSignals", "purchasingSignals", "painPoints", "talkingPoints",
+            "risks", "modelKnowledge");
+
+    private static final List<String> OBJ_LABEL_KEYS = List.of(
+            "type", "label", "channel", "platform", "name", "title", "key");
+
+    private static final List<String> OBJ_VALUE_KEYS = List.of(
+            "value", "contact", "detail", "text", "content", "info", "email", "phone", "address", "url");
+
+    private static final Map<String, String> OBJ_FIELD_LABELS = Map.ofEntries(
+            Map.entry("email", "邮箱"),
+            Map.entry("mail", "邮箱"),
+            Map.entry("phone", "电话"),
+            Map.entry("tel", "电话"),
+            Map.entry("telephone", "电话"),
+            Map.entry("mobile", "手机"),
+            Map.entry("whatsapp", "WhatsApp"),
+            Map.entry("address", "地址"),
+            Map.entry("website", "官网"),
+            Map.entry("url", "链接"),
+            Map.entry("linkedin", "LinkedIn"),
+            Map.entry("facebook", "Facebook"),
+            Map.entry("name", "名称"));
+
+    private static JsonNode normalizeReportNode(JsonNode node) {
+        if (!(node instanceof com.fasterxml.jackson.databind.node.ObjectNode obj)) {
+            return node;
+        }
+        for (String field : STRING_ARRAY_FIELDS) {
+            normalizeStringArrayField(obj, field);
+        }
+        if (obj.get("purchasing") instanceof com.fasterxml.jackson.databind.node.ObjectNode purchasing) {
+            normalizeStringArrayField(purchasing, "suppliers");
+            normalizeStringArrayField(purchasing, "products");
+        }
+        return obj;
+    }
+
+    private static void normalizeStringArrayField(com.fasterxml.jackson.databind.node.ObjectNode parent, String field) {
+        JsonNode arr = parent.get(field);
+        if (arr == null || !arr.isArray()) {
+            return;
+        }
+        boolean hasNonText = false;
+        for (JsonNode item : arr) {
+            if (!item.isTextual()) {
+                hasNonText = true;
+                break;
+            }
+        }
+        if (!hasNonText) {
+            return;
+        }
+        com.fasterxml.jackson.databind.node.ArrayNode out = JSON.createArrayNode();
+        for (JsonNode item : arr) {
+            String formatted = flattenJsonItem(item);
+            if (StrUtil.isNotBlank(formatted)) {
+                out.add(formatted);
+            }
+        }
+        parent.set(field, out);
+    }
+
+    private static String flattenJsonItem(JsonNode item) {
+        if (item == null || item.isNull() || item.isMissingNode()) {
+            return "";
+        }
+        if (item.isTextual()) {
+            return item.asText().trim();
+        }
+        if (item.isValueNode()) {
+            return item.asText().trim();
+        }
+        if (item.isArray()) {
+            List<String> parts = new ArrayList<>();
+            for (JsonNode child : item) {
+                String t = flattenJsonItem(child);
+                if (StrUtil.isNotBlank(t)) {
+                    parts.add(t);
+                }
+            }
+            return String.join("、", parts);
+        }
+        if (item.isObject()) {
+            int nonEmptyCount = 0;
+            java.util.Iterator<Map.Entry<String, JsonNode>> cntIt = item.fields();
+            while (cntIt.hasNext()) {
+                if (StrUtil.isNotBlank(flattenJsonItem(cntIt.next().getValue()))) {
+                    nonEmptyCount++;
+                }
+            }
+            if (nonEmptyCount <= 2) {
+                String labelKey = null;
+                for (String k : OBJ_LABEL_KEYS) {
+                    JsonNode v = item.get(k);
+                    if (v != null && v.isTextual() && StrUtil.isNotBlank(v.asText())) {
+                        labelKey = k;
+                        break;
+                    }
+                }
+                String valKey = null;
+                for (String k : OBJ_VALUE_KEYS) {
+                    if (k.equals(labelKey)) continue;
+                    JsonNode v = item.get(k);
+                    if (v != null && !v.isNull() && StrUtil.isNotBlank(flattenJsonItem(v))) {
+                        valKey = k;
+                        break;
+                    }
+                }
+                if (labelKey != null && valKey != null) {
+                    String l = flattenJsonItem(item.get(labelKey));
+                    String v = flattenJsonItem(item.get(valKey));
+                    return StrUtil.isNotBlank(l) && StrUtil.isNotBlank(v) ? l + "：" + v : StrUtil.blankToDefault(l, v);
+                }
+            }
+            List<String> parts = new ArrayList<>();
+            java.util.Iterator<Map.Entry<String, JsonNode>> it = item.fields();
+            while (it.hasNext()) {
+                Map.Entry<String, JsonNode> e = it.next();
+                String text = flattenJsonItem(e.getValue());
+                if (StrUtil.isBlank(text)) continue;
+                String cnLabel = OBJ_FIELD_LABELS.get(e.getKey().toLowerCase(Locale.ROOT));
+                parts.add(cnLabel != null ? cnLabel + "：" + text : text);
+            }
+            return String.join("，", parts);
+        }
+        return "";
     }
 
     @SuppressWarnings("unchecked")
