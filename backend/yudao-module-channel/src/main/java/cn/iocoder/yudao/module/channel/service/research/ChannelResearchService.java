@@ -112,12 +112,13 @@ public class ChannelResearchService {
         fetcher = new WebsiteFetcher(StrUtil.split(allowedPrivateHosts, ',', true, true));
     }
 
-    /** 服务启动/发版重启后，自动回收各租户遗留超过 5 分钟的僵尸 running 背调记录，避免界面一直卡在「背调中」 */
+    /** 服务启动/发版重启后，自动回收各租户遗留的僵尸 running 背调记录（创建于本次启动之前的），避免界面一直卡在「背调中」 */
     @org.springframework.context.event.EventListener(org.springframework.boot.context.event.ApplicationReadyEvent.class)
     public void recoverOrphanedRunningOnStartup() {
         try {
             TenantUtils.executeIgnore(() -> {
-                java.time.LocalDateTime cutoff = java.time.LocalDateTime.now().minusMinutes(5);
+                // 老进程里的 running 记录都创建于本次启动前（预留 15s 给启动窗口内新进来的请求，避免误杀）
+                java.time.LocalDateTime cutoff = java.time.LocalDateTime.now().minusSeconds(15);
                 List<ChannelResearchDO> stuck = channelResearchMapper.selectList(
                         new LambdaQueryWrapperX<ChannelResearchDO>()
                                 .eq(ChannelResearchDO::getStatus, ChannelResearchDO.STATUS_RUNNING)
@@ -266,10 +267,10 @@ public class ChannelResearchService {
             java.time.LocalDateTime lastTouch = dup.getUpdateTime() != null ? dup.getUpdateTime() : dup.getCreateTime();
             boolean stuckRunning = ChannelResearchDO.STATUS_RUNNING.equals(dup.getStatus())
                     && lastTouch != null
-                    && lastTouch.isBefore(java.time.LocalDateTime.now().minusMinutes(4));
+                    && lastTouch.isBefore(java.time.LocalDateTime.now().minusMinutes(8));
             boolean explicitRerun = force && ChannelResearchDO.STATUS_DONE.equals(dup.getStatus());
             if (ChannelResearchDO.STATUS_FAILED.equals(dup.getStatus()) || stuckRunning || explicitRerun) {
-                // 失败记录、卡死超过 4 分钟的僵尸 running 记录或用户显式点击「重新背调」时，复用原记录重新执行（ZHISHU-02）
+                // 失败记录、卡死超过 8 分钟（> 150s LLM 超时重试的最坏 ~5 分钟）的僵尸 running 记录或用户显式点击「重新背调」时，复用原记录重新执行（ZHISHU-02）
                 channelResearchMapper.updateById(new ChannelResearchDO().setId(dup.getId())
                         .setStatus(ChannelResearchDO.STATUS_RUNNING).setReasonDetail("")
                         .setCompanyName(StrUtil.maxLength(name, 200)).setWebsite(site)
@@ -546,7 +547,7 @@ public class ChannelResearchService {
         // 5. 大模型整理（资料不足时可补充自身掌握的公开知识，单独标注）
         try {
             String model = cn.iocoder.yudao.module.channel.service.ai.ChannelAgentSettings.resolveDeepModel(cfg);
-            LlmClient.Result res = LlmClient.chatJson(cfg.getLlmBaseUrl(), cfg.getLlmApiKey(), model, List.of(
+            LlmClient.Result res = LlmClient.chatJsonLong(cfg.getLlmBaseUrl(), cfg.getLlmApiKey(), model, List.of(
                     LlmClient.Message.system(systemPrompt()), LlmClient.Message.user(userPrompt(r, clues, pages, history, hits, siteNote))), 0.2);
             JsonNode report = parseReport(res.content());
             channelAiUsageService.consume("research", id, r.getUserId(), res.promptTokens() + res.completionTokens(), "深度背调");

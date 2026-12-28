@@ -167,18 +167,28 @@ public final class LlmClient {
 
     /**
      * 强制 JSON 输出模式（response_format = json_object）。
-     * 若上游模型/代理不支持 response_format（返回 400），自动降级为普通对话重试一次。
+     * 若上游模型/代理不支持 response_format（返回 400/422），自动降级为普通对话重试一次。
+     * 超时 90s、网络超时不重试（保持同步接口在前端/网关超时以内）。
      */
     public static Result chatJson(String baseUrl, String apiKey, String model, List<Message> messages, double temperature) {
         return chat(baseUrl, apiKey, model, messages, temperature, true);
     }
 
+    /**
+     * 长时间推理专用（全网背调等异步后台任务）：150s 超时；网络超时/断连时再给一次机会（最坏约 5 分钟）。
+     * 不要用于同步 HTTP 接口（会超过前端/网关超时）。
+     */
+    public static Result chatJsonLong(String baseUrl, String apiKey, String model, List<Message> messages, double temperature) {
+        return chatWithRetry(baseUrl, apiKey, model, messages, temperature, true, 0, 150, true);
+    }
+
     private static Result chat(String baseUrl, String apiKey, String model, List<Message> messages, double temperature, boolean jsonMode) {
-        return chatWithRetry(baseUrl, apiKey, model, messages, temperature, jsonMode, 0);
+        return chatWithRetry(baseUrl, apiKey, model, messages, temperature, jsonMode, 0, 90, false);
     }
 
     private static Result chatWithRetry(String baseUrl, String apiKey, String model, List<Message> messages,
-                                        double temperature, boolean jsonMode, int attempt) {
+                                        double temperature, boolean jsonMode, int attempt,
+                                        int timeoutSeconds, boolean retryOnTimeout) {
         if (StrUtil.hasBlank(baseUrl, apiKey, model)) {
             throw new LlmException("请先在数字员工设置中填写大模型接口地址、API Key 和模型名称");
         }
@@ -193,8 +203,7 @@ public final class LlmClient {
             ArrayNode arr = body.putArray("messages");
             messages.forEach(m -> arr.addObject().put("role", m.role()).put("content", m.content()));
             String url = StrUtil.removeSuffix(baseUrl.trim(), "/") + "/chat/completions";
-            // 结构化深度报告（如全网背调）上下文长、字段多，给 150s 超时避免推理模型/高峰期被 90s 截断
-            Duration timeout = Duration.ofSeconds(jsonMode ? 150 : 90);
+            Duration timeout = Duration.ofSeconds(timeoutSeconds);
             HttpResponse<String> resp = HTTP.send(HttpRequest.newBuilder(URI.create(url))
                             .timeout(timeout)
                             .header("Authorization", "Bearer " + apiKey)
@@ -206,11 +215,13 @@ public final class LlmClient {
                 int sc = resp.statusCode();
                 if (jsonMode && (sc == 400 || sc == 422
                         || StrUtil.containsAnyIgnoreCase(resp.body(), "response_format", "json_object"))) {
-                    return chatWithRetry(baseUrl, apiKey, model, messages, temperature, false, attempt);
+                    return chatWithRetry(baseUrl, apiKey, model, messages, temperature, false, attempt,
+                            timeoutSeconds, retryOnTimeout);
                 }
                 if (attempt == 0 && (sc == 429 || sc == 502 || sc == 503 || sc == 504)) {
                     Thread.sleep(1500);
-                    return chatWithRetry(baseUrl, apiKey, model, messages, temperature, jsonMode, 1);
+                    return chatWithRetry(baseUrl, apiKey, model, messages, temperature, jsonMode, 1,
+                            timeoutSeconds, retryOnTimeout);
                 }
                 JsonNode err = json.path("error");
                 String msg = err.isTextual() ? err.asText() : err.path("message").asText("HTTP " + sc);
@@ -230,14 +241,15 @@ public final class LlmClient {
             Thread.currentThread().interrupt();
             throw new LlmException("请求被中断");
         } catch (java.io.IOException e) {
-            if (attempt == 0) {
+            if (retryOnTimeout && attempt == 0) {
                 try {
                     Thread.sleep(1200);
                 } catch (InterruptedException ie) {
                     Thread.currentThread().interrupt();
                     throw new LlmException("请求被中断");
                 }
-                return chatWithRetry(baseUrl, apiKey, model, messages, temperature, jsonMode, 1);
+                return chatWithRetry(baseUrl, apiKey, model, messages, temperature, jsonMode, 1,
+                        timeoutSeconds, retryOnTimeout);
             }
             throw new LlmException("无法连接大模型接口：" + StrUtil.blankToDefault(e.getMessage(), e.getClass().getSimpleName()));
         } catch (Exception e) {

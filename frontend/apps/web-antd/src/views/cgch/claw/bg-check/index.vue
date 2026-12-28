@@ -271,7 +271,8 @@ async function open(id: number) {
     let attempts = 0;
     timer = setInterval(async () => {
       attempts++;
-      if (attempts > 60 || seq !== openSeq) {
+      // 背调 LLM 单次超时 150s、超时还会重试一次（最坏 ~5 分钟），轮询上限放到 7 分钟，避免提前停轮询界面一直卡「背调中」
+      if (attempts > 210 || seq !== openSeq) {
         stopTimers();
         return;
       }
