@@ -338,6 +338,9 @@ const latestMailId = computed(
 const importedFollowUpFallback = computed(() => {
   const text = String(detail.value?.contactLastContent || '').trim();
   if (!text) return null;
+  // 有聊天/邮件时间轴时，contactLastContent 通常就是最后一条消息（渠道同步会覆盖成消息原文），
+  // 再当「导入跟进」展示会与消息重复且标错来源；只对完全没有消息的历史导入客户做兜底。
+  if (channelItems.value.length > 0) return null;
   const alreadyInList = followUpItems.value.some(
     (f) => String(f.content || '').trim() === text,
   );
