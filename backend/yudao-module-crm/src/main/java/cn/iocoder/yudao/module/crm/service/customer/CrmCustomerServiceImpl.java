@@ -706,6 +706,17 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
                             .setContactLastTime(LocalDateTime.now());
                 }
                 customerMapper.insert(customer);
+                // 导入模板填写了「跟进情况」时同步写入跟进记录表，确保客户抽屉「跟进与聊天 / 跟进小记」直接可见
+                if (StrUtil.isNotBlank(customer.getContactLastContent())) {
+                    followUpRecordMapper.insert(new cn.iocoder.yudao.module.crm.dal.dataobject.followup.CrmFollowUpRecordDO()
+                            .setBizType(CrmBizTypeEnum.CRM_CUSTOMER.getType())
+                            .setBizId(customer.getId())
+                            .setContent(customer.getContactLastContent())
+                            .setPicUrls(new ArrayList<>())
+                            .setFileUrls(new ArrayList<>())
+                            .setBusinessIds(new ArrayList<>())
+                            .setContactIds(new ArrayList<>()));
+                }
                 indexCustomerForDedup(customer, existingByPhone, existingByEmail, existingByName);
                 indexCustomerInFile(fileByPhone, fileByEmail, fileByName, customer, rowNo);
                 respVO.getCreateCustomerNames().add(importCustomer.getName());

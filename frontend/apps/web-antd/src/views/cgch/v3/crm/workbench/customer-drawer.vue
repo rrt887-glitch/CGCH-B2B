@@ -334,6 +334,29 @@ const latestMailId = computed(
   () => channelItems.value.find((i) => i.channel === 'mail' && i.mailId)?.mailId,
 );
 
+/** 兼容历史已导入客户：旧版导入只写了 customer.contactLastContent 未建跟进记录，兜底在时间轴展示 */
+const importedFollowUpFallback = computed(() => {
+  const text = String(detail.value?.contactLastContent || '').trim();
+  if (!text) return null;
+  const alreadyInList = followUpItems.value.some(
+    (f) => String(f.content || '').trim() === text,
+  );
+  if (alreadyInList) return null;
+  const rawTime = detail.value?.contactLastTime || detail.value?.createTime;
+  const ts = dayjs(rawTime as any).isValid() ? dayjs(rawTime as any).valueOf() : 0;
+  return {
+    id: `fu-imported-${detail.value?.id ?? 0}`,
+    kind: 'followup' as const,
+    stageLog: false,
+    followupId: undefined as number | undefined,
+    ts,
+    platformLabel: '导入跟进',
+    creator: detail.value?.ownerUserName || '导入记录',
+    content: text,
+    nextTime: undefined as string | undefined,
+  };
+});
+
 const unifiedStream = computed(() => {
   const merged: Array<{
     ai?: boolean;
@@ -353,7 +376,7 @@ const unifiedStream = computed(() => {
     ts: number;
   }> = [];
 
-  if (streamFilter.value !== 'followup') {
+  if (streamFilter.value === 'all' || streamFilter.value === 'message') {
     const PLATFORM_NAME: Record<string, string> = {
       whatsapp: 'WhatsApp',
       messenger: 'Facebook',
@@ -402,6 +425,9 @@ const unifiedStream = computed(() => {
         nextTime: f.nextTime,
       });
     });
+    if (streamFilter.value !== 'stage' && importedFollowUpFallback.value) {
+      merged.push(importedFollowUpFallback.value);
+    }
   }
 
   return merged.sort((a, b) => b.ts - a.ts);
@@ -415,7 +441,10 @@ const stageLogCount = computed(
     ).length,
 );
 const followNoteCount = computed(
-  () => followUpItems.value.length - stageLogCount.value,
+  () =>
+    followUpItems.value.length -
+    stageLogCount.value +
+    (importedFollowUpFallback.value ? 1 : 0),
 );
 
 /** 空态按当前筛选说明「没有哪一类记录」，不再一律说没有聊天与跟进 */
@@ -992,7 +1021,15 @@ async function handleAddFollowUp() {
 
 async function handleDeleteFollowUp(fuId?: number) {
   if (!fuId || !detail.value) return;
+  const target = followUpItems.value.find((f) => f.id === fuId);
   await deleteFollowUpRecord(fuId);
+  if (
+    target &&
+    String(detail.value.contactLastContent || '').trim() ===
+      String(target.content || '').trim()
+  ) {
+    detail.value.contactLastContent = '';
+  }
   message.success('已删除跟进记录');
   await loadTimeline(detail.value.id);
 }

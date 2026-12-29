@@ -2,11 +2,14 @@ package cn.iocoder.yudao.module.crm.service.followup;
 
 import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.util.ObjUtil;
+import cn.hutool.core.util.StrUtil;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.common.util.object.BeanUtils;
 import cn.iocoder.yudao.module.crm.controller.admin.followup.vo.CrmFollowUpRecordPageReqVO;
 import cn.iocoder.yudao.module.crm.controller.admin.followup.vo.CrmFollowUpRecordSaveReqVO;
+import cn.iocoder.yudao.module.crm.dal.dataobject.customer.CrmCustomerDO;
 import cn.iocoder.yudao.module.crm.dal.dataobject.followup.CrmFollowUpRecordDO;
+import cn.iocoder.yudao.module.crm.dal.mysql.customer.CrmCustomerMapper;
 import cn.iocoder.yudao.module.crm.dal.mysql.followup.CrmFollowUpRecordMapper;
 import cn.iocoder.yudao.module.crm.enums.common.CrmBizTypeEnum;
 import cn.iocoder.yudao.module.crm.enums.permission.CrmPermissionLevelEnum;
@@ -41,6 +44,8 @@ public class CrmFollowUpRecordServiceImpl implements CrmFollowUpRecordService {
 
     @Resource
     private CrmFollowUpRecordMapper crmFollowUpRecordMapper;
+    @Resource
+    private CrmCustomerMapper crmCustomerMapper;
 
     @Resource
     @Lazy
@@ -115,6 +120,21 @@ public class CrmFollowUpRecordServiceImpl implements CrmFollowUpRecordService {
 
         // 删除
         crmFollowUpRecordMapper.deleteById(id);
+
+        // 若删除的是客户当前展示的最后一条跟进内容，同步回退为剩余最新一条（或清空），避免已删记录残留回显
+        if (ObjUtil.equal(CrmBizTypeEnum.CRM_CUSTOMER.getType(), followUpRecord.getBizType())) {
+            CrmCustomerDO c = crmCustomerMapper.selectById(followUpRecord.getBizId());
+            if (c != null && java.util.Objects.equals(StrUtil.trim(c.getContactLastContent()), StrUtil.trim(followUpRecord.getContent()))) {
+                List<CrmFollowUpRecordDO> remain = crmFollowUpRecordMapper.selectListByBiz(
+                        CrmBizTypeEnum.CRM_CUSTOMER.getType(), List.of(followUpRecord.getBizId()));
+                String nextContent = remain.stream()
+                        .filter(r -> StrUtil.isNotBlank(r.getContent()) && !r.getContent().startsWith("客户阶段："))
+                        .max(java.util.Comparator.comparing(CrmFollowUpRecordDO::getId))
+                        .map(CrmFollowUpRecordDO::getContent)
+                        .orElse("");
+                crmCustomerMapper.updateById(new CrmCustomerDO().setId(c.getId()).setContactLastContent(nextContent));
+            }
+        }
     }
 
     @Override
