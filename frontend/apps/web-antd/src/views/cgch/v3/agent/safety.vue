@@ -50,16 +50,18 @@ async function setChannelMode(
     message.warning('请先完成上岗必检项（接入大模型并喂入至少 1 份资料）后再开启上岗');
     return;
   }
+  if (mode !== 'off' && sharedReadiness[channel] === mode) return;
   if (modeSaving.value) return;
   modeSaving.value = true;
   try {
-    const currentCfg = await getAiConfig().catch(() => ({}));
+    // 必须拿到完整最新配置再提交，禁止在拉取失败时用空对象覆写其他渠道模式与参数
+    const currentCfg = await getAiConfig();
     await saveAiConfig({ ...currentCfg, [channel]: mode });
     sharedReadiness[channel] = mode;
-    const chName = channel === 'waMode' ? 'WhatsApp' : '外贸邮件';
+    const chName = channel === 'waMode' ? 'WhatsApp / 社媒会话' : '外贸邮件';
     const modeName =
       mode === 'auto' ? '自动回复' : mode === 'draft' ? '只起草待审' : '已关闭';
-    message.success(`${chName} 接待已切换为：${modeName}`);
+    message.success(`${chName}接待已切换为：${modeName}`);
   } finally {
     modeSaving.value = false;
   }
