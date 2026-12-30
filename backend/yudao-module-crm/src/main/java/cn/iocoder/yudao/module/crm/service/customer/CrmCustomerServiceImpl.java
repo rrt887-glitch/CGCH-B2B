@@ -1451,7 +1451,7 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
                         cn.iocoder.yudao.module.crm.dal.dataobject.tag.CrmTagDO.builder()
                                 .name(name)
                                 .parentId(cn.iocoder.yudao.module.crm.dal.dataobject.tag.CrmTagDO.PARENT_ID_ROOT)
-                                .color(DEFAULT_PALETTE[Math.abs(name.hashCode()) % DEFAULT_PALETTE.length])
+                                .color(DEFAULT_PALETTE[Math.floorMod(name.hashCode(), DEFAULT_PALETTE.length)])
                                 .sort(0)
                                 .build();
                 crmTagMapper.insert(created);
@@ -1479,7 +1479,7 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
         cn.iocoder.yudao.module.crm.dal.dataobject.nature.CrmCustomerNatureDO created =
                 cn.iocoder.yudao.module.crm.dal.dataobject.nature.CrmCustomerNatureDO.builder()
                         .name(name)
-                        .color(DEFAULT_PALETTE[Math.abs(name.hashCode()) % DEFAULT_PALETTE.length])
+                        .color(DEFAULT_PALETTE[Math.floorMod(name.hashCode(), DEFAULT_PALETTE.length)])
                         .sort(0)
                         .build();
         crmCustomerNatureMapper.insert(created);

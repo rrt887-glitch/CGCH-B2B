@@ -68,6 +68,7 @@ const aiExtracting = ref(false);
 const uploading = ref(false);
 const rawOriginalContent = ref('');
 const aiReplacedContent = ref('');
+const collectingFromMessage = ref(false);
 const aiVariables = ref<AiExtractQuickReplyResult['variables']>([]);
 const usingTemplateVars = ref(true);
 let extractSeq = 0;
@@ -149,6 +150,7 @@ function openCreateItem(defaultCategoryId?: number) {
   });
   rawOriginalContent.value = '';
   aiReplacedContent.value = '';
+  collectingFromMessage.value = false;
   aiVariables.value = [];
   usingTemplateVars.value = false;
   inlineCatAdding.value = false;
@@ -168,6 +170,7 @@ function openEditItem(item: QuickReplyApi.Item) {
   });
   rawOriginalContent.value = '';
   aiReplacedContent.value = '';
+  collectingFromMessage.value = false;
   aiVariables.value = [];
   usingTemplateVars.value = false;
   inlineCatAdding.value = false;
@@ -195,6 +198,7 @@ async function openCollectFromMessage(params: {
   });
   rawOriginalContent.value = cleanText;
   aiReplacedContent.value = '';
+  collectingFromMessage.value = true;
   aiVariables.value = [];
   usingTemplateVars.value = true;
   inlineCatAdding.value = false;
@@ -407,7 +411,7 @@ defineExpose({
   <!-- 1. 新建 / 编辑 / 收藏话术弹窗 -->
   <Modal
     v-model:open="itemOpen"
-    :title="itemForm.id ? '编辑话术' : rawOriginalContent ? '☆ 加入话术库' : '添加话术'"
+    :title="itemForm.id ? '编辑话术' : collectingFromMessage ? '☆ 加入话术库' : '添加话术'"
     :width="560"
     centered
     :confirm-loading="itemSaving"

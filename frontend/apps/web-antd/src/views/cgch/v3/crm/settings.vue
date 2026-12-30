@@ -379,7 +379,11 @@ function openEdit(t: CgchCrmApi.TreeNode) {
 }
 
 async function handleSaveEdit() {
-  if (!editForm.id || !editForm.name.trim()) return;
+  if (!editForm.id) return;
+  if (!editForm.name.trim()) {
+    message.warning(editForm.kind === 'nature' ? '请输入客户性质名称' : '请输入标签名称');
+    return;
+  }
   editSaving.value = true;
   try {
     if (editForm.kind === 'nature') {
