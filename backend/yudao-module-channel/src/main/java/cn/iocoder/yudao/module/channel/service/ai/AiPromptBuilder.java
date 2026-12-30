@@ -79,9 +79,11 @@ public final class AiPromptBuilder {
                 .append("3. 遇到下列任一需人工介入的情况，只输出转人工标记，不要输出其他任何内容。标记格式为 [HANDOFF:类别]（拿不准类别时输出 ")
                 .append(HANDOFF).append("）：\n")
                 .append(handoffRules(cfg));
+        boolean webQuoteActive = skills.isQuote() && skills.isWebQuote()
+                && cfg != null && StrUtil.isNotBlank(cfg.getSearchApiKey());
         if (!skills.isQuote()) {
             sb.append("- 企业未开启 AI 报价权限：客户询问具体价格、单价或起订量报价时，严禁自行报价，只输出 [HANDOFF:permission]。\n");
-        } else if (eval != null && eval.asksPrice() && !eval.hasVerifiedPriceEvidence() && eval.verifiedQuote() == null) {
+        } else if (!webQuoteActive && eval != null && eval.asksPrice() && !eval.hasVerifiedPriceEvidence() && eval.verifiedQuote() == null) {
             sb.append("- 当前企业资料中未找到该产品的有效授权单价（或价格已失效）：严禁编造任何金额或价格区间，只输出 [HANDOFF:missing]。\n");
         }
 

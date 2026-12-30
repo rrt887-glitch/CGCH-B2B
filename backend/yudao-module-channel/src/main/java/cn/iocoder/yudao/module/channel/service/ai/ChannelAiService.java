@@ -56,6 +56,30 @@ public class ChannelAiService {
     private static final int HISTORY_CHARS = 2000;
     /** 系统退信、通知类邮件不回复 */
     private static final Pattern NO_REPLY = Pattern.compile("(?i)(no-?reply|mailer-daemon|postmaster|notification|bounce)");
+    /** 正在处理或近期已处理完的入站消息幂等锁（防同一条客户消息重复回调生成重复草稿或重复外发，验收 #08） */
+    private final Set<String> inFlightInboundKeys = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final Map<String, Long> processedInboundKeys = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private String inboundDedupKey(String channel, Long refId, Long messageId) {
+        Long tid = cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder.getTenantId();
+        return (tid == null ? 0L : tid) + ":" + channel + ":" + (refId == null ? 0L : refId) + ":" + (messageId == null ? 0L : messageId);
+    }
+
+    private boolean tryAcquireInboundSlot(String key) {
+        long now = System.currentTimeMillis();
+        if (processedInboundKeys.size() > 4096) {
+            processedInboundKeys.entrySet().removeIf(e -> now - e.getValue() > 600_000L);
+        }
+        Long prev = processedInboundKeys.get(key);
+        if (prev != null && now - prev < 600_000L) {
+            return false;
+        }
+        return inFlightInboundKeys.add(key);
+    }
+
+    private void markInboundProcessed(String key) {
+        processedInboundKeys.put(key, System.currentTimeMillis());
+    }
 
     @Resource
     private cn.iocoder.yudao.module.channel.service.policy.ChannelSendPolicyService channelSendPolicyService;
@@ -1066,7 +1090,8 @@ public class ChannelAiService {
 
         String system = AiPromptBuilder.systemPrompt(cfg, knowledge, customerText, channel,
                 sem == null ? null : sem.scores(), activePolicy, eval);
-        system = system + webQuoteBlock(cfg, customerText, system)
+        String webQuote = webQuoteBlock(cfg, customerText, system);
+        system = system + webQuote
                 + channelAiCaseService.promptBlock(customerText, sem == null ? null : sem.query()) + fileBlock(cfg, sendable);
         List<LlmClient.Message> messages = new ArrayList<>();
         messages.add(LlmClient.Message.system(system));
@@ -1091,7 +1116,8 @@ public class ChannelAiService {
 
         String evidenceSummary = eval.evidenceSummary();
         if (!handoff) {
-            SalesRuleEngine.OutboundCheck outboundCheck = SalesRuleEngine.validateOutbound(content, eval, customerCtx);
+            SalesRuleEngine.OutboundCheck outboundCheck = SalesRuleEngine.validateOutbound(
+                    content, eval, customerCtx, StrUtil.isNotBlank(webQuote));
             content = outboundCheck.cleanedContent();
             if (outboundCheck.blocked()) {
                 handoff = true;
@@ -1239,6 +1265,10 @@ public class ChannelAiService {
 
     private ChannelAiDraftDO saveDraft(String channel, Long refId, String content, Generated g, String status,
                                        String reason, String detail) {
+        // 同一会话/邮件产生新的待审核自动草稿前，自动作废旧的未处理自动草稿，确保始终最多只保留 1 条待审核草稿（验收 #08）
+        if (refId != null && ChannelAiDraftDO.STATUS_PENDING.equals(status) && !ChannelAiDraftDO.REASON_MANUAL.equals(reason)) {
+            channelAiDraftMapper.discardPendingAutoDraftsForRef(channel, refId);
+        }
         ChannelAiDraftDO d = ChannelAiDraftDO.builder().channel(channel).refId(refId).content(content).status(status)
                 .reason(reason).reasonDetail(StrUtil.maxLength(detail, 250))
                 .promptTokens(g.promptTokens()).completionTokens(g.completionTokens()).model(g.model())
@@ -1353,56 +1383,68 @@ public class ChannelAiService {
             defer(ChannelAiDraftDO.CHANNEL_MAIL, m.getId(), m.getId(), wt.deferSeconds());
             return;
         }
-        List<LlmClient.Message> history = mailHistory(m);
-        boolean mailHasAttachment = !channelMailAttachmentMapper.selectListByMessageId(m.getId()).isEmpty();
-        ChannelAiSalesPolicyService.ActivePolicy activePolicy = salesPolicyService.getActivePolicy();
-        SalesRuleEngine.Evaluation preEval = SalesRuleEngine.evaluate(
-                lastUserText(history), history,
-                buildCustomerContext(cfg, m.getCustomerId(), history, mailHasAttachment, false, ""),
-                activePolicy.rules());
-        if (preEval.preAction() == SalesRuleEngine.PreAction.OPT_OUT) {
-            cancelPendingMarketingForOptOut(ChannelAiDraftDO.CHANNEL_MAIL, m.getId(), m.getId());
-            saveDraft(ChannelAiDraftDO.CHANNEL_MAIL, m.getId(), "", new Generated("", false, null, 0, 0, null,
-                            0, StrUtil.maxLength(lastUserText(history), 250), null, null, List.of(),
-                            "R24", activePolicy.versionTag(), preEval.evidenceSummary(), null),
-                    ChannelAiDraftDO.STATUS_DISCARDED, "opt_out", "客户明确要求停止联系");
+        String dedupKey = inboundDedupKey(ChannelAiDraftDO.CHANNEL_MAIL, m.getId(), m.getId());
+        if (!tryAcquireInboundSlot(dedupKey)) {
             return;
         }
-        if (preEval.preAction() == SalesRuleEngine.PreAction.SILENT_NO_REPLY) {
-            return;
-        }
-        Generated g = generate(withWorkTime(cfg, wt), ChannelAiDraftDO.CHANNEL_MAIL, lastUserText(history), history,
-                account.getUserId(), m.getCustomerId(), mailHasAttachment);
-        // 大模型生成耗时数秒，期间管理员可能已将邮件 AI 接待切换为「关闭」，二次校验避免残留新草稿或误发
-        ChannelAiConfigDO latestCfg = channelAiConfigMapper.selectCurrent();
-        if (latestCfg == null || ChannelAiConfigDO.MODE_OFF.equals(latestCfg.getMailMode())) {
-            return;
-        }
-        String content = withSignature(g, latestCfg);
-        String reason = blockReason(latestCfg.getMailMode(), g, m.getCustomerId(),
-                humanRepliedRecently(mailService.getThreadInternal(m).stream()
-                        .filter(t -> t.getDirection() == ChannelMailMessageDO.DIRECTION_OUT && !Boolean.TRUE.equals(t.getAiGenerated()))
-                        .map(ChannelMailMessageDO::getSentTime).toList(), latestCfg));
-        if (reason == null && Decision.DRAFT.equals(wt.action())) {
-            reason = wt.reason();
-        }
-        if (reason != null) {
-            charge(saveDraft(ChannelAiDraftDO.CHANNEL_MAIL, m.getId(), withFileNote(content, g), g, ChannelAiDraftDO.STATUS_PENDING, reason, g.forbidden()), account.getUserId(), "邮件自动处理");
-            return;
-        }
-        ChannelMailSendReqVO req = new ChannelMailSendReqVO();
-        req.setAccountId(account.getId());
-        req.setTo(List.of(m.getFromAddress()));
-        req.setSubject(StrUtil.startWithIgnoreCase(m.getSubject(), "re:") ? m.getSubject() : "Re: " + StrUtil.nullToEmpty(m.getSubject()));
-        req.setText(content);
-        req.setReplyToId(m.getId());
         try {
-            req.setAttachmentIds(mailAttachments(g, account.getUserId()));
-            mailService.send(account.getUserId(), req, true);
-            charge(saveDraft(ChannelAiDraftDO.CHANNEL_MAIL, m.getId(), content, g, ChannelAiDraftDO.STATUS_SENT, null, null), account.getUserId(), "邮件自动处理");
-        } catch (Exception e) {
-            charge(saveDraft(ChannelAiDraftDO.CHANNEL_MAIL, m.getId(), content, g, ChannelAiDraftDO.STATUS_PENDING,
-                    ChannelAiDraftDO.REASON_SEND_FAILED, e.getMessage()), account.getUserId(), "邮件自动处理");
+            List<LlmClient.Message> history = mailHistory(m);
+            boolean mailHasAttachment = !channelMailAttachmentMapper.selectListByMessageId(m.getId()).isEmpty();
+            ChannelAiSalesPolicyService.ActivePolicy activePolicy = salesPolicyService.getActivePolicy();
+            SalesRuleEngine.Evaluation preEval = SalesRuleEngine.evaluate(
+                    lastUserText(history), history,
+                    buildCustomerContext(cfg, m.getCustomerId(), history, mailHasAttachment, false, ""),
+                    activePolicy.rules());
+            if (preEval.preAction() == SalesRuleEngine.PreAction.OPT_OUT) {
+                cancelPendingMarketingForOptOut(ChannelAiDraftDO.CHANNEL_MAIL, m.getId(), m.getId());
+                saveDraft(ChannelAiDraftDO.CHANNEL_MAIL, m.getId(), "", new Generated("", false, null, 0, 0, null,
+                                0, StrUtil.maxLength(lastUserText(history), 250), null, null, List.of(),
+                                "R24", activePolicy.versionTag(), preEval.evidenceSummary(), null),
+                        ChannelAiDraftDO.STATUS_DISCARDED, "opt_out", "客户明确要求停止联系");
+                markInboundProcessed(dedupKey);
+                return;
+            }
+            if (preEval.preAction() == SalesRuleEngine.PreAction.SILENT_NO_REPLY) {
+                markInboundProcessed(dedupKey);
+                return;
+            }
+            Generated g = generate(withWorkTime(cfg, wt), ChannelAiDraftDO.CHANNEL_MAIL, lastUserText(history), history,
+                    account.getUserId(), m.getCustomerId(), mailHasAttachment);
+            // 大模型生成耗时数秒，期间管理员可能已将邮件 AI 接待切换为「关闭」，二次校验避免残留新草稿或误发
+            ChannelAiConfigDO latestCfg = channelAiConfigMapper.selectCurrent();
+            if (latestCfg == null || ChannelAiConfigDO.MODE_OFF.equals(latestCfg.getMailMode())) {
+                return;
+            }
+            String content = withSignature(g, latestCfg);
+            String reason = blockReason(latestCfg.getMailMode(), g, m.getCustomerId(),
+                    humanRepliedRecently(mailService.getThreadInternal(m).stream()
+                            .filter(t -> t.getDirection() == ChannelMailMessageDO.DIRECTION_OUT && !Boolean.TRUE.equals(t.getAiGenerated()))
+                            .map(ChannelMailMessageDO::getSentTime).toList(), latestCfg));
+            if (reason == null && Decision.DRAFT.equals(wt.action())) {
+                reason = wt.reason();
+            }
+            if (reason != null) {
+                charge(saveDraft(ChannelAiDraftDO.CHANNEL_MAIL, m.getId(), withFileNote(content, g), g, ChannelAiDraftDO.STATUS_PENDING, reason, g.forbidden()), account.getUserId(), "邮件自动处理");
+                markInboundProcessed(dedupKey);
+                return;
+            }
+            ChannelMailSendReqVO req = new ChannelMailSendReqVO();
+            req.setAccountId(account.getId());
+            req.setTo(List.of(m.getFromAddress()));
+            req.setSubject(StrUtil.startWithIgnoreCase(m.getSubject(), "re:") ? m.getSubject() : "Re: " + StrUtil.nullToEmpty(m.getSubject()));
+            req.setText(content);
+            req.setReplyToId(m.getId());
+            try {
+                req.setAttachmentIds(mailAttachments(g, account.getUserId()));
+                mailService.send(account.getUserId(), req, true);
+                charge(saveDraft(ChannelAiDraftDO.CHANNEL_MAIL, m.getId(), content, g, ChannelAiDraftDO.STATUS_SENT, null, null), account.getUserId(), "邮件自动处理");
+            } catch (Exception e) {
+                charge(saveDraft(ChannelAiDraftDO.CHANNEL_MAIL, m.getId(), content, g, ChannelAiDraftDO.STATUS_PENDING,
+                        ChannelAiDraftDO.REASON_SEND_FAILED, e.getMessage()), account.getUserId(), "邮件自动处理");
+            }
+            markInboundProcessed(dedupKey);
+        } finally {
+            inFlightInboundKeys.remove(dedupKey);
         }
     }
 
@@ -1452,68 +1494,80 @@ public class ChannelAiService {
             defer(ChannelAiDraftDO.CHANNEL_WHATSAPP, conversationId, messageId, wt.deferSeconds());
             return;
         }
-        ChannelAgentSettings.Opening opening = ChannelAgentSettings.opening(cfg);
-        boolean auto = ChannelAiConfigDO.MODE_AUTO.equals(cfg.getWaMode()) && !Decision.DRAFT.equals(wt.action());
-        boolean firstContact = recent.stream().noneMatch(x -> x.getDirection() == ChannelWaMessageDO.DIRECTION_OUT);
-        boolean group = ChannelWaConversationDO.isGroup(conv.getWaId());
-        if (auto && firstContact && !group && opening.isEnabled() && StrUtil.isNotBlank(opening.getGreeting()) && whatsAppService.isWindowOpen(conv)) {
-            sendQuietly(account.getUserId(), conversationId, opening.getGreeting().trim()); // 固定开场白：新客户先收到问候
-            sendOpeningFiles(account.getUserId(), conversationId, opening.getFileIds());
-        }
-        List<LlmClient.Message> history = waHistory(conversationId);
-        boolean waHasFile = recent.stream().anyMatch(x -> x.getDirection() == ChannelWaMessageDO.DIRECTION_IN
-                && (StrUtil.isNotBlank(x.getFileUrl()) || StrUtil.isNotBlank(x.getMediaId())
-                || List.of("image", "document", "file").contains(StrUtil.nullToEmpty(x.getType()))));
-        ChannelAiSalesPolicyService.ActivePolicy activePolicy = salesPolicyService.getActivePolicy();
-        SalesRuleEngine.Evaluation preEval = SalesRuleEngine.evaluate(
-                lastUserText(history), history,
-                buildCustomerContext(cfg, conv.getCustomerId(), history, waHasFile, false, ""),
-                activePolicy.rules());
-        if (preEval.preAction() == SalesRuleEngine.PreAction.OPT_OUT) {
-            cancelPendingMarketingForOptOut(ChannelAiDraftDO.CHANNEL_WHATSAPP, conversationId, messageId);
-            saveDraft(ChannelAiDraftDO.CHANNEL_WHATSAPP, conversationId, "", new Generated("", false, null, 0, 0, null,
-                            0, StrUtil.maxLength(lastUserText(history), 250), null, null, List.of(),
-                            "R24", activePolicy.versionTag(), preEval.evidenceSummary(), null),
-                    ChannelAiDraftDO.STATUS_DISCARDED, "opt_out", "客户明确要求停止联系");
+        String dedupKey = inboundDedupKey(ChannelAiDraftDO.CHANNEL_WHATSAPP, conversationId, messageId);
+        if (!tryAcquireInboundSlot(dedupKey)) {
             return;
         }
-        if (preEval.preAction() == SalesRuleEngine.PreAction.SILENT_NO_REPLY) {
-            return;
-        }
-        Generated g = generate(withWorkTime(cfg, wt), ChannelAiDraftDO.CHANNEL_WHATSAPP, lastUserText(history), history,
-                conv.handlerUserId(account), conv.getCustomerId(), waHasFile);
-        ChannelAiConfigDO latestCfg = channelAiConfigMapper.selectCurrent();
-        if (latestCfg == null || ChannelAiConfigDO.MODE_OFF.equals(latestCfg.getWaMode())
-                || !allowsWhatsAppAiReply(conversationId)) {
-            return; // 生成回复期间渠道可能已全局关闭，或会话已切换为人工接待
-        }
-        String reason = blockReason(latestCfg.getWaMode(), g, conv.getCustomerId(),
-                humanRepliedRecently(recent.stream()
-                        .filter(t -> t.getDirection() == ChannelWaMessageDO.DIRECTION_OUT && !Boolean.TRUE.equals(t.getAiGenerated()))
-                        .map(ChannelWaMessageDO::getMessageTime).toList(), latestCfg));
-        if (reason == null && Decision.DRAFT.equals(wt.action())) {
-            reason = wt.reason();
-        }
-        if (reason == null && !whatsAppService.isWindowOpen(conv)) {
-            reason = ChannelAiDraftDO.REASON_WINDOW_CLOSED;
-        }
-        if (reason != null) {
-            charge(saveDraft(ChannelAiDraftDO.CHANNEL_WHATSAPP, conversationId, withFileNote(g.content(), g), g, ChannelAiDraftDO.STATUS_PENDING, reason, g.forbidden()), account.getUserId(), "WhatsApp 自动处理");
-            if (auto && g.handoff() && StrUtil.isNotBlank(opening.getFallback()) && whatsAppService.isWindowOpen(conv)) {
-                sendQuietly(account.getUserId(), conversationId, opening.getFallback().trim()); // 兜底话术：告诉客户稍后由同事回复
-            }
-            return;
-        }
-        ChannelWaSendReqVO req = new ChannelWaSendReqVO();
-        req.setConversationId(conversationId);
-        req.setText(g.content());
         try {
-            whatsAppService.send(account.getUserId(), req, true);
-            sendWaFiles(g, account.getUserId(), conversationId);
-            charge(saveDraft(ChannelAiDraftDO.CHANNEL_WHATSAPP, conversationId, g.content(), g, ChannelAiDraftDO.STATUS_SENT, null, null), account.getUserId(), "WhatsApp 自动处理");
-        } catch (Exception e) {
-            charge(saveDraft(ChannelAiDraftDO.CHANNEL_WHATSAPP, conversationId, g.content(), g, ChannelAiDraftDO.STATUS_PENDING,
-                    ChannelAiDraftDO.REASON_SEND_FAILED, e.getMessage()), account.getUserId(), "WhatsApp 自动处理");
+            ChannelAgentSettings.Opening opening = ChannelAgentSettings.opening(cfg);
+            boolean auto = ChannelAiConfigDO.MODE_AUTO.equals(cfg.getWaMode()) && !Decision.DRAFT.equals(wt.action());
+            boolean firstContact = recent.stream().noneMatch(x -> x.getDirection() == ChannelWaMessageDO.DIRECTION_OUT);
+            boolean group = ChannelWaConversationDO.isGroup(conv.getWaId());
+            List<LlmClient.Message> history = waHistory(conversationId);
+            boolean waHasFile = recent.stream().anyMatch(x -> x.getDirection() == ChannelWaMessageDO.DIRECTION_IN
+                    && (StrUtil.isNotBlank(x.getFileUrl()) || StrUtil.isNotBlank(x.getMediaId())
+                    || List.of("image", "document", "file").contains(StrUtil.nullToEmpty(x.getType()))));
+            ChannelAiSalesPolicyService.ActivePolicy activePolicy = salesPolicyService.getActivePolicy();
+            SalesRuleEngine.Evaluation preEval = SalesRuleEngine.evaluate(
+                    lastUserText(history), history,
+                    buildCustomerContext(cfg, conv.getCustomerId(), history, waHasFile, false, ""),
+                    activePolicy.rules());
+            if (preEval.preAction() == SalesRuleEngine.PreAction.OPT_OUT) {
+                cancelPendingMarketingForOptOut(ChannelAiDraftDO.CHANNEL_WHATSAPP, conversationId, messageId);
+                saveDraft(ChannelAiDraftDO.CHANNEL_WHATSAPP, conversationId, "", new Generated("", false, null, 0, 0, null,
+                                0, StrUtil.maxLength(lastUserText(history), 250), null, null, List.of(),
+                                "R24", activePolicy.versionTag(), preEval.evidenceSummary(), null),
+                        ChannelAiDraftDO.STATUS_DISCARDED, "opt_out", "客户明确要求停止联系");
+                markInboundProcessed(dedupKey);
+                return;
+            }
+            if (preEval.preAction() == SalesRuleEngine.PreAction.SILENT_NO_REPLY) {
+                markInboundProcessed(dedupKey);
+                return;
+            }
+            if (auto && firstContact && !group && opening.isEnabled() && StrUtil.isNotBlank(opening.getGreeting()) && whatsAppService.isWindowOpen(conv)) {
+                sendQuietly(account.getUserId(), conversationId, opening.getGreeting().trim()); // 固定开场白：确认非拒联/非静默后再发送
+                sendOpeningFiles(account.getUserId(), conversationId, opening.getFileIds());
+            }
+            Generated g = generate(withWorkTime(cfg, wt), ChannelAiDraftDO.CHANNEL_WHATSAPP, lastUserText(history), history,
+                    conv.handlerUserId(account), conv.getCustomerId(), waHasFile);
+            ChannelAiConfigDO latestCfg = channelAiConfigMapper.selectCurrent();
+            if (latestCfg == null || ChannelAiConfigDO.MODE_OFF.equals(latestCfg.getWaMode())
+                    || !allowsWhatsAppAiReply(conversationId)) {
+                return; // 生成回复期间渠道可能已全局关闭，或会话已切换为人工接待
+            }
+            String reason = blockReason(latestCfg.getWaMode(), g, conv.getCustomerId(),
+                    humanRepliedRecently(recent.stream()
+                            .filter(t -> t.getDirection() == ChannelWaMessageDO.DIRECTION_OUT && !Boolean.TRUE.equals(t.getAiGenerated()))
+                            .map(ChannelWaMessageDO::getMessageTime).toList(), latestCfg));
+            if (reason == null && Decision.DRAFT.equals(wt.action())) {
+                reason = wt.reason();
+            }
+            if (reason == null && !whatsAppService.isWindowOpen(conv)) {
+                reason = ChannelAiDraftDO.REASON_WINDOW_CLOSED;
+            }
+            if (reason != null) {
+                charge(saveDraft(ChannelAiDraftDO.CHANNEL_WHATSAPP, conversationId, withFileNote(g.content(), g), g, ChannelAiDraftDO.STATUS_PENDING, reason, g.forbidden()), account.getUserId(), "WhatsApp 自动处理");
+                if (auto && g.handoff() && StrUtil.isNotBlank(opening.getFallback()) && whatsAppService.isWindowOpen(conv)) {
+                    sendQuietly(account.getUserId(), conversationId, opening.getFallback().trim()); // 兜底话术：告诉客户稍后由同事回复
+                }
+                markInboundProcessed(dedupKey);
+                return;
+            }
+            ChannelWaSendReqVO req = new ChannelWaSendReqVO();
+            req.setConversationId(conversationId);
+            req.setText(g.content());
+            try {
+                whatsAppService.send(account.getUserId(), req, true);
+                sendWaFiles(g, account.getUserId(), conversationId);
+                charge(saveDraft(ChannelAiDraftDO.CHANNEL_WHATSAPP, conversationId, g.content(), g, ChannelAiDraftDO.STATUS_SENT, null, null), account.getUserId(), "WhatsApp 自动处理");
+            } catch (Exception e) {
+                charge(saveDraft(ChannelAiDraftDO.CHANNEL_WHATSAPP, conversationId, g.content(), g, ChannelAiDraftDO.STATUS_PENDING,
+                        ChannelAiDraftDO.REASON_SEND_FAILED, e.getMessage()), account.getUserId(), "WhatsApp 自动处理");
+            }
+            markInboundProcessed(dedupKey);
+        } finally {
+            inFlightInboundKeys.remove(dedupKey);
         }
     }
 

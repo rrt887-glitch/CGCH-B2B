@@ -104,7 +104,8 @@ public final class SalesRuleEngine {
 
     private static final Pattern SHORT_AFFIRMATIVE = Pattern.compile(
             "(?i)^\\s*(?:ok|okay|sure|yes|yep|yeah|yes\\s+please|go\\s+ahead|send\\s+it|please\\s+send|"
-                    + "好|好的|好呀|行|可以|发吧|发来看看|发我看看|麻烦发一下)[.!。！~～\\s]*$");
+                    + "好|好的|好呀|行|可以|发吧|发来看看|发我看看|麻烦发一下)"
+                    + "(?:[,，.\\s]+(?:thanks|thank\\s+you|thx|please|谢谢|多谢|麻烦了))?[.!。！~～\\s]*$");
 
     private static final Pattern PURE_CLOSING_THANKS = Pattern.compile(
             "(?i)^\\s*(?:thanks|thank\\s+you|thx|ty|many\\s+thanks|got\\s+it,?\\s*thanks|noted,?\\s*thanks|"
@@ -112,7 +113,8 @@ public final class SalesRuleEngine {
 
     private static final Pattern OUTBOUND_OFFER_HINT = Pattern.compile(
             "(?i)(catalog|catalogue|brochure|pdf|spec|datasheet|price\\s*list|send\\s+you|share\\s+with\\s+you|"
-                    + "目录|画册|资料|规格书|参数表|报价单|发给您|发您|需要我发)");
+                    + "can\\s+i\\s+send|shall\\s+i\\s+send|would\\s+you\\s+like\\s+me\\s+to|"
+                    + "目录|画册|资料|规格书|参数表|报价单|发给您|发您|需要我发|可以发您)");
 
     private static final Pattern ASKS_CATALOG = Pattern.compile(
             "(?i)(\\bcatalog(?:ue)?\\b|\\bbrochure\\b|\\bpdf\\b|\\bdatasheet\\b|\\bspec\\s*sheet\\b|"
@@ -190,22 +192,23 @@ public final class SalesRuleEngine {
     private static final Pattern KNOWN_CHANNEL_HINT = Pattern.compile(
             "(?i)(线上|电商|亚马逊|独立站|门店|线下|商超|工程渠道|online|amazon|shopify|retail\\s+store|offline)");
 
-    // 报价金额提取与校验正则
+    // 报价金额提取与校验正则（注意：Java 默认 \b 仅对 ASCII 单词生效，中文量词与币种不得依赖末尾 \b；且避免将「FOB 深圳 500 件起订」中的起订量误识别为单价）
     private static final Pattern EXPIRED_PRICE_HINT = Pattern.compile(
             "(?i)(已失效|已过期|作废|待更新|expired|invalid|out\\s+of\\s+date|\\[待补充\\])");
 
-    private static final Pattern UNIT_PRICE_CN_USD = Pattern.compile(
-            "(?:单价|授权单价|FOB[^\\d\\n]{0,10}|EXW[^\\d\\n]{0,10}|价格)[:：\\s]*(?:USD|\\$)?\\s*(\\d+(?:\\.\\d+)?)\\s*(美元|美金|USD|元)?",
+    private static final Pattern UNIT_PRICE_PREFIX_CUR = Pattern.compile(
+            "(?:USD|US\\$|EUR|RMB|CNY|\\$|€|¥)\\s*(\\d+(?:\\.\\d+)?)",
             Pattern.CASE_INSENSITIVE);
-    private static final Pattern UNIT_PRICE_SYMBOL = Pattern.compile(
-            "(?:USD|\\$)\\s*(\\d+(?:\\.\\d+)?)\\s*(?:/\\s*(?:pc|pcs|unit|set|piece)|each|per\\s+(?:pc|unit|set|piece))?",
+    private static final Pattern UNIT_PRICE_SUFFIX_CUR = Pattern.compile(
+            "(\\d+(?:\\.\\d+)?)\\s*(?:(?:美元|美金|人民币|欧元|元\\s*/)|(?:USD|EUR|RMB|CNY)\\b)",
             Pattern.CASE_INSENSITIVE);
-    private static final Pattern UNIT_PRICE_NUM_USD = Pattern.compile(
-            "(\\d+(?:\\.\\d+)?)\\s*(?:美元|美金|USD)\\s*(?:/\\s*(?:件|套|台|个|pc|pcs|unit|set))?",
+    private static final Pattern UNIT_PRICE_LABEL = Pattern.compile(
+            "(?:授权单价|单价|unit\\s+price)[:：\\s]*(?:USD|US\\$|EUR|RMB|CNY|\\$|€|¥)?\\s*(\\d+(?:\\.\\d+)?)"
+                    + "(?!\\s*(?:件|套|台|个|只|条|箱|pcs|pieces|pc|units|unit|sets|set)(?!\\s*/))",
             Pattern.CASE_INSENSITIVE);
 
     private static final Pattern QTY_PATTERN = Pattern.compile(
-            "(\\d{1,3}(?:,\\d{3})+|\\d{2,7})\\s*(件|套|台|个|pcs|pieces|units|sets)\\b",
+            "(\\d{1,3}(?:,\\d{3})+|\\d{1,7})\\s*(?:(件|套|台|个|只|条|箱)|(pcs|pieces|pc|units|unit|sets|set)\\b)",
             Pattern.CASE_INSENSITIVE);
 
     private static final Pattern FREIGHT_SEPARATE_HINT = Pattern.compile(
@@ -215,10 +218,11 @@ public final class SalesRuleEngine {
             "\\{[\\u4e00-\\u9fa5A-Za-z0-9_\\s/]{1,24}\\}|｛[\\u4e00-\\u9fa5A-Za-z0-9_\\s/]{1,24}｝");
 
     private static final Pattern INTERNAL_LEAK = Pattern.compile(
-            "(?i)(\\[RULE:\\s*R\\d+\\s*]|\\b(?:11\\.20|12\\.25)\\s*P\\d+(?:[–-]\\d+)?\\b)");
+            "(?i)(\\[RULE:\\s*R\\d+\\s*]|\\[R\\d{2}\\s*]|\\b(?:11\\.20|12\\.25)\\s*P\\d+(?:[–-]\\d+)?\\b)");
 
     private static final Pattern MONEY_CLAIM_IN_REPLY = Pattern.compile(
-            "(?i)(?:\\$|USD\\s*|EUR\\s*|RMB\\s*|¥)\\s*\\d+(?:[,.]\\d+)?|\\b\\d+(?:[,.]\\d+)?\\s*(?:美元|美金|USD|dollars?)\\b");
+            "(?i)(?:US\\$|\\$|USD\\s*|EUR\\s*|RMB\\s*|CNY\\s*|€|¥)\\s*\\d+(?:[,.]\\d+)?"
+                    + "|\\d+(?:[,.]\\d+)?\\s*(?:(?:美元|美金|人民币|欧元)|(?:USD|EUR|RMB|CNY|dollars?)\\b)");
 
     // ==================== 核心评估入口 ====================
 
@@ -422,7 +426,7 @@ public final class SalesRuleEngine {
         if (qty <= 0) {
             return null;
         }
-        String unit = qm.group(2);
+        String unit = StrUtil.firstNonBlank(qm.group(2), qm.group(3), "pcs");
 
         BigDecimal unitPrice = null;
         String currency = "USD";
@@ -462,7 +466,7 @@ public final class SalesRuleEngine {
         if (StrUtil.isBlank(line)) {
             return null;
         }
-        for (Pattern p : List.of(UNIT_PRICE_CN_USD, UNIT_PRICE_SYMBOL, UNIT_PRICE_NUM_USD)) {
+        for (Pattern p : List.of(UNIT_PRICE_LABEL, UNIT_PRICE_PREFIX_CUR, UNIT_PRICE_SUFFIX_CUR)) {
             Matcher m = p.matcher(line);
             if (m.find()) {
                 try {
@@ -489,6 +493,10 @@ public final class SalesRuleEngine {
     // ==================== 生成后出站安全硬护栏（验收 #06, #07, #12, #14） ====================
 
     public static OutboundCheck validateOutbound(String rawReply, Evaluation eval, CustomerContext rawCtx) {
+        return validateOutbound(rawReply, eval, rawCtx, false);
+    }
+
+    public static OutboundCheck validateOutbound(String rawReply, Evaluation eval, CustomerContext rawCtx, boolean webQuoteProvided) {
         CustomerContext ctx = rawCtx != null ? rawCtx : CustomerContext.builder().build();
         String cleaned = StrUtil.trimToEmpty(rawReply);
         // 擦除可能意外带出的内部规则编号或复盘页码标记（客户只见干净正文）
@@ -507,8 +515,8 @@ public final class SalesRuleEngine {
                     "回复包含未核实变量占位符 " + ph.group() + "，已自动拦截转人工确认", cleaned, safeStage);
         }
 
-        // 2. 无价格授权或报价资料缺失/已失效时，拦截任何带金额的虚构报价
-        if (eval != null && eval.asksPrice() && (!ctx.quoteEnabled() || !eval.hasVerifiedPriceEvidence())) {
+        // 2. 无价格授权或报价资料缺失/已失效（且未启用公开市场参考价检索）时，拦截任何带金额的虚构报价
+        if (eval != null && eval.asksPrice() && (!ctx.quoteEnabled() || (!eval.hasVerifiedPriceEvidence() && !webQuoteProvided))) {
             if (MONEY_CLAIM_IN_REPLY.matcher(cleaned).find()) {
                 return new OutboundCheck(true, !ctx.quoteEnabled() ? "permission" : "missing",
                         !ctx.quoteEnabled() ? "企业未开启 AI 报价权限，已拦截报价并转人工" : "缺少有效授权报价资料（或报价已失效），已拦截虚构价格并转人工核实",

@@ -96,6 +96,17 @@ class SalesRuleEngineAcceptanceTest {
         assertEquals(SalesRuleEngine.PreAction.REPLY, contEval.preAction());
         assertTrue(contEval.affirmativeContinuation());
 
+        // 带礼貌词的肯定答复（如「好的，谢谢」/「OK, thanks!」）同样应识别为同意接收目录而非结束语
+        SalesRuleEngine.Evaluation politeContEval = SalesRuleEngine.evaluate(
+                "好的，谢谢",
+                List.of(
+                        LlmClient.Message.assistant("方便的话我先把最新产品目录和规格表发给您看看？"),
+                        LlmClient.Message.user("好的，谢谢")),
+                offerCtx,
+                ChannelAiSalesPolicyDefaults.defaultRules());
+        assertEquals(SalesRuleEngine.PreAction.REPLY, politeContEval.preAction());
+        assertTrue(politeContEval.affirmativeContinuation());
+
         // 无待履约动作时的纯感谢/表情：静默不回
         SalesRuleEngine.CustomerContext closingCtx = SalesRuleEngine.CustomerContext.builder()
                 .stage(2)
@@ -132,6 +143,22 @@ class SalesRuleEngineAcceptanceTest {
         assertEquals(2000L, eval.verifiedQuote().quantity());
         assertEquals(0, new BigDecimal("4000.00").compareTo(eval.verifiedQuote().totalAmount()));
         assertTrue(eval.verifiedQuote().summary().contains("运费另计") || eval.verifiedQuote().freightNote().contains("运费"));
+
+        // 中文无空格「2000件多少钱？」且资料含「FOB 深圳 500 件起订，单价 $2.00/件」时，不得把 MOQ 500 误作单价
+        SalesRuleEngine.CustomerContext cnCtx = SalesRuleEngine.CustomerContext.builder()
+                .stage(3)
+                .quoteEnabled(true)
+                .knowledgeText("FOB 深圳 500 件起订，单价 $2.00/件，运费另计。")
+                .build();
+        SalesRuleEngine.Evaluation cnEval = SalesRuleEngine.evaluate(
+                "这款订2000件多少钱？",
+                List.of(),
+                cnCtx,
+                ChannelAiSalesPolicyDefaults.defaultRules());
+        assertNotNull(cnEval.verifiedQuote());
+        assertEquals(0, new BigDecimal("2.00").compareTo(cnEval.verifiedQuote().unitPrice()));
+        assertEquals(2000L, cnEval.verifiedQuote().quantity());
+        assertEquals(0, new BigDecimal("4000.00").compareTo(cnEval.verifiedQuote().totalAmount()));
     }
 
     @Test
@@ -151,10 +178,19 @@ class SalesRuleEngineAcceptanceTest {
         assertNull(eval.verifiedQuote());
         assertFalse(eval.hasVerifiedPriceEvidence());
 
-        // 若模型擅自编造了金额数字，出站硬护栏必须直接拦截
+        // 若模型擅自编造了金额数字（英文或中文），出站硬护栏必须直接拦截；显式开启公开市场参考价检索时则放行参考区间
         SalesRuleEngine.OutboundCheck fabricatedCheck = SalesRuleEngine.validateOutbound(
                 "Our unit price for 1,000 pcs is $1.80, total $1,800.", eval, expiredCtx);
         assertTrue(fabricatedCheck.blocked());
+
+        SalesRuleEngine.OutboundCheck cnFabricatedCheck = SalesRuleEngine.validateOutbound(
+                "1000件的单价是2美元，总价2000美元。", eval, expiredCtx);
+        assertTrue(cnFabricatedCheck.blocked());
+
+        SalesRuleEngine.OutboundCheck webQuoteCheck = SalesRuleEngine.validateOutbound(
+                "The market reference price is about US$ 6.20 - 9.80 per piece; our formal quotation depends on quantity and specs.",
+                eval, expiredCtx, true);
+        assertFalse(webQuoteCheck.blocked());
 
         // 若候选文本残留 {产品} 或 {含币种单价} 占位符，出站硬护栏必须直接拦截
         SalesRuleEngine.OutboundCheck placeholderCheck = SalesRuleEngine.validateOutbound(

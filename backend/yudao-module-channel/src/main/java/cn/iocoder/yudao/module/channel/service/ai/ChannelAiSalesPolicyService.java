@@ -379,10 +379,10 @@ public class ChannelAiSalesPolicyService {
         String sysPrompt = AiPromptBuilder.systemPrompt(simCfg, simKnowledge, req.getCustomerMessage(), channel, null, policy, eval);
         out.put("systemPromptPreview", sysPrompt);
 
-        // 若当前操作环境已配置大模型且请求开启 LLM 试跑，则真实调用模型并过一遍出站硬护栏
+        // 仅使用平台自身（tenantId=1）配置的大模型做试跑，即使超管正处于「进入客户后台」状态也绝不借用任何租户的 API Key
         ChannelAiConfigDO llmCfg = null;
         try {
-            llmCfg = channelAiConfigMapper.selectCurrent();
+            llmCfg = TenantUtils.execute(1L, () -> channelAiConfigMapper.selectCurrent());
         } catch (Exception ignored) {
         }
         boolean canCallLlm = !Boolean.FALSE.equals(req.getUseLlm())
