@@ -282,6 +282,17 @@ class SalesRuleEngineAcceptanceTest {
                 "[R08] Yes, we support custom silk-screen and laser logo with MOQ 500 pcs.", eval, ctx);
         assertFalse(cleaned.blocked());
         assertFalse(cleaned.cleanedContent().contains("R08"));
+
+        // R22 订单交付：无已核实订单记录时系统提示必须强制要求 [HANDOFF:missing]，严禁编造发货信息
+        SalesRuleEngine.Evaluation noOrderEval = SalesRuleEngine.evaluate(
+                "When will my order ship? Please send me the tracking number.",
+                List.of(),
+                ctx,
+                ChannelAiSalesPolicyDefaults.defaultRules());
+        assertEquals("R22", noOrderEval.primaryRuleCode());
+        String noOrderPrompt = AiPromptBuilder.systemPrompt(
+                new ChannelAiConfigDO(), List.of(), "When will my order ship?", "whatsapp", null, null, noOrderEval);
+        assertTrue(noOrderPrompt.contains("[HANDOFF:missing]"));
     }
 
 }

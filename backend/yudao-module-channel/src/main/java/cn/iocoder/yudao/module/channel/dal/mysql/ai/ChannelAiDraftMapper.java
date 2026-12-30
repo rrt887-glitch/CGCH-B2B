@@ -34,6 +34,15 @@ public interface ChannelAiDraftMapper extends BaseMapperX<ChannelAiDraftDO> {
                                 .or().ne(ChannelAiDraftDO::getReason, ChannelAiDraftDO.REASON_MANUAL)));
     }
 
+    /** 清理指定会话/邮件下全部待处理草稿（新草稿落库前作废同会话旧待审稿，保证同一会话始终最多 1 条待审草稿） */
+    default int discardAllPendingForRef(String channel, Long refId) {
+        return update(new ChannelAiDraftDO().setStatus(ChannelAiDraftDO.STATUS_DISCARDED),
+                new LambdaUpdateWrapper<ChannelAiDraftDO>()
+                        .eq(ChannelAiDraftDO::getChannel, channel)
+                        .eq(ChannelAiDraftDO::getRefId, refId)
+                        .eq(ChannelAiDraftDO::getStatus, ChannelAiDraftDO.STATUS_PENDING));
+    }
+
     /** 某封邮件 / 某个会话最新的待处理草稿 */
     default ChannelAiDraftDO selectLatestPending(String channel, Long refId) {
         List<ChannelAiDraftDO> list = selectList(new LambdaQueryWrapperX<ChannelAiDraftDO>()

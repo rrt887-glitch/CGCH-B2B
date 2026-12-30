@@ -86,6 +86,9 @@ public final class AiPromptBuilder {
         } else if (!webQuoteActive && eval != null && eval.asksPrice() && !eval.hasVerifiedPriceEvidence() && eval.verifiedQuote() == null) {
             sb.append("- 当前企业资料中未找到该产品的有效授权单价（或价格已失效）：严禁编造任何金额或价格区间，只输出 [HANDOFF:missing]。\n");
         }
+        if (eval != null && "R22".equals(eval.primaryRuleCode()) && !eval.knownFactsBlock().contains("已核实订单状态")) {
+            sb.append("- 当前系统未查到该客户的已确认订单或发货进度记录（R22）：严禁编造发货时间或物流单号，只输出 [HANDOFF:missing]。\n");
+        }
 
         // 4. 本轮动态匹配的销售话术策略与确定性报价核算结果
         if (eval != null && StrUtil.isNotBlank(eval.matchedRulesBlock())) {

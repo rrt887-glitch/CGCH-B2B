@@ -1329,9 +1329,9 @@ public class ChannelAiService {
 
     private ChannelAiDraftDO saveDraft(String channel, Long refId, String content, Generated g, String status,
                                        String reason, String detail) {
-        // 同一会话/邮件产生新的待审核自动草稿前，自动作废旧的未处理自动草稿，确保始终最多只保留 1 条待审核草稿（验收 #08）
-        if (refId != null && ChannelAiDraftDO.STATUS_PENDING.equals(status) && !ChannelAiDraftDO.REASON_MANUAL.equals(reason)) {
-            channelAiDraftMapper.discardPendingAutoDraftsForRef(channel, refId);
+        // 同一会话/邮件写入新的待审核草稿前，自动作废旧的待处理草稿，确保始终最多只保留 1 条待审稿（验收 #08）
+        if (refId != null && ChannelAiDraftDO.STATUS_PENDING.equals(status)) {
+            channelAiDraftMapper.discardAllPendingForRef(channel, refId);
         }
         ChannelAiDraftDO d = ChannelAiDraftDO.builder().channel(channel).refId(refId).content(content).status(status)
                 .reason(reason).reasonDetail(StrUtil.maxLength(detail, 250))
@@ -1472,16 +1472,27 @@ public class ChannelAiService {
                 markInboundProcessed(dedupKey);
                 return;
             }
+            boolean wasCustomerHosted = m.getCustomerId() == null || Optional.ofNullable(customerMapper.selectById(m.getCustomerId()))
+                    .map(c -> Boolean.TRUE.equals(c.getAiHosted())).orElse(true);
             Generated g = generate(withWorkTime(cfg, wt), ChannelAiDraftDO.CHANNEL_MAIL, lastUserText(history), history,
                     account.getUserId(), m.getCustomerId(), mailHasAttachment);
-            // 大模型生成耗时数秒，期间管理员可能已将邮件 AI 接待切换为「关闭」，二次校验避免残留新草稿或误发
+            // 生成耗时数秒：期间若渠道已切换为「关闭」、业务员已亲自回复接管或临时关闭了该客户 AI 托管，旧任务直接作废（不再弹稿或发送，验收 #09）
             ChannelAiConfigDO latestCfg = channelAiConfigMapper.selectCurrent();
             if (latestCfg == null || ChannelAiConfigDO.MODE_OFF.equals(latestCfg.getMailMode())) {
                 return;
             }
+            List<ChannelMailMessageDO> latestThread = mailService.getThreadInternal(m);
+            boolean repliedDuringGen = latestThread.stream()
+                    .anyMatch(t -> t.getDirection() == ChannelMailMessageDO.DIRECTION_OUT && t.getId() != null && m.getId() != null && t.getId() > m.getId());
+            boolean takeoverDuringGen = wasCustomerHosted && m.getCustomerId() != null
+                    && Optional.ofNullable(customerMapper.selectById(m.getCustomerId()))
+                    .map(c -> !Boolean.TRUE.equals(c.getAiHosted())).orElse(false);
+            if (repliedDuringGen || takeoverDuringGen) {
+                return;
+            }
             String content = withSignature(g, latestCfg);
             String reason = blockReason(latestCfg.getMailMode(), g, m.getCustomerId(),
-                    humanRepliedRecently(mailService.getThreadInternal(m).stream()
+                    humanRepliedRecently(latestThread.stream()
                             .filter(t -> t.getDirection() == ChannelMailMessageDO.DIRECTION_OUT && !Boolean.TRUE.equals(t.getAiGenerated()))
                             .map(ChannelMailMessageDO::getSentTime).toList(), latestCfg));
             if (reason == null && Decision.DRAFT.equals(wt.action())) {
@@ -1587,19 +1598,44 @@ public class ChannelAiService {
                 markInboundProcessed(dedupKey);
                 return;
             }
+            boolean sentOpeningHere = false;
             if (auto && firstContact && !group && opening.isEnabled() && StrUtil.isNotBlank(opening.getGreeting()) && whatsAppService.isWindowOpen(conv)) {
                 sendQuietly(account.getUserId(), conversationId, opening.getGreeting().trim()); // 固定开场白：确认非拒联/非静默后再发送
                 sendOpeningFiles(account.getUserId(), conversationId, opening.getFileIds());
+                sentOpeningHere = true;
             }
+            boolean wasCustomerHosted = conv.getCustomerId() == null || Optional.ofNullable(customerMapper.selectById(conv.getCustomerId()))
+                    .map(c -> Boolean.TRUE.equals(c.getAiHosted())).orElse(true);
             Generated g = generate(withWorkTime(cfg, wt), ChannelAiDraftDO.CHANNEL_WHATSAPP, lastUserText(history), history,
                     conv.handlerUserId(account), conv.getCustomerId(), waHasFile);
+            // 生成期间重新拉取会话最新消息与开关：若渠道已关闭、会话已切人工、客户又发了新消息、业务员已人工回复接管，旧任务立即失效（不弹稿、不外发，验收 #09）
             ChannelAiConfigDO latestCfg = channelAiConfigMapper.selectCurrent();
             if (latestCfg == null || ChannelAiConfigDO.MODE_OFF.equals(latestCfg.getWaMode())
                     || !allowsWhatsAppAiReply(conversationId)) {
-                return; // 生成回复期间渠道可能已全局关闭，或会话已切换为人工接待
+                return;
+            }
+            List<ChannelWaMessageDO> latestRecent = whatsAppService.getRecentMessagesInternal(conversationId, WA_HISTORY);
+            Optional<ChannelWaMessageDO> latestLastIn = latestRecent.stream()
+                    .filter(x -> x.getDirection() == ChannelWaMessageDO.DIRECTION_IN)
+                    .reduce((a, b) -> b);
+            if (latestLastIn.isEmpty() || !latestLastIn.get().getId().equals(messageId)) {
+                return; // 生成期间买家又发了更新的消息，旧任务作废
+            }
+            final boolean ignoreOpening = sentOpeningHere;
+            boolean repliedAfterInbound = latestRecent.stream().anyMatch(x -> x.getDirection() == ChannelWaMessageDO.DIRECTION_OUT
+                    && x.getId() != null && messageId != null && x.getId() > messageId
+                    && (!ignoreOpening || !Boolean.TRUE.equals(x.getAiGenerated())));
+            if (repliedAfterInbound) {
+                return; // 生成期间业务员已亲自回复接管，旧任务作废，不再弹稿或重复发送
+            }
+            boolean takeoverDuringGen = wasCustomerHosted && conv.getCustomerId() != null
+                    && Optional.ofNullable(customerMapper.selectById(conv.getCustomerId()))
+                    .map(c -> !Boolean.TRUE.equals(c.getAiHosted())).orElse(false);
+            if (takeoverDuringGen) {
+                return;
             }
             String reason = blockReason(latestCfg.getWaMode(), g, conv.getCustomerId(),
-                    humanRepliedRecently(recent.stream()
+                    humanRepliedRecently(latestRecent.stream()
                             .filter(t -> t.getDirection() == ChannelWaMessageDO.DIRECTION_OUT && !Boolean.TRUE.equals(t.getAiGenerated()))
                             .map(ChannelWaMessageDO::getMessageTime).toList(), latestCfg));
             if (reason == null && Decision.DRAFT.equals(wt.action())) {
