@@ -2259,6 +2259,8 @@ function onInputChange() {
   }
   const toCustomer = looksChinese(v);
   inputTranslationMode.value = toCustomer ? 'toCustomer' : 'toChinese';
+  inputTranslation.value = '';
+  inputTranslating.value = false;
   const seq = ++inputTranslateSeq;
   inputTimer = setTimeout(async () => {
     if (seq !== inputTranslateSeq || !tPrefs.input) return;
@@ -2298,8 +2300,8 @@ watch(text, () => onInputChange());
 async function refreshDraftTranslation() {
   const seq = ++draftTranslateSeq;
   const content = String(aiDraft.value?.content || '').trim();
+  draftTranslation.value = '';
   if (!tPrefs.input || !content || !needsChineseTranslation(content)) {
-    draftTranslation.value = '';
     return;
   }
   try {

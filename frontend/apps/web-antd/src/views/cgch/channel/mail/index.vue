@@ -596,6 +596,8 @@ function onReplyInputChange() {
   }
   const toCustomer = looksChinese(v);
   replyTranslationMode.value = toCustomer ? 'toCustomer' : 'toChinese';
+  replyTranslation.value = '';
+  replyTranslating.value = false;
   const seq = ++replyTranslateSeq;
   replyTranslateTimer = setTimeout(async () => {
     if (seq !== replyTranslateSeq || !tPrefs.input) return;
@@ -636,8 +638,8 @@ watch(replyText, () => onReplyInputChange());
 async function refreshMailDraftTranslation() {
   const seq = ++mailDraftTranslateSeq;
   const content = String(aiDraft.value?.content || '').trim();
+  mailDraftTranslation.value = '';
   if (!tPrefs.input || !content || !needsChineseTranslation(content)) {
-    mailDraftTranslation.value = '';
     return;
   }
   try {
