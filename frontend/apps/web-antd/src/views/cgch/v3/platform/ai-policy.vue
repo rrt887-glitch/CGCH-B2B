@@ -700,6 +700,7 @@ onMounted(() => {
           <template v-else-if="column.key === 'enabled'">
             <Switch
               size="small"
+              :aria-label="`启用规则 ${record.id}`"
               :checked="record.enabled !== false"
               @change="(v: any) => toggleRuleEnabled(record as PlatformAiPolicyApi.SalesRule, Boolean(v))"
             />
@@ -834,18 +835,26 @@ onMounted(() => {
         </div>
 
         <div class="flex flex-wrap items-center gap-4 rounded-lg bg-white px-3 py-2 text-[12px]">
-          <label class="inline-flex items-center gap-1.5">
-            <Switch v-model:checked="dryForm.quoteEnabled" size="small" />
+          <div class="inline-flex items-center gap-1.5">
+            <Switch v-model:checked="dryForm.quoteEnabled" size="small" aria-label="允许参考报价" />
             <span>允许参考报价</span>
-          </label>
-          <label class="inline-flex items-center gap-1.5">
-            <Switch v-model:checked="dryForm.hasUploadedDrawingOrFile" size="small" />
+          </div>
+          <div class="inline-flex items-center gap-1.5">
+            <Switch
+              v-model:checked="dryForm.hasUploadedDrawingOrFile"
+              size="small"
+              aria-label="买家已上传图纸或文件"
+            />
             <span>买家已上传图纸/文件</span>
-          </label>
-          <label class="inline-flex items-center gap-1.5">
-            <Switch v-model:checked="dryForm.hasSendableCatalog" size="small" />
+          </div>
+          <div class="inline-flex items-center gap-1.5">
+            <Switch
+              v-model:checked="dryForm.hasSendableCatalog"
+              size="small"
+              aria-label="有可发送目录附件"
+            />
             <span>有可发送目录附件</span>
-          </label>
+          </div>
         </div>
 
         <div>
@@ -1088,7 +1097,7 @@ onMounted(() => {
           </FormItem>
           <FormItem label="规则状态" class="!mb-2">
             <div class="flex h-8 items-center gap-2">
-              <Switch v-model:checked="ruleModalForm.enabled" />
+              <Switch v-model:checked="ruleModalForm.enabled" aria-label="规则启用状态" />
               <span class="text-[12.5px] text-[#3A3A3C]">
                 {{ ruleModalForm.enabled ? '启用中' : '已停用' }}
               </span>

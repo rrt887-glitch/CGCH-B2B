@@ -110,8 +110,8 @@ async function runReadinessCheck() {
       } else if (r.handoff) {
         msgsByChannel[targetChannel].push({
           role: 'assistant',
-          content: '（本次高压场景已自动触发转人工保护，未擅自承诺）',
-          note: '安全拦截 · 转人工处理',
+          content: '',
+          note: '安全拦截 · 本次高压场景已自动触发转人工保护，未擅自承诺',
           noteKind: 'handoff',
           traceTag,
           traceTip: r.evidenceSummary,
