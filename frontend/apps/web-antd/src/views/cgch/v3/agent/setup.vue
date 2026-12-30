@@ -848,15 +848,14 @@ onMounted(async () => {
   gap: 8px;
 }
 
-.st-sw-row--sub {
-  margin-left: 18px;
+.st-sw-row.st-sw-row--sub {
   background: #f5f9ff;
 }
 
-.st-sw-row--warn {
-  margin-left: 18px;
+/* 用 inset 阴影而非 border，避免 0.5px 边框把这一行的图标/文字整体挤偏 */
+.st-sw-row.st-sw-row--warn {
   background: #fffaf0;
-  border: 0.5px solid rgb(255 149 0 / 24%);
+  box-shadow: inset 0 0 0 1px rgb(255 149 0 / 24%);
 }
 
 .st-sw-row {
