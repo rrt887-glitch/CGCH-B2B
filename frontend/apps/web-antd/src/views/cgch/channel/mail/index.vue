@@ -79,6 +79,12 @@ import {
   trashMail,
   uploadMailAttachment,
 } from '#/api/channel/mail';
+import {
+  loadTranslatePrefs,
+  looksChinese,
+  needsChineseTranslation,
+  translateTexts,
+} from '#/api/channel/translate';
 
 defineOptions({ name: 'CgchChannelMail' });
 
@@ -548,6 +554,125 @@ async function discardDraft() {
 
 // ===== 回复 =====
 const replyText = ref('');
+// ===== 输入框双语 / AI 草稿中文译文（设置 → 偏好 → 翻译设置；个人浏览器偏好） =====
+const tPrefs = reactive(loadTranslatePrefs());
+type ReplyTranslationMode = 'toChinese' | 'toCustomer';
+const replyTranslation = ref('');
+const replyTranslationMode = ref<ReplyTranslationMode>('toCustomer');
+const replyTranslating = ref(false);
+const mailDraftTranslation = ref('');
+let replyTranslateTimer: ReturnType<typeof setTimeout> | undefined;
+let replyTranslateSeq = 0;
+let mailDraftTranslateSeq = 0;
+const mailCustomerSample = computed(() => {
+  const direct = String(current.value?.textBody || '').trim();
+  if (direct) {
+    return direct.slice(0, 600);
+  }
+  const inbound = [...thread.value]
+    .reverse()
+    .find(
+      (t) =>
+        t.direction === 1 && String(t.textBody || t.snippet || '').trim(),
+    );
+  return String(inbound?.textBody || inbound?.snippet || '')
+    .trim()
+    .slice(0, 600);
+});
+function onReplyInputChange() {
+  clearTimeout(replyTranslateTimer);
+  if (!tPrefs.input) {
+    replyTranslateSeq++;
+    replyTranslation.value = '';
+    replyTranslating.value = false;
+    return;
+  }
+  const v = replyText.value.trim();
+  if (!v || !/\p{L}/u.test(v)) {
+    replyTranslateSeq++;
+    replyTranslation.value = '';
+    replyTranslating.value = false;
+    return;
+  }
+  const toCustomer = looksChinese(v);
+  replyTranslationMode.value = toCustomer ? 'toCustomer' : 'toChinese';
+  const seq = ++replyTranslateSeq;
+  replyTranslateTimer = setTimeout(async () => {
+    if (seq !== replyTranslateSeq || !tPrefs.input) return;
+    replyTranslating.value = true;
+    try {
+      const [t] = await translateTexts(
+        [v],
+        toCustomer
+          ? mailCustomerSample.value
+            ? { sample: mailCustomerSample.value }
+            : { target: 'English' }
+          : {},
+      );
+      if (seq !== replyTranslateSeq || replyText.value.trim() !== v) return;
+      const result = (t || '').trim();
+      replyTranslation.value = result && result !== v ? result : '';
+    } catch {
+      if (seq === replyTranslateSeq && replyText.value.trim() === v) {
+        replyTranslation.value = '';
+      }
+    } finally {
+      if (seq === replyTranslateSeq) {
+        replyTranslating.value = false;
+      }
+    }
+  }, 700);
+}
+function useReplyTranslation() {
+  if (!replyTranslation.value || replyTranslationMode.value !== 'toCustomer') {
+    return;
+  }
+  replyText.value = replyTranslation.value;
+  replyTranslation.value = '';
+}
+// 无论手打、AI 起草/润色、话术带入还是切换邮件恢复草稿，都自动刷新译文
+watch(replyText, () => onReplyInputChange());
+
+async function refreshMailDraftTranslation() {
+  const seq = ++mailDraftTranslateSeq;
+  const content = String(aiDraft.value?.content || '').trim();
+  if (!tPrefs.input || !content || !needsChineseTranslation(content)) {
+    mailDraftTranslation.value = '';
+    return;
+  }
+  try {
+    const [t] = await translateTexts([content]);
+    if (seq !== mailDraftTranslateSeq) return;
+    mailDraftTranslation.value =
+      t && t.trim() !== content ? t.trim() : '';
+  } catch {
+    if (seq === mailDraftTranslateSeq) {
+      mailDraftTranslation.value = '';
+    }
+  }
+}
+watch(
+  () => aiDraft.value?.content,
+  () => {
+    void refreshMailDraftTranslation();
+  },
+);
+
+/** 从设置页返回（KeepAlive）时立即同步翻译开关 */
+function syncTranslatePrefs() {
+  Object.assign(tPrefs, loadTranslatePrefs());
+  if (tPrefs.input) {
+    onReplyInputChange();
+    void refreshMailDraftTranslation();
+  } else {
+    clearTimeout(replyTranslateTimer);
+    replyTranslateSeq++;
+    replyTranslation.value = '';
+    replyTranslating.value = false;
+    mailDraftTranslateSeq++;
+    mailDraftTranslation.value = '';
+  }
+}
 watch(
   () => replyText.value,
   (v) => {
@@ -961,6 +1086,7 @@ async function initMailPage() {
 onActivated(() => {
   // 路由缓存（KeepAlive）下切回邮件页：静默刷新账号、列表与当前邮件 AI 草稿状态（确保关闭 AI 接待后立即同步隐藏）
   if (!mountedOnce) return;
+  syncTranslatePrefs();
   void loadAccounts();
   if (!listLoading.value) void loadList();
   if (current.value?.id && current.value.direction === 1) {
@@ -1650,6 +1776,17 @@ onMounted(async () => {
                 >
                   {{ aiDraft.content }}
                 </div>
+                <div
+                  v-if="mailDraftTranslation"
+                  class="mt-2 rounded-lg bg-[#F5F3FF] px-2.5 py-1.5 text-[12.5px] leading-[19px] text-[#4B3A78]"
+                >
+                  <div class="mb-0.5 text-[11px] font-medium text-[#8B5CF6]">
+                    中文译文（供你核对）
+                  </div>
+                  <div class="whitespace-pre-wrap break-words">
+                    {{ mailDraftTranslation }}
+                  </div>
+                </div>
                 <div class="mt-2.5 flex gap-2">
                   <Button
                     v-if="aiDraft.content"
@@ -1684,6 +1821,35 @@ onMounted(async () => {
                     }}
                     {{ formatSize(a.fileSize) }}
                   </Tag>
+                </div>
+                <div
+                  v-if="
+                    tPrefs.input && (replyTranslation || replyTranslating)
+                  "
+                  class="mt-2 rounded-lg bg-[#F5F5F7] px-3 py-2 text-sm"
+                >
+                  <div
+                    class="mb-1 flex items-center justify-between text-xs text-[#86868B]"
+                  >
+                    <span>{{
+                      replyTranslating
+                        ? '正在翻译…'
+                        : replyTranslationMode === 'toChinese'
+                          ? '中文译文（供你核对，不会替换原文）'
+                          : '译文（客户的语言）'
+                    }}</span>
+                    <a
+                      v-if="
+                        replyTranslation &&
+                        replyTranslationMode === 'toCustomer'
+                      "
+                      @click="useReplyTranslation"
+                      >用译文替换</a
+                    >
+                  </div>
+                  <div class="whitespace-pre-wrap text-[#1D1D1F]">
+                    {{ replyTranslation }}
+                  </div>
                 </div>
                 <div class="mt-2 flex items-center justify-between">
                   <div class="flex items-center gap-1.5">

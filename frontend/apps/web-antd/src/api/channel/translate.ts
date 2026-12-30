@@ -4,6 +4,23 @@ import { requestClient } from '#/api/request';
 export const translateTexts = (texts: string[], opts: { sample?: string; target?: string } = {}) =>
   requestClient.post<string[]>('/channel/translate', { texts, ...opts });
 
+/** 判断一段文字是否以中文为主（含少量英文型号/MOQ 等仍视为中文） */
+export function looksChinese(text: string): boolean {
+  const s = String(text || '');
+  const cjk = (s.match(/[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/gu) || []).length;
+  if (cjk === 0) {
+    return false;
+  }
+  const latin = (s.match(/[A-Za-z]/g) || []).length;
+  return latin === 0 || cjk * 2 >= latin;
+}
+
+/** 是否值得译成中文（纯数字/表情/标点或已经是中文时不翻译） */
+export function needsChineseTranslation(text: string): boolean {
+  const s = String(text || '').trim();
+  return /\p{L}/u.test(s) && !looksChinese(s);
+}
+
 /** 翻译设置：个人偏好，保存在本机浏览器 */
 export interface TranslatePrefs {
   chat: boolean;

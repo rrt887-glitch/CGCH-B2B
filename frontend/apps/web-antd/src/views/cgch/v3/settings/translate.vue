@@ -17,7 +17,10 @@ watch(prefs, (v) => saveTranslatePrefs({ ...v }));
     <div class="tr__row">
       <Switch v-model:checked="prefs.chat" />
       <div>
-        <div class="tr__name">实时翻译聊天消息，同时显示原文和中文</div>
+        <div class="tr__name">实时翻译聊天消息（来信与已发送），同时显示原文和中文</div>
+        <div class="mt-1 text-sm text-gray-400">
+          客户发来的消息、以及我方/AI 发出的外语消息，都会在原文下方显示中文译文，方便核对“对方说了什么、我实际发了什么”。
+        </div>
         <div class="mt-3 text-sm text-gray-400">预览效果</div>
         <div class="mt-2 flex items-start gap-3">
           <span class="tr__avatar">D</span>
@@ -33,11 +36,13 @@ watch(prefs, (v) => saveTranslatePrefs({ ...v }));
       <Switch v-model:checked="prefs.input" />
       <div>
         <div class="tr__name">开启输入框双语模式</div>
-        <div class="mt-1 text-sm text-gray-400">开启后，输入框将支持实时翻译，一边输入一边翻译，可一键替换成客户使用的语言</div>
+        <div class="mt-1 text-sm text-gray-400">
+          中文输入 → 实时译成客户使用的语言，可一键替换；AI 起草/英文等外语输入 → 自动显示中文译文供你核对（不会替换原文）。IM 与邮件回复框都生效，AI 草稿卡片也会显示中文译文。
+        </div>
       </div>
     </div>
 
-    <p class="text-xs text-gray-400">翻译使用「AI 助手」里配置的大模型（原「设置 → AI 接待设置」已并入 AI 助手），按字数计入大模型用量；同一段文字只翻译一次。</p>
+    <p class="text-xs text-gray-400">翻译使用「AI 助手」里配置的大模型（原「设置 → AI 接待设置」已并入 AI 助手），按字数计入大模型用量；已翻译的聊天消息会缓存，不重复请求。修改开关后切回聊天/邮件页即时生效。</p>
   </div>
 </template>
 

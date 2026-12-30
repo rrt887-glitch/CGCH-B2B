@@ -8,7 +8,12 @@ import type { ChannelWaApi } from '#/api/channel/whatsapp';
 import { createCustomer, getCustomerPage, updateCustomer, updateCustomerStage } from '#/api/crm/customer';
 import { getCluePage, transformClue } from '#/api/crm/clue';
 import type { AiPolishScene, ChannelAiApi } from '#/api/channel/ai';
-import { loadTranslatePrefs, translateTexts } from '#/api/channel/translate';
+import {
+  loadTranslatePrefs,
+  looksChinese,
+  needsChineseTranslation,
+  translateTexts,
+} from '#/api/channel/translate';
 import {
   assistLearnFaq,
   assistPolish,
@@ -648,6 +653,8 @@ function schedulePoll() {
 }
 onActivated(() => {
   viewActive.value = true;
+  // 翻译偏好保存在浏览器本地；KeepAlive 切回时重新读取，设置改完不用整页刷新就生效
+  syncTranslatePrefs();
   // 切回来先静默刷新一次（缓存期间可能错过推送或变更了 AI 接待开关/话术库）
   void loadConversations(true);
   void refreshCurrent();
@@ -2002,7 +2009,10 @@ watch(
     const draft = id ? drafts[id] : undefined;
     text.value = draft?.text ?? '';
     noteText.value = draft?.note ?? '';
-    inputTranslation.value = draft?.translation ?? '';
+    inputTranslation.value = '';
+    inputTranslating.value = false;
+    inputTranslateSeq++;
+    onInputChange();
     originalAiDraftText.value = '';
     pendingAttachments.value = [];
     attachmentErrors.value = {};
@@ -2187,26 +2197,25 @@ async function discardDraft() {
 }
 
 // ===== 翻译（设置 → 翻译设置） =====
-const tPrefs = loadTranslatePrefs();
+const tPrefs = reactive(loadTranslatePrefs());
 const translations = ref<Record<number, string>>({});
+/** 聊天翻译：来信与已发送消息都译成中文（已是中文/无文字的跳过），方便核对客户说了什么、AI/我方发了什么 */
 async function translateMessages() {
   if (!tPrefs.chat) return;
   const todo = messages.value
     .filter(
       (m) =>
-        m.direction === 1 &&
         m.textBody?.trim() &&
+        needsChineseTranslation(m.textBody!) &&
         translations.value[m.id] === undefined,
     )
-    .slice(-30);
+    .slice(-40);
   if (!todo.length) return;
   todo.forEach((m) => (translations.value[m.id] = ''));
   try {
     const out = await translateTexts(todo.map((m) => m.textBody!));
     todo.forEach((m, i) => {
-      // 已经是中文的不重复显示
-      translations.value[m.id] =
-        out[i] && out[i]!.trim() !== m.textBody!.trim() ? out[i]! : '';
+      translations.value[m.id] = out[i] && out[i]!.trim() !== m.textBody!.trim() ? out[i]! : '';
     });
   } catch {
     todo.forEach((m) => delete translations.value[m.id]);
@@ -2214,43 +2223,117 @@ async function translateMessages() {
 }
 watch(messages, translateMessages);
 
-/** 输入框双语模式：一边输入一边译成客户使用的语言 */
+/**
+ * 输入框双语模式（双向）：
+ * - 中文输入 → 译成客户使用的语言，可一键用译文替换；
+ * - AI 草稿/英文等外语 → 显示中文译文供核对，不替换原文。
+ */
+type InputTranslationMode = 'toChinese' | 'toCustomer';
 const inputTranslation = ref('');
+const inputTranslationMode = ref<InputTranslationMode>('toCustomer');
 const inputTranslating = ref(false);
 let inputTimer: ReturnType<typeof setTimeout> | undefined;
+let inputTranslateSeq = 0;
 const customerSample = computed(
   () =>
     [...messages.value]
       .reverse()
       .find((m) => m.direction === 1 && m.textBody?.trim())?.textBody ?? '',
 );
+const draftTranslation = ref('');
+let draftTranslateSeq = 0;
 function onInputChange() {
-  if (!tPrefs.input) return;
   clearTimeout(inputTimer);
-  const v = text.value.trim();
-  if (!v) {
+  if (!tPrefs.input) {
+    inputTranslateSeq++;
     inputTranslation.value = '';
+    inputTranslating.value = false;
     return;
   }
+  const v = text.value.trim();
+  if (!v || !/\p{L}/u.test(v)) {
+    inputTranslateSeq++;
+    inputTranslation.value = '';
+    inputTranslating.value = false;
+    return;
+  }
+  const toCustomer = looksChinese(v);
+  inputTranslationMode.value = toCustomer ? 'toCustomer' : 'toChinese';
+  const seq = ++inputTranslateSeq;
   inputTimer = setTimeout(async () => {
+    if (seq !== inputTranslateSeq || !tPrefs.input) return;
     inputTranslating.value = true;
     try {
       const [t] = await translateTexts(
         [v],
-        customerSample.value
-          ? { sample: customerSample.value }
-          : { target: 'English' },
+        toCustomer
+          ? customerSample.value
+            ? { sample: customerSample.value }
+            : { target: 'English' }
+          : {},
       );
-      if (text.value.trim() === v) inputTranslation.value = t ?? '';
+      if (seq !== inputTranslateSeq || text.value.trim() !== v) return;
+      const result = (t || '').trim();
+      inputTranslation.value = result && result !== v ? result : '';
+    } catch {
+      if (seq === inputTranslateSeq && text.value.trim() === v) {
+        inputTranslation.value = '';
+      }
     } finally {
-      inputTranslating.value = false;
+      if (seq === inputTranslateSeq) {
+        inputTranslating.value = false;
+      }
     }
   }, 700);
 }
 function useTranslation() {
-  if (!inputTranslation.value) return;
+  if (!inputTranslation.value || inputTranslationMode.value !== 'toCustomer') return;
   text.value = inputTranslation.value;
   inputTranslation.value = '';
+}
+// 输入框内容无论是键盘输入、话术库/AI 润色带入、AI 起草采用还是会话草稿恢复，都自动刷新译文
+watch(text, () => onInputChange());
+
+/** AI 草稿卡片：用中文显示一遍，点「放进输入框修改」/「发送」前先看懂 AI 打算发什么 */
+async function refreshDraftTranslation() {
+  const seq = ++draftTranslateSeq;
+  const content = String(aiDraft.value?.content || '').trim();
+  if (!tPrefs.input || !content || !needsChineseTranslation(content)) {
+    draftTranslation.value = '';
+    return;
+  }
+  try {
+    const [t] = await translateTexts([content]);
+    if (seq !== draftTranslateSeq) return;
+    draftTranslation.value = t && t.trim() !== content ? t.trim() : '';
+  } catch {
+    if (seq === draftTranslateSeq) draftTranslation.value = '';
+  }
+}
+watch(
+  () => aiDraft.value?.content,
+  () => {
+    void refreshDraftTranslation();
+  },
+);
+
+/** 从设置页返回（KeepAlive）时立即同步翻译开关，避免改了设置还要刷新页面才生效 */
+function syncTranslatePrefs() {
+  Object.assign(tPrefs, loadTranslatePrefs());
+  if (tPrefs.chat) {
+    void translateMessages();
+  }
+  if (tPrefs.input) {
+    onInputChange();
+    void refreshDraftTranslation();
+  } else {
+    clearTimeout(inputTimer);
+    inputTranslateSeq++;
+    inputTranslation.value = '';
+    inputTranslating.value = false;
+    draftTranslateSeq++;
+    draftTranslation.value = '';
+  }
 }
 
 // ===== 发送文本与待发送附件（发送前做渠道兼容性完整预检，防只发正文漏发资料） =====
@@ -4165,7 +4248,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                       </span>
                     </div>
                     <div
-                      v-if="translations[it.m.id]"
+                      v-if="tPrefs.chat && translations[it.m.id]"
                       class="mt-1.5 whitespace-pre-wrap break-words border-0 border-t border-dashed pt-1.5 text-[13px]"
                       :class="
                         it.m.direction === 2
@@ -4276,6 +4359,17 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                 class="line-clamp-4 whitespace-pre-wrap text-[13.5px] leading-[22px] text-[#1D1D1F]"
               >
                 {{ aiDraft.content }}
+              </div>
+              <div
+                v-if="draftTranslation"
+                class="mt-2 rounded-lg bg-[#F5F3FF] px-2.5 py-1.5 text-[12.5px] leading-[19px] text-[#4B3A78]"
+              >
+                <div class="mb-0.5 text-[11px] font-medium text-[#8B5CF6]">
+                  中文译文（供你核对）
+                </div>
+                <div class="whitespace-pre-wrap break-words">
+                  {{ draftTranslation }}
+                </div>
               </div>
               <div class="mt-3 flex flex-wrap items-center gap-2">
                 <button
@@ -4560,7 +4654,6 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                 :maxlength="4096"
                 placeholder="输入消息，输入 /关键词 快速调用话术库，可直接粘贴截图"
                 @keydown="onKeydown"
-                @change="onInputChange"
                 @paste="onComposerPaste"
               />
 
@@ -4633,9 +4726,17 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                   class="mb-1 flex items-center justify-between text-xs text-[#86868B]"
                 >
                   <span>{{
-                    inputTranslating ? '正在翻译…' : '译文（客户的语言）'
+                    inputTranslating
+                      ? '正在翻译…'
+                      : inputTranslationMode === 'toChinese'
+                        ? '中文译文（供你核对，不会替换原文）'
+                        : '译文（客户的语言）'
                   }}</span>
-                  <a v-if="inputTranslation" @click="useTranslation"
+                  <a
+                    v-if="
+                      inputTranslation && inputTranslationMode === 'toCustomer'
+                    "
+                    @click="useTranslation"
                     >用译文替换</a
                   >
                 </div>
