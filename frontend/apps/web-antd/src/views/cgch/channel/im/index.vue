@@ -2209,7 +2209,7 @@ async function translateMessages() {
         needsChineseTranslation(m.textBody!) &&
         translations.value[m.id] === undefined,
     )
-    .slice(-40);
+    .slice(-30);
   if (!todo.length) return;
   todo.forEach((m) => (translations.value[m.id] = ''));
   try {
