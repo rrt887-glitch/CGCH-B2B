@@ -1611,6 +1611,7 @@ const canManageEnterpriseScripts = computed(() =>
   hasImAccess(['channel:quick-reply:manage']),
 );
 const scriptModalRef = ref<InstanceType<typeof ImScriptLibraryModal>>();
+const scriptCatDropdownOpen = ref(false);
 const memoryPanelRef = ref<InstanceType<typeof ImMemoryPanel>>();
 const quickOpen = ref(false);
 const quickLoading = ref(false);
@@ -1714,6 +1715,13 @@ function quickBody(q: QuickReplyApi.Item) {
 
 function canEditScript(q: QuickReplyApi.Item) {
   return q.scope === 'personal' || canManageEnterpriseScripts.value;
+}
+
+function canEditScriptCategory(catId?: number) {
+  if (!catId) return false;
+  if (canManageEnterpriseScripts.value) return true;
+  const cat = scriptCategories.value.find((c) => c.id === catId);
+  return Boolean(cat?.creator && String(cat.creator) === String(userStore.userInfo?.id ?? ''));
 }
 
 function currentDefaultScriptCategoryId(): number | undefined {
@@ -4969,6 +4977,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
 
             <div class="text-[11.5px] font-semibold text-[#6E6E73]">选择分类</div>
             <Select
+              v-model:open="scriptCatDropdownOpen"
               v-model:value="scriptCatFilter"
               size="small"
               class="w-full"
@@ -4978,7 +4987,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                 <div class="group flex items-center justify-between gap-1">
                   <span class="min-w-0 flex-1 truncate">{{ label }}</span>
                   <span
-                    v-if="typeof value === 'number'"
+                    v-if="typeof value === 'number' && canEditScriptCategory(value)"
                     class="hidden shrink-0 items-center gap-1 group-hover:inline-flex"
                     @click.stop
                     @mousedown.stop.prevent
@@ -4989,6 +4998,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                       title="重命名分类"
                       @click.stop="
                         (() => {
+                          scriptCatDropdownOpen = false;
                           const cat = scriptCategories.find((c) => c.id === value);
                           if (cat) scriptModalRef?.openRenameCategory(cat);
                         })()
@@ -5002,6 +5012,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                       title="删除分类"
                       @click.stop="
                         (() => {
+                          scriptCatDropdownOpen = false;
                           const cat = scriptCategories.find((c) => c.id === value);
                           if (cat) handleDeleteScriptCategory(cat);
                         })()
@@ -5021,7 +5032,10 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                   <button
                     type="button"
                     class="flex w-full cursor-pointer items-center gap-1 rounded border-0 bg-transparent px-1 py-1 text-left text-xs font-medium text-[#0071E3] hover:bg-[#F0F7FF]"
-                    @click="scriptModalRef?.openCreateCategory()"
+                    @click="
+                      scriptCatDropdownOpen = false;
+                      scriptModalRef?.openCreateCategory();
+                    "
                   >
                     <IconifyIcon icon="lucide:plus" class="size-3.5" />
                     <span>新建分类</span>

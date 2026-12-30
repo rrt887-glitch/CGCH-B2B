@@ -44,7 +44,7 @@ public class CrmTagController {
 
     @PutMapping("/update")
     @Operation(summary = "更新CRM 标签")
-    @PreAuthorize("@ss.hasPermission('crm:tag:update')")
+    @PreAuthorize("@ss.hasPermission('crm:tag:update') or @ss.hasAnyRoles('tenant_admin', 'crm_admin', 'super_admin')")
     public CommonResult<Boolean> update(@Valid @RequestBody CrmTagSaveReqVO reqVO) {
         if (reqVO.getId() == null || mapper.selectById(reqVO.getId()) == null) {
             throw exception(TAG_NOT_EXISTS);
@@ -62,7 +62,7 @@ public class CrmTagController {
     @DeleteMapping("/delete")
     @Operation(summary = "删除CRM 标签")
     @Parameter(name = "id", description = "编号", required = true)
-    @PreAuthorize("@ss.hasPermission('crm:tag:delete')")
+    @PreAuthorize("@ss.hasPermission('crm:tag:delete') or @ss.hasAnyRoles('tenant_admin', 'crm_admin', 'super_admin')")
     public CommonResult<Boolean> delete(@RequestParam("id") Long id) {
         if (mapper.selectById(id) == null) {
             throw exception(TAG_NOT_EXISTS);

@@ -13,6 +13,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.annotation.Resource;
 import lombok.Data;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
@@ -92,6 +93,7 @@ public class CrmCustomerNatureController {
     @Operation(summary = "删除 CRM 客户性质（已关联客户的性质自动置空）")
     @Parameter(name = "id", description = "编号", required = true)
     @PreAuthorize("@ss.hasPermission('crm:tag:delete') or @ss.hasAnyRoles('tenant_admin', 'crm_admin', 'super_admin')")
+    @Transactional(rollbackFor = Exception.class)
     public CommonResult<Boolean> delete(@RequestParam("id") Long id) {
         if (mapper.selectById(id) == null) {
             throw exception(CUSTOMER_NATURE_NOT_EXISTS);

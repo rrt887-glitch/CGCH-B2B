@@ -194,6 +194,14 @@ function selectCreatedId(id: number) {
     :options="list.map((o) => ({ label: o.name, value: o.id }))"
     class="w-full"
     @change="onSelectChange"
+    @dropdown-visible-change="
+      (open: boolean) => {
+        if (!open) {
+          adding = false;
+          newName = '';
+        }
+      }
+    "
   >
     <template #dropdownRender="{ menuNode: menu }">
       <VNodes :vnodes="menu" />

@@ -3124,20 +3124,24 @@ onBeforeUnmount(() => {
 
               <template v-else-if="column.key === 'tags'">
                 <div
-                  v-if="Array.isArray(record.tagIds) && record.tagIds.length"
+                  v-if="
+                    Array.isArray(record.tagIds) &&
+                    record.tagIds.some((tid: number) => Boolean(tagNameById(tid)))
+                  "
                   class="flex flex-wrap gap-1"
                 >
-                  <span
-                    v-for="tid in record.tagIds"
-                    :key="tid"
-                    class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
-                    :style="{
-                      color: tagColorById(tid),
-                      background: `${tagColorById(tid)}14`,
-                    }"
-                  >
-                    {{ tagNameById(tid) || `#${tid}` }}
-                  </span>
+                  <template v-for="tid in record.tagIds" :key="tid">
+                    <span
+                      v-if="tagNameById(tid)"
+                      class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
+                      :style="{
+                        color: tagColorById(tid),
+                        background: `${tagColorById(tid)}14`,
+                      }"
+                    >
+                      {{ tagNameById(tid) }}
+                    </span>
+                  </template>
                 </div>
                 <span v-else class="text-[#C7C7CC]">—</span>
               </template>

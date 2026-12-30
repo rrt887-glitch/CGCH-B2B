@@ -67,8 +67,10 @@ const itemSaving = ref(false);
 const aiExtracting = ref(false);
 const uploading = ref(false);
 const rawOriginalContent = ref('');
+const aiReplacedContent = ref('');
 const aiVariables = ref<AiExtractQuickReplyResult['variables']>([]);
 const usingTemplateVars = ref(true);
+let extractSeq = 0;
 
 const itemForm = reactive<{
   attachments: QuickReplyApi.Attachment[];
@@ -135,6 +137,8 @@ async function handleInlineCreateCategory() {
 }
 
 function openCreateItem(defaultCategoryId?: number) {
+  extractSeq++;
+  aiExtracting.value = false;
   Object.assign(itemForm, {
     id: undefined,
     title: '',
@@ -144,6 +148,7 @@ function openCreateItem(defaultCategoryId?: number) {
     attachments: [],
   });
   rawOriginalContent.value = '';
+  aiReplacedContent.value = '';
   aiVariables.value = [];
   usingTemplateVars.value = false;
   inlineCatAdding.value = false;
@@ -151,6 +156,8 @@ function openCreateItem(defaultCategoryId?: number) {
 }
 
 function openEditItem(item: QuickReplyApi.Item) {
+  extractSeq++;
+  aiExtracting.value = false;
   Object.assign(itemForm, {
     id: item.id,
     title: item.title || '',
@@ -160,6 +167,7 @@ function openEditItem(item: QuickReplyApi.Item) {
     attachments: (item.attachments || []).map((a) => ({ ...a })),
   });
   rawOriginalContent.value = '';
+  aiReplacedContent.value = '';
   aiVariables.value = [];
   usingTemplateVars.value = false;
   inlineCatAdding.value = false;
@@ -175,6 +183,7 @@ async function openCollectFromMessage(params: {
   productName?: string;
   text: string;
 }) {
+  const seq = ++extractSeq;
   const cleanText = (params.text || '').trim();
   Object.assign(itemForm, {
     id: undefined,
@@ -185,6 +194,7 @@ async function openCollectFromMessage(params: {
     attachments: (params.attachments || []).map((a) => ({ ...a })),
   });
   rawOriginalContent.value = cleanText;
+  aiReplacedContent.value = '';
   aiVariables.value = [];
   usingTemplateVars.value = true;
   inlineCatAdding.value = false;
@@ -203,6 +213,7 @@ async function openCollectFromMessage(params: {
       companyName: params.companyName,
       productName: params.productName,
     });
+    if (seq !== extractSeq || !itemOpen.value) return;
     if (res?.title && !itemForm.title.trim()) {
       itemForm.title = res.title;
     }
@@ -211,16 +222,18 @@ async function openCollectFromMessage(params: {
     }
     if (res?.variables?.length) {
       aiVariables.value = res.variables;
-      if (res.replacedContent && usingTemplateVars.value) {
+      aiReplacedContent.value = res.replacedContent || '';
+      if (res.replacedContent && usingTemplateVars.value && itemForm.content === cleanText) {
         itemForm.content = res.replacedContent;
       }
     }
   } catch {
+    if (seq !== extractSeq || !itemOpen.value) return;
     if (!itemForm.title.trim()) {
       itemForm.title = cleanText.split(/[\r\n。.!?！？]+/)[0]?.slice(0, 20) || '快捷话术';
     }
   } finally {
-    aiExtracting.value = false;
+    if (seq === extractSeq) aiExtracting.value = false;
   }
 }
 
@@ -228,6 +241,10 @@ function toggleVariableMode(useVars: boolean) {
   usingTemplateVars.value = useVars;
   if (!useVars) {
     itemForm.content = rawOriginalContent.value;
+    return;
+  }
+  if (aiReplacedContent.value) {
+    itemForm.content = aiReplacedContent.value;
     return;
   }
   let next = rawOriginalContent.value;

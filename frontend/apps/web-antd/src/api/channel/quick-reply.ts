@@ -14,6 +14,7 @@ export namespace QuickReplyApi {
     description?: string;
     sort?: number;
     count?: number;
+    creator?: string;
   }
 
   export interface CategorySummary {
