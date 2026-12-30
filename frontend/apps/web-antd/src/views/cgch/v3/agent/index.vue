@@ -725,22 +725,28 @@ function goStep(key: string) {
               <span class="inline-block size-2 rounded-full bg-[#34C759]"></span>
               <span>AI 已正式上岗运行中</span>
             </span>
-            <span class="text-[11.5px] text-[#636366]">
-              WhatsApp：{{
+            <button
+              type="button"
+              class="cursor-pointer rounded-md border-0 bg-transparent px-1.5 py-0.5 text-[11.5px] text-[#636366] transition hover:bg-black/[0.04] hover:text-[#0071E3]"
+              title="点击前往第 3 步统一管理接待开关"
+              @click="goStep('safety')"
+            >
+              WhatsApp / 社媒：{{
                 sharedReadiness.waMode === 'auto'
                   ? '自动回复'
                   : sharedReadiness.waMode === 'draft'
-                    ? '起草待审'
-                    : '关闭'
+                    ? '只起草'
+                    : '已关闭'
               }}
-              · 邮件：{{
+              · 外贸邮件：{{
                 sharedReadiness.mailMode === 'auto'
                   ? '自动回复'
                   : sharedReadiness.mailMode === 'draft'
-                    ? '起草待审'
-                    : '关闭'
+                    ? '只起草'
+                    : '已关闭'
               }}
-            </span>
+              · 调整 ›
+            </button>
           </div>
           <button
             type="button"

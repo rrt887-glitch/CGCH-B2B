@@ -299,11 +299,11 @@ async function saveName() {
   if (v && v !== cfg.value.agentName) await persistCfg({ agentName: v });
 }
 
-const MODES = [
-  { value: 'off', label: '关闭' },
-  { value: 'draft', label: '只起草' },
-  { value: 'auto', label: '自动回复' },
-] as const;
+function modeText(m?: string) {
+  if (m === 'auto') return '自动回复';
+  if (m === 'draft') return '只起草';
+  return '已关闭';
+}
 
 let dutyTimer: ReturnType<typeof setTimeout> | undefined;
 function onDutyInput(v: string) {
@@ -555,52 +555,26 @@ onMounted(async () => {
       </div>
     </section>
 
-    <!-- 卡片 3：渠道接待模式 + 4 个核心大白话能力开关 -->
+    <!-- 卡片 3：4 个核心大白话能力开关（全局接待模式开关统一收口至第 3 步） -->
     <section class="st-card">
-      <div class="st-card__head">
-        <b>渠道接待模式与核心能力（开启即生效）</b>
-        <small>新手建议先选「只起草」观察效果，放心后再切「自动回复」</small>
+      <div class="st-card__head flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <b>核心能力开关（开启即生效）</b>
+          <small>决定 AI 接待时具备哪些业务能力；各渠道「关闭 / 只起草 / 自动回复」总开关统一在第 3 步集中管理</small>
+        </div>
+        <button
+          type="button"
+          class="st-mini-btn st-mini-btn--ghost shrink-0"
+          @click="router.replace({ query: { tab: 'safety' } })"
+        >
+          <span>
+            当前接待：社媒 {{ modeText(sharedReadiness.waMode) }} · 邮件
+            {{ modeText(sharedReadiness.mailMode) }} · 去第 3 步调整 ›
+          </span>
+        </button>
       </div>
 
-      <div class="st-mode-grid">
-        <div class="st-mode-row">
-          <div>
-            <b>WhatsApp / 即时会话</b>
-            <small>收到买家消息时的 AI 响应方式</small>
-          </div>
-          <div class="st-seg">
-            <button
-              v-for="m in MODES"
-              :key="m.value"
-              type="button"
-              :class="{ on: (cfg.waMode || 'off') === m.value }"
-              @click="persistCfg({ waMode: m.value })"
-            >
-              {{ m.label }}
-            </button>
-          </div>
-        </div>
-
-        <div class="st-mode-row">
-          <div>
-            <b>外贸邮件</b>
-            <small>收到询盘邮件时的 AI 响应方式</small>
-          </div>
-          <div class="st-seg">
-            <button
-              v-for="m in MODES"
-              :key="m.value"
-              type="button"
-              :class="{ on: (cfg.mailMode || 'off') === m.value }"
-              @click="persistCfg({ mailMode: m.value })"
-            >
-              {{ m.label }}
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <div class="st-switches mt-3">
+      <div class="st-switches">
         <div class="st-sw-row">
           <span class="st-sw-icon is-blue">
             <IconifyIcon icon="lucide:file-text" class="size-4" />
@@ -1078,66 +1052,6 @@ onMounted(async () => {
   color: #fff;
   background: #0071e3;
   border-color: #0071e3;
-}
-
-.st-mode-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.st-mode-row {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px 14px;
-  background: #f7f8fb;
-  border-radius: 13px;
-}
-
-.st-mode-row b {
-  display: block;
-  font-size: 13px;
-  font-weight: 600;
-  color: #1d1d1f;
-}
-
-.st-mode-row small {
-  display: block;
-  margin-top: 1px;
-  font-size: 11.5px;
-  color: #636366;
-}
-
-.st-seg {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 2px;
-  padding: 2.5px;
-  background: rgb(118 118 128 / 11%);
-  border-radius: 9px;
-}
-
-.st-seg button {
-  height: 28px;
-  font-size: 12px;
-  font-weight: 500;
-  color: #636366;
-  cursor: pointer;
-  background: transparent;
-  border: 0;
-  border-radius: 7px;
-  transition:
-    background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
-    color 150ms cubic-bezier(0.16, 1, 0.3, 1),
-    box-shadow 150ms cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.st-seg button.on {
-  font-weight: 600;
-  color: #1d1d1f;
-  background: #fff;
-  box-shadow: 0 1px 3px rgb(0 0 0 / 8%);
 }
 
 .st-switches {
