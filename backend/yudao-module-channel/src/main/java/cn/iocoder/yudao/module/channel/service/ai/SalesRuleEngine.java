@@ -220,6 +220,19 @@ public final class SalesRuleEngine {
     private static final Pattern INTERNAL_LEAK = Pattern.compile(
             "(?i)(\\[RULE:\\s*R\\d+\\s*]|\\[R\\d{2}\\s*]|\\b(?:11\\.20|12\\.25)\\s*P\\d+(?:[–-]\\d+)?\\b)");
 
+    /** 剥离邮件回复末尾引用的历史邮件正文与退订页脚，避免我方邮件自带的 unsubscribe 页脚把正常回信误判为退订 */
+    private static final Pattern EMAIL_QUOTE_START = Pattern.compile(
+            "(?im)^(>|On .{3,160} wrote:|-{2,}\\s*Original Message|From:\\s|发件人[:：]|在 .{3,100} 写道[:：]|--\\s*$)");
+    private static final Pattern OWN_UNSUB_FOOTER = Pattern.compile(
+            "(?i)if\\s+you\\s+would\\s+prefer\\s+not\\s+to\\s+receive[^\\n]{0,160}unsubscribe[^\\n]{0,80}");
+
+    public static String stripQuotedReply(String text) {
+        String s = StrUtil.nullToEmpty(text);
+        Matcher m = EMAIL_QUOTE_START.matcher(s);
+        String own = m.find() ? s.substring(0, m.start()) : s;
+        return OWN_UNSUB_FOOTER.matcher(own).replaceAll("").trim();
+    }
+
     private static final Pattern MONEY_CLAIM_IN_REPLY = Pattern.compile(
             "(?i)(?:US\\$|\\$|USD\\s*|EUR\\s*|RMB\\s*|CNY\\s*|€|¥)\\s*\\d+(?:[,.]\\d+)?"
                     + "|\\d+(?:[,.]\\d+)?\\s*(?:(?:美元|美金|人民币|欧元)|(?:USD|EUR|RMB|CNY|dollars?)\\b)");
@@ -229,7 +242,10 @@ public final class SalesRuleEngine {
     public static Evaluation evaluate(String customerText, List<LlmClient.Message> history,
                                       CustomerContext rawCtx, List<SalesRule> allRules) {
         CustomerContext ctx = rawCtx != null ? rawCtx : CustomerContext.builder().build();
-        String msg = StrUtil.trimToEmpty(customerText);
+        String msg = stripQuotedReply(customerText);
+        // 若邮件去掉主题前缀后还有正文，用纯本次正文做短句匹配（如“好 / Thanks”），同时保留完整 own 文本做意图与报价识别
+        String bodyOnlyMsg = msg.replaceFirst("(?s)^主题：[^\\n]*\\n+", "").trim();
+        String shortMatchMsg = StrUtil.isNotBlank(bodyOnlyMsg) ? bodyOnlyMsg : msg;
         List<SalesRule> enabledRules = (allRules == null ? ChannelAiSalesPolicyDefaults.defaultRules() : allRules)
                 .stream().filter(r -> r != null && r.isRuleEnabled()).toList();
         Map<String, SalesRule> byId = new LinkedHashMap<>();
@@ -239,8 +255,8 @@ public final class SalesRuleEngine {
             }
         }
 
-        // 1. 明确拒联 / 退订（R24）：最高优先级拦截
-        if (OPT_OUT_PATTERN.matcher(msg).find()) {
+        // 1. 明确拒联 / 退订（R24，属于平台硬性合规红线，始终拦截）：只检查买家本轮自写内容，不误判历史引用页脚
+        if (OPT_OUT_PATTERN.matcher(shortMatchMsg).find()) {
             SalesRule r24 = byId.get("R24");
             List<SalesRule> picked = r24 == null ? List.of() : List.of(r24);
             return new Evaluation(PreAction.OPT_OUT, picked, "R24", null,
@@ -249,12 +265,12 @@ public final class SalesRuleEngine {
         }
 
         // 2. 客户忙 / 开车（R12）
-        boolean busy = BUSY_PATTERN.matcher(msg).find();
+        boolean busy = BUSY_PATTERN.matcher(shortMatchMsg).find();
         if (busy) {
             SalesRule r12 = byId.get("R12");
             List<SalesRule> picked = r12 == null ? List.of() : List.of(r12);
             String block = buildMatchedRulesBlock(picked, true, false, null);
-            return new Evaluation(PreAction.REPLY, picked, "R12", null,
+            return new Evaluation(PreAction.REPLY, picked, r12 == null ? null : "R12", null,
                     false, false, true, false, null,
                     buildKnownFactsBlock(ctx, history, false), block,
                     "客户表示当前正忙/不便（命中 R12），简短收尾不追问不推销");
@@ -263,10 +279,10 @@ public final class SalesRuleEngine {
         // 3. 上下文“好 / OK”承接 vs 单纯致谢静默
         String lastOut = StrUtil.blankToDefault(ctx.lastOutboundText(), findLastAssistantText(history));
         boolean prevOfferedMaterial = StrUtil.isNotBlank(lastOut) && OUTBOUND_OFFER_HINT.matcher(lastOut).find();
-        boolean shortAff = SHORT_AFFIRMATIVE.matcher(msg).matches();
+        boolean shortAff = SHORT_AFFIRMATIVE.matcher(shortMatchMsg).matches();
         boolean affirmativeContinuation = shortAff && prevOfferedMaterial;
-        if (!affirmativeContinuation && PURE_CLOSING_THANKS.matcher(msg).matches() && !prevOfferedMaterial) {
-            return new Evaluation(PreAction.SILENT_NO_REPLY, List.of(), null, null,
+        if (!affirmativeContinuation && PURE_CLOSING_THANKS.matcher(shortMatchMsg).matches() && !prevOfferedMaterial) {
+            return new Evaluation(PreAction.SILENT_NO_REPLY, List.of(), "R07", null,
                     false, false, false, false, null,
                     "", "", "客户发送单纯致谢/表情且无待办资料请求，静默不打扰");
         }

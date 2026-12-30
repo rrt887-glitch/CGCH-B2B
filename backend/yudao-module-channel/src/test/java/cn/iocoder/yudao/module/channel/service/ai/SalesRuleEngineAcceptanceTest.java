@@ -212,6 +212,20 @@ class SalesRuleEngineAcceptanceTest {
 
         assertEquals(SalesRuleEngine.PreAction.OPT_OUT, eval.preAction());
         assertEquals("R24", eval.primaryRuleCode());
+
+        // 买家正常回信咨询，但邮件末尾引用了我方群发邮件自带的 unsubscribe 退订页脚时，绝不能误判为 OPT_OUT
+        String replyWithQuotedFooter = "主题：Re: New models\n"
+                + "Hi, I am interested! Please send me the catalog and MOQ.\n\n"
+                + "On Mon, Dec 30, 2026 at 10:00 AM Sales wrote:\n"
+                + "> We launched our new line.\n"
+                + "> If you would prefer not to receive emails like this, simply reply \"unsubscribe\" and we will remove you.";
+        SalesRuleEngine.Evaluation normalMailEval = SalesRuleEngine.evaluate(
+                replyWithQuotedFooter,
+                List.of(LlmClient.Message.user(replyWithQuotedFooter)),
+                ctx,
+                ChannelAiSalesPolicyDefaults.defaultRules());
+        assertEquals(SalesRuleEngine.PreAction.REPLY, normalMailEval.preAction());
+        assertEquals("R07", normalMailEval.primaryRuleCode());
     }
 
     @Test

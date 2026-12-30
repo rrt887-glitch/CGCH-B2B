@@ -112,6 +112,8 @@ public class ChannelAiService {
     @Resource
     private cn.iocoder.yudao.module.channel.dal.mysql.whatsapp.ChannelWaMessageMapper channelWaMessageMapper;
     @Resource
+    private cn.iocoder.yudao.module.channel.dal.mysql.whatsapp.ChannelWaConversationMapper channelWaConversationMapper;
+    @Resource
     private ChannelAiSalesPolicyService salesPolicyService;
     @Resource
     private cn.iocoder.yudao.module.crm.dal.mysql.tag.CrmTagMapper crmTagMapper;
@@ -1012,6 +1014,11 @@ public class ChannelAiService {
             if (conv != null) {
                 customerId = conv.getCustomerId();
                 address = conv.getWaId();
+                try {
+                    channelWaConversationMapper.updateById(
+                            new ChannelWaConversationDO().setId(conv.getId()).setAiEnabled(false).setPrivateAiEnabled(false));
+                } catch (Exception ignored) {
+                }
             }
         }
         if (StrUtil.isNotBlank(address)) {
@@ -1019,6 +1026,36 @@ public class ChannelAiService {
                 channelSendPolicyService.add(channel, address,
                         cn.iocoder.yudao.module.channel.dal.dataobject.policy.ChannelSuppressionDO.REASON_UNSUBSCRIBE,
                         rawText, null);
+            } catch (Exception ignored) {
+            }
+        }
+        // 严禁换渠道追发（R24）：同步将该客户档案下已登记的邮箱、WhatsApp/手机号一并写入对应渠道抑制名单，并关闭客户 AI 自动托管
+        if (customerId != null) {
+            try {
+                CrmCustomerDO cust = customerMapper.selectById(customerId);
+                if (cust != null) {
+                    if (Boolean.TRUE.equals(cust.getAiHosted())) {
+                        customerMapper.updateById(new CrmCustomerDO().setId(cust.getId()).setAiHosted(false));
+                    }
+                    if (StrUtil.isNotBlank(cust.getEmail()) && cust.getEmail().contains("@")) {
+                        try {
+                            channelSendPolicyService.add(ChannelAiDraftDO.CHANNEL_MAIL, cust.getEmail(),
+                                    cn.iocoder.yudao.module.channel.dal.dataobject.policy.ChannelSuppressionDO.REASON_UNSUBSCRIBE,
+                                    rawText, null);
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    for (String phone : List.of(StrUtil.nullToEmpty(cust.getWhatsapp()), StrUtil.nullToEmpty(cust.getMobile()))) {
+                        if (phone.replaceAll("\\D", "").length() >= 6) {
+                            try {
+                                channelSendPolicyService.add(ChannelAiDraftDO.CHANNEL_WHATSAPP, phone,
+                                        cn.iocoder.yudao.module.channel.dal.dataobject.policy.ChannelSuppressionDO.REASON_UNSUBSCRIBE,
+                                        rawText, null);
+                            } catch (Exception ignored) {
+                            }
+                        }
+                    }
+                }
             } catch (Exception ignored) {
             }
         }
@@ -1236,11 +1273,36 @@ public class ChannelAiService {
 
     // ==================== 手动起草（工作台「AI 起草」按钮） ====================
 
+    private boolean hasInboundMailAttachment(ChannelMailMessageDO m) {
+        if (m == null) {
+            return false;
+        }
+        if (Boolean.TRUE.equals(m.getHasAttachments())) {
+            return true;
+        }
+        try {
+            if (mailService.getThreadInternal(m).stream()
+                    .anyMatch(t -> t.getDirection() == ChannelMailMessageDO.DIRECTION_IN && Boolean.TRUE.equals(t.getHasAttachments()))) {
+                return true;
+            }
+            return m.getId() != null && !channelMailAttachmentMapper.selectListByMessageId(m.getId()).isEmpty();
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static boolean hasInboundWaFile(List<ChannelWaMessageDO> messages) {
+        return messages != null && messages.stream().anyMatch(x -> x.getDirection() == ChannelWaMessageDO.DIRECTION_IN
+                && (StrUtil.isNotBlank(x.getFileUrl()) || StrUtil.isNotBlank(x.getMediaId())
+                || List.of("image", "document", "file").contains(StrUtil.nullToEmpty(x.getType()))));
+    }
+
     public ChannelAiDraftDO draftForMail(Long userId, Long messageId) {
         ChannelMailMessageDO m = mailService.getMessage(userId, messageId);
         ChannelAiConfigDO cfg = getConfig();
         List<LlmClient.Message> history = mailHistory(m);
-        Generated g = generate(cfg, ChannelAiDraftDO.CHANNEL_MAIL, lastUserText(history), history, userId, m.getCustomerId());
+        Generated g = generate(cfg, ChannelAiDraftDO.CHANNEL_MAIL, lastUserText(history), history,
+                userId, m.getCustomerId(), hasInboundMailAttachment(m));
         return charge(saveDraft(ChannelAiDraftDO.CHANNEL_MAIL, m.getId(), withFileNote(withSignature(g, cfg), g), g, ChannelAiDraftDO.STATUS_PENDING,
                 g.handoff() ? ChannelAiDraftDO.REASON_HANDOFF : g.forbidden() != null ? ChannelAiDraftDO.REASON_FORBIDDEN : ChannelAiDraftDO.REASON_MANUAL,
                 g.forbidden()), userId, "邮件起草");
@@ -1250,7 +1312,9 @@ public class ChannelAiService {
         ChannelWaConversationRespVO conv = whatsAppService.getConversation(userId, conversationId); // 校验归属
         ChannelAiConfigDO cfg = getConfig();
         List<LlmClient.Message> history = waHistory(conversationId);
-        Generated g = generate(cfg, ChannelAiDraftDO.CHANNEL_WHATSAPP, lastUserText(history), history, userId, conv == null ? null : conv.getCustomerId());
+        boolean waHasFile = hasInboundWaFile(whatsAppService.getRecentMessagesInternal(conversationId, WA_HISTORY));
+        Generated g = generate(cfg, ChannelAiDraftDO.CHANNEL_WHATSAPP, lastUserText(history), history,
+                userId, conv == null ? null : conv.getCustomerId(), waHasFile);
         return charge(saveDraft(ChannelAiDraftDO.CHANNEL_WHATSAPP, conversationId, withFileNote(g.content(), g), g, ChannelAiDraftDO.STATUS_PENDING,
                 g.handoff() ? ChannelAiDraftDO.REASON_HANDOFF : g.forbidden() != null ? ChannelAiDraftDO.REASON_FORBIDDEN : ChannelAiDraftDO.REASON_MANUAL,
                 g.forbidden()), userId, "WhatsApp 起草");
@@ -1389,7 +1453,7 @@ public class ChannelAiService {
         }
         try {
             List<LlmClient.Message> history = mailHistory(m);
-            boolean mailHasAttachment = !channelMailAttachmentMapper.selectListByMessageId(m.getId()).isEmpty();
+            boolean mailHasAttachment = hasInboundMailAttachment(m);
             ChannelAiSalesPolicyService.ActivePolicy activePolicy = salesPolicyService.getActivePolicy();
             SalesRuleEngine.Evaluation preEval = SalesRuleEngine.evaluate(
                     lastUserText(history), history,
@@ -1504,9 +1568,7 @@ public class ChannelAiService {
             boolean firstContact = recent.stream().noneMatch(x -> x.getDirection() == ChannelWaMessageDO.DIRECTION_OUT);
             boolean group = ChannelWaConversationDO.isGroup(conv.getWaId());
             List<LlmClient.Message> history = waHistory(conversationId);
-            boolean waHasFile = recent.stream().anyMatch(x -> x.getDirection() == ChannelWaMessageDO.DIRECTION_IN
-                    && (StrUtil.isNotBlank(x.getFileUrl()) || StrUtil.isNotBlank(x.getMediaId())
-                    || List.of("image", "document", "file").contains(StrUtil.nullToEmpty(x.getType()))));
+            boolean waHasFile = hasInboundWaFile(recent);
             ChannelAiSalesPolicyService.ActivePolicy activePolicy = salesPolicyService.getActivePolicy();
             SalesRuleEngine.Evaluation preEval = SalesRuleEngine.evaluate(
                     lastUserText(history), history,
@@ -1660,7 +1722,8 @@ public class ChannelAiService {
             trailingAi++;
         }
         int round = trailingAi; // 第一封是 AI 的回复，之后每一封是一次跟进
-        if (lastIn == null || round > rounds || NO_REPLY.matcher(StrUtil.nullToEmpty(lastIn.getFromAddress())).find()) {
+        if (lastIn == null || round > rounds || NO_REPLY.matcher(StrUtil.nullToEmpty(lastIn.getFromAddress())).find()
+                || channelSendPolicyService.isMailSuppressed(lastIn.getFromAddress())) {
             return false;
         }
         ChannelMailAccountDO account = mailService.getAccountInternal(lastIn.getAccountId());
@@ -1758,7 +1821,8 @@ public class ChannelAiService {
             return false;
         }
         ChannelWaAccountDO account = whatsAppService.getAccountInternal(conv.getAccountId());
-        if (account == null || !Boolean.TRUE.equals(account.getEnabled())) {
+        if (account == null || !Boolean.TRUE.equals(account.getEnabled())
+                || channelSendPolicyService.isWhatsAppSuppressed(conv.getWaId())) {
             return false;
         }
         List<LlmClient.Message> history = waHistory(conversationId);

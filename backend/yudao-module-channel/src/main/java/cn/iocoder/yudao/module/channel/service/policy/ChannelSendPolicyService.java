@@ -271,7 +271,12 @@ public class ChannelSendPolicyService {
         if (WA_STOP.matcher(wm.getTextBody()).matches() || UNSUBSCRIBE.matcher(wm.getTextBody()).find()) {
             ChannelWaConversationDO c = channelWaConversationMapper.selectById(wm.getConversationId());
             if (c != null) {
-                add(CHANNEL_WHATSAPP, c.getWaId(), ChannelSuppressionDO.REASON_UNSUBSCRIBE, StrUtil.maxLength(wm.getTextBody(), 200), null);
+                // 非手机号社媒访客（如官网 IM / Instagram 字母 ID）提取数字不足 3 位时不抛错，同时关闭该会话 AI 自动接待
+                if (digits(c.getWaId()).length() >= 3) {
+                    add(CHANNEL_WHATSAPP, c.getWaId(), ChannelSuppressionDO.REASON_UNSUBSCRIBE, StrUtil.maxLength(wm.getTextBody(), 200), null);
+                }
+                channelWaConversationMapper.updateById(
+                        new ChannelWaConversationDO().setId(c.getId()).setAiEnabled(false).setPrivateAiEnabled(false));
                 return true;
             }
         }
