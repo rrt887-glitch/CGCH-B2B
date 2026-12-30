@@ -507,7 +507,8 @@ async function openConversation(c: ChannelWaApi.Conversation) {
     ]);
     if (seq !== openSeq) return;
     current.value = freshConv;
-    aiDraft.value = freshDraft ?? undefined;
+    // 已经点过「使用」/「AI 起草」把草稿放进输入框时，不再把同一条待发送草稿重新弹成卡片
+    aiDraft.value = freshDraft && freshDraft.id !== usedDraftId.value ? freshDraft : undefined;
     await scrollBottom();
   } catch {
     if (seq === openSeq) {
@@ -585,7 +586,7 @@ async function refreshCurrent() {
     ]);
     if (seq !== openSeq || current.value?.id !== targetId) return;
     current.value = freshConv;
-    aiDraft.value = freshDraft ?? undefined;
+    aiDraft.value = freshDraft && freshDraft.id !== usedDraftId.value ? freshDraft : undefined;
     if (grew && nearBottom) await scrollBottom();
   } catch {
     // 静默失败：下一轮轮询/推送会重试
@@ -656,7 +657,9 @@ onActivated(() => {
     const cid = current.value.id;
     void getPendingDraft('whatsapp', cid, { showErrorMessage: false })
       .then((d) => {
-        if (current.value?.id === cid) aiDraft.value = d ?? undefined;
+        if (current.value?.id === cid) {
+          aiDraft.value = d && d.id !== usedDraftId.value ? d : undefined;
+        }
       })
       .catch(() => {});
   }
@@ -1988,6 +1991,14 @@ watch(
         translation: inputTranslation.value,
       };
     }
+    // 切走会话：本会话已采用但未发送的草稿按「未采用」关闭并清掉归属，
+    // 避免在别的会话发消息时误关闭旧草稿，也避免切回来轮询又把卡片弹出来
+    if (prevId && usedDraftId.value) {
+      const staleDraftId = usedDraftId.value;
+      usedDraftId.value = undefined;
+      void closeDraft(staleDraftId, false, { showErrorMessage: false }).catch(() => {});
+    }
+    aiDraft.value = undefined;
     const draft = id ? drafts[id] : undefined;
     text.value = draft?.text ?? '';
     noteText.value = draft?.note ?? '';

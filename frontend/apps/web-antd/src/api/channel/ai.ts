@@ -149,8 +149,12 @@ export const getPendingDraft = (
   });
 export const getDraftPage = (params: PageParam & { channel?: string; status?: string }) =>
   requestClient.get<PageResult<ChannelAiApi.Draft>>('/channel/ai/draft/page', { params });
-export const closeDraft = (id: number, used: boolean) =>
-  requestClient.post(`/channel/ai/draft/close?id=${id}&used=${used}`);
+export const closeDraft = (
+  id: number,
+  used: boolean,
+  config?: { showErrorMessage?: boolean },
+) =>
+  requestClient.post(`/channel/ai/draft/close?id=${id}&used=${used}`, undefined, config);
 /** 物料分类：AI 回复时会带上分类，帮助它判断资料用途 */
 export const MATERIAL_CATEGORIES = [
   { value: 'product', label: '产品' },

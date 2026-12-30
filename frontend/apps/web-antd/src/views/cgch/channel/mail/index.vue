@@ -967,7 +967,11 @@ onActivated(() => {
     const cid = current.value.id;
     void getPendingDraft('mail', cid, { showErrorMessage: false })
       .then((d) => {
-        if (current.value?.id === cid) aiDraft.value = d ?? undefined;
+        if (current.value?.id === cid) {
+          // 与 open() 保持一致：输入框里已有内容（含已经采用过的 AI 草稿）时不再重新弹卡片
+          aiDraft.value =
+            d && d.id !== usedDraftId.value && !replyText.value.trim() ? d : undefined;
+        }
       })
       .catch(() => {});
   }
