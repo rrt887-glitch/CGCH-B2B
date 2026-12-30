@@ -342,6 +342,7 @@ yudao:
     ignore-visit-urls:
       - /admin-api/system/user/profile/**
       - /admin-api/system/auth/**
+      - /admin-api/channel/ai/platform-policy/**
     ignore-tables:
       - channel_ai_sales_policy_version
     ignore-caches:

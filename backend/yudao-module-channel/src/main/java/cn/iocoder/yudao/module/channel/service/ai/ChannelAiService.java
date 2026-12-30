@@ -1087,7 +1087,8 @@ public class ChannelAiService {
                 } else {
                     rw.eq(cn.iocoder.yudao.module.channel.dal.dataobject.reactivate.ChannelReactivateItemDO::getRecipient, addr);
                 }
-                channelReactivateItemMapper.update(null, rw);
+                channelReactivateItemMapper.update(
+                        new cn.iocoder.yudao.module.channel.dal.dataobject.reactivate.ChannelReactivateItemDO(), rw);
             } catch (Exception ignored) {
             }
         }

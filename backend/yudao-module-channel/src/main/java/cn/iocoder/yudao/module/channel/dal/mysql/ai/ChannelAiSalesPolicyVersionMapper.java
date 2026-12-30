@@ -58,7 +58,7 @@ public interface ChannelAiSalesPolicyVersionMapper extends BaseMapperX<ChannelAi
         if (nextStatusForActive != null) {
             wrapper.set(ChannelAiSalesPolicyVersionDO::getStatus, nextStatusForActive);
         }
-        update(null, wrapper);
+        update(new ChannelAiSalesPolicyVersionDO(), wrapper);
     }
 
 }

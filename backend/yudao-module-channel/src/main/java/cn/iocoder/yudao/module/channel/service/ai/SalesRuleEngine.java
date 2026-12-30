@@ -215,7 +215,7 @@ public final class SalesRuleEngine {
             "(?i)(运费另计|不含运费|运费单算|freight\\s+(?:extra|not\\s+included|excluded)|shipping\\s+(?:extra|excluded)|\\bEXW\\b|\\bFOB\\b)");
 
     private static final Pattern PLACEHOLDER_LEAK = Pattern.compile(
-            "\\{[\\u4e00-\\u9fa5A-Za-z0-9_\\s/]{1,24}\\}|｛[\\u4e00-\\u9fa5A-Za-z0-9_\\s/]{1,24}｝");
+            "\\{[\\u4e00-\\u9fa5A-Za-z0-9_\\s/-]{1,30}\\}|｛[\\u4e00-\\u9fa5A-Za-z0-9_\\s/-]{1,30}｝|\\[待补充]");
 
     private static final Pattern INTERNAL_LEAK = Pattern.compile(
             "(?i)(\\[RULE:\\s*R\\d+\\s*]|\\[R\\d{2}\\s*]|\\b(?:11\\.20|12\\.25)\\s*P\\d+(?:[–-]\\d+)?\\b)");

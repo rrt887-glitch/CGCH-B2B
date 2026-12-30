@@ -192,10 +192,14 @@ class SalesRuleEngineAcceptanceTest {
                 eval, expiredCtx, true);
         assertFalse(webQuoteCheck.blocked());
 
-        // 若候选文本残留 {产品} 或 {含币种单价} 占位符，出站硬护栏必须直接拦截
+        // 若候选文本残留 {产品}、{unit-price} 或官网建库未填的 [待补充] 占位符，出站硬护栏必须直接拦截
         SalesRuleEngine.OutboundCheck placeholderCheck = SalesRuleEngine.validateOutbound(
                 "这款 {产品} 按 {数量} 核算单价是 {含币种单价}。", eval, expiredCtx);
         assertTrue(placeholderCheck.blocked());
+
+        SalesRuleEngine.OutboundCheck hyphenPlaceholderCheck = SalesRuleEngine.validateOutbound(
+                "Unit price is {unit-price} and lead time is [待补充].", eval, expiredCtx);
+        assertTrue(hyphenPlaceholderCheck.blocked());
     }
 
     @Test
