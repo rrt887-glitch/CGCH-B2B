@@ -75,6 +75,9 @@ export namespace ChannelAiApi {
     status: 'discarded' | 'pending' | 'sent';
     reason?: string;
     reasonDetail?: string;
+    ruleCode?: string;
+    policyVersion?: string;
+    evidenceSummary?: string;
     promptTokens?: number;
     completionTokens?: number;
     model?: string;
@@ -96,6 +99,7 @@ export const DRAFT_REASON: Record<string, string> = {
   off_hours: '非工作时间设为只起草',
   condition: '命中「根据客户条件」转人工',
   follow_up: '智能跟进',
+  opt_out: '客户明确要求停止联系（R24）',
 };
 
 export const getAiConfig = () => requestClient.get<ChannelAiApi.Config>('/channel/ai/config/get');
@@ -185,12 +189,28 @@ export const reindexKnowledge = () => requestClient.post<number>('/channel/ai/kn
 export const searchKnowledge = (q: string) =>
   requestClient.get<ChannelAiApi.SearchHit[]>('/channel/ai/knowledge/search', { params: { q } });
 
+export interface TestAgentReplyResp {
+  content: string;
+  evidenceSummary?: string;
+  files?: string[];
+  forbidden?: string;
+  handoff: boolean;
+  knowledgeHits: number;
+  policyVersion?: string;
+  preAction?: 'OPT_OUT' | 'REPLY' | 'SILENT_NO_REPLY' | string;
+  ruleCode?: string;
+  suggestedStage?: string;
+}
+
 /** 智能体测试对话：模拟客户提问，查看数字员工的回复（不保存，按 token 扣点） */
-export const testAgentReply = (channel: 'mail' | 'whatsapp', messages: { content: string; role: 'assistant' | 'user' }[]) =>
-  requestClient.post<{ content: string; files?: string[]; forbidden?: string; handoff: boolean; knowledgeHits: number }>(
-    '/channel/ai/test-reply',
-    { channel, messages },
-  );
+export const testAgentReply = (
+  channel: 'mail' | 'whatsapp',
+  messages: { content: string; role: 'assistant' | 'user' }[],
+) =>
+  requestClient.post<TestAgentReplyResp>('/channel/ai/test-reply', {
+    channel,
+    messages,
+  });
 
 // ===== 2.0 租户自配 AI 健康哨兵与全站业务帮写协同 =====
 

@@ -87,6 +87,21 @@ public class ChannelAiService {
     private cn.iocoder.yudao.module.channel.dal.mysql.mail.ChannelMailMessageMapper channelMailMessageMapper;
     @Resource
     private cn.iocoder.yudao.module.channel.dal.mysql.whatsapp.ChannelWaMessageMapper channelWaMessageMapper;
+    @Resource
+    private ChannelAiSalesPolicyService salesPolicyService;
+    @Resource
+    private cn.iocoder.yudao.module.crm.dal.mysql.tag.CrmTagMapper crmTagMapper;
+    @Resource
+    private cn.iocoder.yudao.module.crm.dal.mysql.nature.CrmCustomerNatureMapper crmCustomerNatureMapper;
+    @Resource
+    private cn.iocoder.yudao.module.crm.dal.mysql.contract.CrmContractMapper crmContractMapper;
+    @Resource
+    private cn.iocoder.yudao.module.channel.dal.mysql.mail.ChannelMailAttachmentMapper channelMailAttachmentMapper;
+    @Resource
+    private cn.iocoder.yudao.module.channel.dal.mysql.reactivate.ChannelReactivateItemMapper channelReactivateItemMapper;
+    @org.springframework.context.annotation.Lazy
+    @Resource
+    private cn.iocoder.yudao.module.channel.service.outreach.ChannelOutreachService channelOutreachService;
 
     // ==================== 配置 ====================
 
@@ -94,14 +109,23 @@ public class ChannelAiService {
         ChannelAiConfigDO c = channelAiConfigMapper.selectCurrent();
         if (c == null) {
             c = ChannelAiConfigDO.builder().agentName("Sales Assistant").personality("professional")
-                    .defaultLanguage("English").mailMode(ChannelAiConfigDO.MODE_OFF).waMode(ChannelAiConfigDO.MODE_OFF)
+                    .defaultLanguage("auto").mailMode(ChannelAiConfigDO.MODE_OFF).waMode(ChannelAiConfigDO.MODE_OFF)
                     .humanPauseHours(12).build();
+        } else {
+            c.setPersonality("professional");
+            if (ChannelAiSalesPolicyDefaults.isLegacyBuiltInPreset(c.getExtraInstructions())) {
+                c.setExtraInstructions("");
+            }
         }
         return c;
     }
 
     public void saveConfig(ChannelAiConfigDO req) {
         ChannelAiConfigDO old = channelAiConfigMapper.selectCurrent();
+        req.setPersonality("professional");
+        if (ChannelAiSalesPolicyDefaults.isLegacyBuiltInPreset(req.getExtraInstructions())) {
+            req.setExtraInstructions("");
+        }
         req.setMailMode(normalizeMode(req.getMailMode()));
         req.setWaMode(normalizeMode(req.getWaMode()));
         if (req.getHumanPauseHours() == null || req.getHumanPauseHours() < 0) {
@@ -762,9 +786,15 @@ public class ChannelAiService {
      * @param intent      咨询意图（模型在回复第一行给出的分类），可能为空
      * @param supportType 转人工时的看板分类（handoff、missing、permission、crisis、other）
      */
-    /** files：AI 决定一并发送的企业云盘文件 */
+    /** files：AI 决定一并发送的企业云盘文件；ruleCode / policyVersion / evidenceSummary 为内部追溯字段（客户不可见） */
     public record Generated(String content, boolean handoff, String forbidden, int promptTokens, int completionTokens, String model,
-                            int knowledgeHits, String question, String intent, String supportType, List<ChannelCloudFileDO> files) {
+                            int knowledgeHits, String question, String intent, String supportType, List<ChannelCloudFileDO> files,
+                            String ruleCode, String policyVersion, String evidenceSummary, Integer suggestedStage) {
+        public Generated(String content, boolean handoff, String forbidden, int promptTokens, int completionTokens, String model,
+                         int knowledgeHits, String question, String intent, String supportType, List<ChannelCloudFileDO> files) {
+            this(content, handoff, forbidden, promptTokens, completionTokens, model, knowledgeHits, question, intent,
+                    supportType, files, null, null, null, null);
+        }
     }
 
     /** 回复里的发送文件标记 */
@@ -857,42 +887,156 @@ public class ChannelAiService {
         return sb.toString();
     }
 
-    /** 千人千面买家专属记忆：把当前 CRM 客户档案与商务黑板浓缩注入本次对话 */
-    private String customerMemoryBlock(Long customerId) {
-        if (customerId == null) {
-            return "";
+    /** 构建当前买家完整已确认档案（含客户性质、标签、表单来源、需求产品、当前阶段、已上传图纸状态与最新订单记录） */
+    private SalesRuleEngine.CustomerContext buildCustomerContext(ChannelAiConfigDO cfg, Long customerId,
+                                                                 List<LlmClient.Message> history, boolean hasUploadedFile,
+                                                                 boolean hasSendableCatalog, String knowledgeText) {
+        CrmCustomerDO c = customerId == null ? null : customerMapper.selectById(customerId);
+        String natureName = null;
+        List<String> tagNames = List.of();
+        String latestOrderStatus = null;
+        String sourceLabel = null;
+        if (c != null) {
+            if (c.getNatureId() != null && c.getNatureId() > 0) {
+                try {
+                    var nature = crmCustomerNatureMapper.selectById(c.getNatureId());
+                    if (nature != null && StrUtil.isNotBlank(nature.getName())) {
+                        natureName = nature.getName().trim();
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+            if (c.getTagIds() != null && !c.getTagIds().isEmpty()) {
+                try {
+                    tagNames = crmTagMapper.selectBatchIds(c.getTagIds()).stream()
+                            .map(cn.iocoder.yudao.module.crm.dal.dataobject.tag.CrmTagDO::getName)
+                            .filter(StrUtil::isNotBlank)
+                            .map(String::trim)
+                            .toList();
+                } catch (Exception ignored) {
+                }
+            }
+            if (c.getSource() != null) {
+                try {
+                    sourceLabel = cn.iocoder.yudao.framework.dict.core.DictFrameworkUtils
+                            .parseDictDataLabel("crm_customer_source", c.getSource());
+                } catch (Exception ignored) {
+                }
+            }
+            try {
+                List<cn.iocoder.yudao.module.crm.dal.dataobject.contract.CrmContractDO> orders =
+                        crmContractMapper.selectList(new cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX<cn.iocoder.yudao.module.crm.dal.dataobject.contract.CrmContractDO>()
+                                .eq(cn.iocoder.yudao.module.crm.dal.dataobject.contract.CrmContractDO::getCustomerId, c.getId())
+                                .orderByDesc(cn.iocoder.yudao.module.crm.dal.dataobject.contract.CrmContractDO::getId)
+                                .last("LIMIT 1"));
+                if (!orders.isEmpty()) {
+                    var ord = orders.get(0);
+                    String audit = Objects.equals(ord.getAuditStatus(), 20) ? "已确认生效" : "已登记处理中";
+                    latestOrderStatus = StrUtil.blankToDefault(ord.getName(), ord.getNo()) + "（" + audit
+                            + (StrUtil.isNotBlank(ord.getRemark()) ? " · " + StrUtil.maxLength(ord.getRemark().trim(), 80) : "") + "）";
+                }
+            } catch (Exception ignored) {
+            }
         }
-        CrmCustomerDO c = customerMapper.selectById(customerId);
-        if (c == null) {
-            return "";
+        String lastAssistant = "";
+        if (history != null) {
+            for (int i = history.size() - 1; i >= 0; i--) {
+                if ("assistant".equals(history.get(i).role())) {
+                    lastAssistant = StrUtil.nullToEmpty(history.get(i).content());
+                    break;
+                }
+            }
         }
-        StringBuilder sb = new StringBuilder();
-        if (StrUtil.isNotBlank(c.getName())) {
-            sb.append("- 联系人：").append(c.getName().trim()).append("\n");
+        return SalesRuleEngine.CustomerContext.builder()
+                .customerName(c == null ? null : c.getName())
+                .companyName(c == null ? null : c.getCompanyName())
+                .countryCode(c == null ? null : c.getCountryCode())
+                .stage(c == null ? null : c.getStage())
+                .sourceLabel(sourceLabel)
+                .formSource(c == null ? null : c.getFormSource())
+                .demandProduct(c == null ? null : c.getDemandProduct())
+                .natureName(natureName)
+                .tagNames(tagNames)
+                .remark(c == null ? null : c.getRemark())
+                .latestOrderStatus(latestOrderStatus)
+                .hasUploadedDrawingOrFile(hasUploadedFile)
+                .lastOutboundText(lastAssistant)
+                .quoteEnabled(ChannelAgentSettings.skills(cfg).isQuote())
+                .hasSendableCatalog(hasSendableCatalog)
+                .knowledgeText(knowledgeText)
+                .build();
+    }
+
+    /**
+     * 客户明确要求停止联系（R24 / 退订）：
+     * 1) 写入发送抑制黑名单；2) 终止 7 轮未回复智能触达；3) 跳过所有待发送的客户唤醒任务；4) 取消延迟队列与旧自动草稿。
+     */
+    public void cancelPendingMarketingForOptOut(String channel, Long refId, Long messageId) {
+        Long customerId = null;
+        String address = null;
+        String rawText = "客户明确要求停止联系";
+        if (ChannelAiDraftDO.CHANNEL_MAIL.equals(channel)) {
+            ChannelMailMessageDO m = messageId != null ? mailService.getMessageInternal(messageId)
+                    : (refId != null ? mailService.getMessageInternal(refId) : null);
+            if (m != null) {
+                customerId = m.getCustomerId();
+                address = m.getFromAddress();
+                rawText = StrUtil.maxLength(StrUtil.blankToDefault(m.getTextBody(), m.getSubject()), 200);
+            }
+        } else if (refId != null) {
+            ChannelWaConversationDO conv = whatsAppService.getConversationInternal(refId);
+            if (conv != null) {
+                customerId = conv.getCustomerId();
+                address = conv.getWaId();
+            }
         }
-        if (StrUtil.isNotBlank(c.getCompanyName())) {
-            sb.append("- 公司：").append(c.getCompanyName().trim()).append("\n");
+        if (StrUtil.isNotBlank(address)) {
+            try {
+                channelSendPolicyService.add(channel, address,
+                        cn.iocoder.yudao.module.channel.dal.dataobject.policy.ChannelSuppressionDO.REASON_UNSUBSCRIBE,
+                        rawText, null);
+            } catch (Exception ignored) {
+            }
         }
-        if (StrUtil.isNotBlank(c.getCountryCode())) {
-            sb.append("- 国家/地区：").append(c.getCountryCode().trim()).append("\n");
+        if (customerId != null && channelOutreachService != null) {
+            try {
+                channelOutreachService.markDoNotContact(null, customerId, "客户明确拒绝联系（R24），自动终止营销与触达");
+            } catch (Exception ignored) {
+            }
         }
-        if (c.getLevel() != null) {
-            String lv = switch (c.getLevel()) {
-                case 1 -> "A（重点客户）";
-                case 2 -> "B（普通客户）";
-                case 3 -> "C（非优先客户）";
-                case 4 -> "D（非目标客户）";
-                default -> String.valueOf(c.getLevel());
-            };
-            sb.append("- 客户等级：").append(lv).append("\n");
+        if (customerId != null || StrUtil.isNotBlank(address)) {
+            try {
+                com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<cn.iocoder.yudao.module.channel.dal.dataobject.reactivate.ChannelReactivateItemDO> rw =
+                        new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<cn.iocoder.yudao.module.channel.dal.dataobject.reactivate.ChannelReactivateItemDO>()
+                                .in(cn.iocoder.yudao.module.channel.dal.dataobject.reactivate.ChannelReactivateItemDO::getStatus,
+                                        List.of(cn.iocoder.yudao.module.channel.dal.dataobject.reactivate.ChannelReactivateItemDO.STATUS_GENERATING,
+                                                cn.iocoder.yudao.module.channel.dal.dataobject.reactivate.ChannelReactivateItemDO.STATUS_DRAFT,
+                                                cn.iocoder.yudao.module.channel.dal.dataobject.reactivate.ChannelReactivateItemDO.STATUS_APPROVED))
+                                .set(cn.iocoder.yudao.module.channel.dal.dataobject.reactivate.ChannelReactivateItemDO::getStatus,
+                                        cn.iocoder.yudao.module.channel.dal.dataobject.reactivate.ChannelReactivateItemDO.STATUS_SKIPPED)
+                                .set(cn.iocoder.yudao.module.channel.dal.dataobject.reactivate.ChannelReactivateItemDO::getReasonDetail,
+                                        "客户已明确拒绝联系（R24），系统自动撤销待发唤醒任务");
+                final Long cid = customerId;
+                final String addr = address;
+                if (cid != null && StrUtil.isNotBlank(addr)) {
+                    rw.and(w -> w.eq(cn.iocoder.yudao.module.channel.dal.dataobject.reactivate.ChannelReactivateItemDO::getCustomerId, cid)
+                            .or().eq(cn.iocoder.yudao.module.channel.dal.dataobject.reactivate.ChannelReactivateItemDO::getRecipient, addr));
+                } else if (cid != null) {
+                    rw.eq(cn.iocoder.yudao.module.channel.dal.dataobject.reactivate.ChannelReactivateItemDO::getCustomerId, cid);
+                } else {
+                    rw.eq(cn.iocoder.yudao.module.channel.dal.dataobject.reactivate.ChannelReactivateItemDO::getRecipient, addr);
+                }
+                channelReactivateItemMapper.update(null, rw);
+            } catch (Exception ignored) {
+            }
         }
-        if (StrUtil.isNotBlank(c.getRemark())) {
-            sb.append("- 历史偏好与跟进备忘：").append(StrUtil.maxLength(c.getRemark().trim(), 400)).append("\n");
+        if (refId != null) {
+            try {
+                channelAiDeferredMapper.supersede(channel, refId);
+                channelAiDraftMapper.discardPendingAutoDraftsForRef(channel, refId);
+            } catch (Exception ignored) {
+            }
         }
-        if (sb.length() == 0) {
-            return "";
-        }
-        return "\n\n## 当前买家专属记忆（仅对本次对话有效；请自然体现对客户的了解与连续跟进，切勿生硬复述档案原文）\n" + sb;
     }
 
     /**
@@ -900,15 +1044,29 @@ public class ChannelAiService {
      * 决定能用到哪些个人物料；公司物料所有人都能用。
      */
     private Generated generate(ChannelAiConfigDO cfg, String channel, String customerText, List<LlmClient.Message> history, Long handlerUserId) {
-        return generate(cfg, channel, customerText, history, handlerUserId, null);
+        return generate(cfg, channel, customerText, history, handlerUserId, null, false);
     }
 
     private Generated generate(ChannelAiConfigDO cfg, String channel, String customerText, List<LlmClient.Message> history, Long handlerUserId, Long customerId) {
+        return generate(cfg, channel, customerText, history, handlerUserId, customerId, false);
+    }
+
+    private Generated generate(ChannelAiConfigDO cfg, String channel, String customerText, List<LlmClient.Message> history,
+                               Long handlerUserId, Long customerId, boolean hasUploadedFile) {
+        ChannelAiSalesPolicyService.ActivePolicy activePolicy = salesPolicyService.getActivePolicy();
         List<ChannelAiKnowledgeDO> knowledge = channelAiKnowledgeMapper.selectEnabledFor(handlerUserId);
         Semantic sem = semanticScores(cfg, knowledge, customerText);
         List<ChannelCloudFileDO> sendable = ChannelAgentSettings.skills(cfg).isSendFiles() ? channelCloudFileService.aiSendable() : List.of();
-        String system = AiPromptBuilder.systemPrompt(cfg, knowledge, customerText, channel, sem == null ? null : sem.scores());
-        system = system + customerMemoryBlock(customerId) + webQuoteBlock(cfg, customerText, system)
+        AiPromptBuilder.MemoryPick memPick = AiPromptBuilder.pickMemories(knowledge);
+        String pickedKnowledge = AiPromptBuilder.pickKnowledge(knowledge, customerText, sem == null ? null : sem.scores(), memPick.injectedIds());
+
+        SalesRuleEngine.CustomerContext customerCtx = buildCustomerContext(
+                cfg, customerId, history, hasUploadedFile, !sendable.isEmpty(), pickedKnowledge);
+        SalesRuleEngine.Evaluation eval = SalesRuleEngine.evaluate(customerText, history, customerCtx, activePolicy.rules());
+
+        String system = AiPromptBuilder.systemPrompt(cfg, knowledge, customerText, channel,
+                sem == null ? null : sem.scores(), activePolicy, eval);
+        system = system + webQuoteBlock(cfg, customerText, system)
                 + channelAiCaseService.promptBlock(customerText, sem == null ? null : sem.query()) + fileBlock(cfg, sendable);
         List<LlmClient.Message> messages = new ArrayList<>();
         messages.add(LlmClient.Message.system(system));
@@ -930,12 +1088,28 @@ public class ChannelAiService {
             sendable.stream().filter(f -> f.getId() == id && !files.contains(f)).findFirst().ifPresent(files::add);
         }
         content = SEND_FILE.matcher(content).replaceAll("").replaceAll("\\n{3,}", "\n\n").trim();
+
+        String evidenceSummary = eval.evidenceSummary();
+        if (!handoff) {
+            SalesRuleEngine.OutboundCheck outboundCheck = SalesRuleEngine.validateOutbound(content, eval, customerCtx);
+            content = outboundCheck.cleanedContent();
+            if (outboundCheck.blocked()) {
+                handoff = true;
+                supportType = StrUtil.blankToDefault(outboundCheck.handoffType(), "handoff");
+                content = "";
+                files.clear();
+                evidenceSummary = StrUtil.maxLength(
+                        (StrUtil.isBlank(evidenceSummary) ? "" : evidenceSummary + "；") + outboundCheck.blockReason(), 480);
+            }
+        }
+
         String hit = handoff ? null : AiPromptBuilder.firstForbidden(content,
                 channelAiForbiddenWordMapper.selectEnabled().stream().map(ChannelAiForbiddenWordDO::getWord).toList());
         int embedTokens = sem == null ? 0 : sem.tokens(); // 检索用的向量 token 一并计入本次消耗
         int hits = AiPromptBuilder.rank(knowledge, customerText, sem == null ? null : sem.scores()).size();
         return new Generated(content, handoff, hit, r.promptTokens() + embedTokens, r.completionTokens(), cfg.getLlmModel(),
-                hits, StrUtil.maxLength(StrUtil.trim(customerText), 250), intent, supportType, files);
+                hits, StrUtil.maxLength(StrUtil.trim(customerText), 250), intent, supportType, files,
+                eval.primaryRuleCode(), activePolicy.versionTag(), evidenceSummary, eval.suggestedNextStage());
     }
 
     /** 邮件往来 → 对话历史：客户来信为 user，我方回复为 assistant */
@@ -999,7 +1173,24 @@ public class ChannelAiService {
         if (history.isEmpty() || !"user".equals(history.get(history.size() - 1).role())) {
             throw exception(AI_LLM_FAIL, "请先输入客户的问题");
         }
-        Generated g = generate(cfg, ch, lastUserText(history), history.subList(Math.max(0, history.size() - 20), history.size()), userId);
+        List<LlmClient.Message> trimmedHistory = history.subList(Math.max(0, history.size() - 20), history.size());
+        String userQ = lastUserText(trimmedHistory);
+        ChannelAiSalesPolicyService.ActivePolicy activePolicy = salesPolicyService.getActivePolicy();
+        SalesRuleEngine.Evaluation preEval = SalesRuleEngine.evaluate(
+                userQ, trimmedHistory, buildCustomerContext(cfg, null, trimmedHistory, false, false, ""), activePolicy.rules());
+        if (preEval.preAction() != SalesRuleEngine.PreAction.REPLY) {
+            Map<String, Object> r = new LinkedHashMap<>();
+            r.put("content", "");
+            r.put("handoff", false);
+            r.put("knowledgeHits", 0);
+            r.put("files", List.of());
+            r.put("preAction", preEval.preAction().name());
+            r.put("ruleCode", preEval.primaryRuleCode());
+            r.put("policyVersion", activePolicy.versionTag());
+            r.put("evidenceSummary", preEval.evidenceSummary());
+            return r;
+        }
+        Generated g = generate(cfg, ch, userQ, trimmedHistory, userId);
         channelAiUsageService.consume(ch, 0L, userId, g.promptTokens() + g.completionTokens(), "智能体测试对话");
         Map<String, Object> r = new LinkedHashMap<>();
         r.put("content", ChannelAiDraftDO.CHANNEL_MAIL.equals(ch) ? withSignature(g, cfg) : g.content());
@@ -1007,6 +1198,13 @@ public class ChannelAiService {
         r.put("forbidden", g.forbidden());
         r.put("knowledgeHits", g.knowledgeHits());
         r.put("files", g.files().stream().map(ChannelCloudFileDO::getName).toList());
+        r.put("preAction", SalesRuleEngine.PreAction.REPLY.name());
+        r.put("ruleCode", g.ruleCode());
+        r.put("policyVersion", g.policyVersion());
+        r.put("evidenceSummary", g.evidenceSummary());
+        if (g.suggestedStage() != null) {
+            r.put("suggestedStage", SalesRuleEngine.stageName(g.suggestedStage()));
+        }
         return r;
     }
 
@@ -1046,7 +1244,11 @@ public class ChannelAiService {
                 .promptTokens(g.promptTokens()).completionTokens(g.completionTokens()).model(g.model())
                 .knowledgeHits(g.knowledgeHits()).question(g.question())
                 .supportType(g.handoff() ? g.supportType() : g.forbidden() != null ? "compliance"
-                        : ChannelAiDraftDO.REASON_CONDITION.equals(reason) ? "handoff" : null).build();
+                        : ChannelAiDraftDO.REASON_CONDITION.equals(reason) ? "handoff" : null)
+                .ruleCode(g.ruleCode())
+                .policyVersion(g.policyVersion())
+                .evidenceSummary(StrUtil.maxLength(g.evidenceSummary(), 500))
+                .build();
         channelAiDraftMapper.insert(d);
         saveIntent(channel, refId, g.intent());
         return d;
@@ -1152,7 +1354,25 @@ public class ChannelAiService {
             return;
         }
         List<LlmClient.Message> history = mailHistory(m);
-        Generated g = generate(withWorkTime(cfg, wt), ChannelAiDraftDO.CHANNEL_MAIL, lastUserText(history), history, account.getUserId(), m.getCustomerId());
+        boolean mailHasAttachment = !channelMailAttachmentMapper.selectListByMessageId(m.getId()).isEmpty();
+        ChannelAiSalesPolicyService.ActivePolicy activePolicy = salesPolicyService.getActivePolicy();
+        SalesRuleEngine.Evaluation preEval = SalesRuleEngine.evaluate(
+                lastUserText(history), history,
+                buildCustomerContext(cfg, m.getCustomerId(), history, mailHasAttachment, false, ""),
+                activePolicy.rules());
+        if (preEval.preAction() == SalesRuleEngine.PreAction.OPT_OUT) {
+            cancelPendingMarketingForOptOut(ChannelAiDraftDO.CHANNEL_MAIL, m.getId(), m.getId());
+            saveDraft(ChannelAiDraftDO.CHANNEL_MAIL, m.getId(), "", new Generated("", false, null, 0, 0, null,
+                            0, StrUtil.maxLength(lastUserText(history), 250), null, null, List.of(),
+                            "R24", activePolicy.versionTag(), preEval.evidenceSummary(), null),
+                    ChannelAiDraftDO.STATUS_DISCARDED, "opt_out", "客户明确要求停止联系");
+            return;
+        }
+        if (preEval.preAction() == SalesRuleEngine.PreAction.SILENT_NO_REPLY) {
+            return;
+        }
+        Generated g = generate(withWorkTime(cfg, wt), ChannelAiDraftDO.CHANNEL_MAIL, lastUserText(history), history,
+                account.getUserId(), m.getCustomerId(), mailHasAttachment);
         // 大模型生成耗时数秒，期间管理员可能已将邮件 AI 接待切换为「关闭」，二次校验避免残留新草稿或误发
         ChannelAiConfigDO latestCfg = channelAiConfigMapper.selectCurrent();
         if (latestCfg == null || ChannelAiConfigDO.MODE_OFF.equals(latestCfg.getMailMode())) {
@@ -1241,7 +1461,27 @@ public class ChannelAiService {
             sendOpeningFiles(account.getUserId(), conversationId, opening.getFileIds());
         }
         List<LlmClient.Message> history = waHistory(conversationId);
-        Generated g = generate(withWorkTime(cfg, wt), ChannelAiDraftDO.CHANNEL_WHATSAPP, lastUserText(history), history, conv.handlerUserId(account), conv.getCustomerId());
+        boolean waHasFile = recent.stream().anyMatch(x -> x.getDirection() == ChannelWaMessageDO.DIRECTION_IN
+                && (StrUtil.isNotBlank(x.getFileUrl()) || StrUtil.isNotBlank(x.getMediaId())
+                || List.of("image", "document", "file").contains(StrUtil.nullToEmpty(x.getType()))));
+        ChannelAiSalesPolicyService.ActivePolicy activePolicy = salesPolicyService.getActivePolicy();
+        SalesRuleEngine.Evaluation preEval = SalesRuleEngine.evaluate(
+                lastUserText(history), history,
+                buildCustomerContext(cfg, conv.getCustomerId(), history, waHasFile, false, ""),
+                activePolicy.rules());
+        if (preEval.preAction() == SalesRuleEngine.PreAction.OPT_OUT) {
+            cancelPendingMarketingForOptOut(ChannelAiDraftDO.CHANNEL_WHATSAPP, conversationId, messageId);
+            saveDraft(ChannelAiDraftDO.CHANNEL_WHATSAPP, conversationId, "", new Generated("", false, null, 0, 0, null,
+                            0, StrUtil.maxLength(lastUserText(history), 250), null, null, List.of(),
+                            "R24", activePolicy.versionTag(), preEval.evidenceSummary(), null),
+                    ChannelAiDraftDO.STATUS_DISCARDED, "opt_out", "客户明确要求停止联系");
+            return;
+        }
+        if (preEval.preAction() == SalesRuleEngine.PreAction.SILENT_NO_REPLY) {
+            return;
+        }
+        Generated g = generate(withWorkTime(cfg, wt), ChannelAiDraftDO.CHANNEL_WHATSAPP, lastUserText(history), history,
+                conv.handlerUserId(account), conv.getCustomerId(), waHasFile);
         ChannelAiConfigDO latestCfg = channelAiConfigMapper.selectCurrent();
         if (latestCfg == null || ChannelAiConfigDO.MODE_OFF.equals(latestCfg.getWaMode())
                 || !allowsWhatsAppAiReply(conversationId)) {

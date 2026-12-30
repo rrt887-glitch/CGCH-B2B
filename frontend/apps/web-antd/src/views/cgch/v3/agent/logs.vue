@@ -9,7 +9,7 @@ import { onMounted, ref } from 'vue';
 
 import { IconifyIcon } from '@vben/icons';
 
-import { Button, Table, Tag } from 'ant-design-vue';
+import { Button, Table, Tag, Tooltip } from 'ant-design-vue';
 
 import { DRAFT_REASON, getDraftPage } from '#/api/channel/ai';
 import { fmtDateTime } from '#/utils/datetime';
@@ -26,10 +26,11 @@ const STATUS: Record<string, { color: string; label: string }> = {
 };
 
 const columns = [
-  { title: '时间', dataIndex: 'createTime', key: 'time', width: 165 },
-  { title: '渠道', key: 'channel', width: 95 },
+  { title: '时间', dataIndex: 'createTime', key: 'time', width: 160 },
+  { title: '渠道', key: 'channel', width: 90 },
   { title: '状态', key: 'status', width: 85 },
-  { title: '原因', key: 'reason', width: 200 },
+  { title: '策略追踪', key: 'policy', width: 155 },
+  { title: '原因', key: 'reason', width: 190 },
   { title: '回复内容', key: 'content' },
   { title: 'AI 用量', key: 'tokens', width: 85 },
 ];
@@ -94,6 +95,28 @@ onMounted(() => {
           <Tag :color="STATUS[record.status]?.color">
             {{ STATUS[record.status]?.label || record.status }}
           </Tag>
+        </template>
+        <template v-else-if="column.key === 'policy'">
+          <Tooltip
+            v-if="record.policyVersion || record.ruleCode || record.evidenceSummary"
+            :title="record.evidenceSummary || '内部策略命中快照（买家不可见）'"
+          >
+            <div class="flex flex-wrap items-center gap-1">
+              <span
+                v-if="record.policyVersion"
+                class="rounded bg-[#F2F3F7] px-1.5 py-0.5 text-[11px] font-medium text-[#3A3A3C]"
+              >
+                v{{ record.policyVersion }}
+              </span>
+              <span
+                v-if="record.ruleCode"
+                class="rounded bg-[#E8F2FF] px-1.5 py-0.5 text-[11px] font-semibold text-[#0071E3]"
+              >
+                {{ record.ruleCode }}
+              </span>
+            </div>
+          </Tooltip>
+          <span v-else class="text-[#636366]">—</span>
         </template>
         <template v-else-if="column.key === 'reason'">
           <span v-if="record.reason">

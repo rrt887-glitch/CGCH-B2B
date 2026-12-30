@@ -87,7 +87,7 @@ const NAV: NavItem[] = [
     label: 'AI 助手',
     icon: 'lucide:sparkles',
     path: '/v3/agent',
-    query: { tab: 'persona' },
+    query: { tab: 'setup' },
     group: '智能',
   },
   {
@@ -106,19 +106,29 @@ const SETTINGS: NavItem = {
   path: '/v3/settings',
 };
 
-/** 平台运营专用：客户管理（开户、账号数、到期、进入客户后台） */
-const PLATFORM: NavItem = {
-  key: 'platform',
-  label: '客户管理',
-  icon: 'lucide:building-2',
-  path: '/v3/platform/tenants',
-  group: '平台',
-};
+/** 平台运营专用：客户管理 + AI 出厂话术配置（仅平台超管可见，租户账号不可见） */
+const PLATFORM_ITEMS: NavItem[] = [
+  {
+    key: 'platform',
+    label: '客户管理',
+    icon: 'lucide:building-2',
+    path: '/v3/platform/tenants',
+    group: '平台',
+  },
+  {
+    key: 'platform-ai-policy',
+    label: 'AI 出厂话术',
+    icon: 'lucide:file-cog',
+    path: '/v3/platform/ai-policy',
+  },
+];
 
 const isPlatform = computed(() =>
   (accessStore.accessCodes ?? []).includes('system:tenant:query'),
 );
-const navItems = computed(() => (isPlatform.value ? [...NAV, PLATFORM] : NAV));
+const navItems = computed(() =>
+  isPlatform.value ? [...NAV, ...PLATFORM_ITEMS] : NAV,
+);
 
 /** 正在「进入客户后台」时，顶部提示看的是哪家客户，并可随时退出 */
 const visit = computed(() =>
@@ -144,7 +154,7 @@ const activeKey = computed(() => {
   if (p.startsWith('/crm')) return 'crm';
   if (p === '/v3/agent') return 'agent';
   if (p.startsWith('/profile')) return 'profile';
-  const hit = [...NAV, SETTINGS, PLATFORM].find(
+  const hit = [...NAV, SETTINGS, ...PLATFORM_ITEMS].find(
     (n) => p === n.path || p.startsWith(`${n.path}/`),
   );
   if (hit) return hit.key;

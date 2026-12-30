@@ -343,6 +343,7 @@ yudao:
       - /admin-api/system/user/profile/**
       - /admin-api/system/auth/**
     ignore-tables:
+      - channel_ai_sales_policy_version
     ignore-caches:
       - user_role_ids
       - permission_menu_ids

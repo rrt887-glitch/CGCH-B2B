@@ -7,7 +7,7 @@
  */
 import type { ChannelAiApi } from '#/api/channel/ai';
 
-import { computed, h, onMounted, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 
 import { IconifyIcon } from '@vben/icons';
@@ -20,22 +20,8 @@ import { sharedAgentName, useAgentSettings } from './use-settings';
 
 const router = useRouter();
 
-const TEMPLATES = [
-  {
-    label: 'ODM / OEM 工厂代表',
-    text: '你代表本公司担任海外销售顾问，专注 ODM/OEM 定制生产。先准确回应买家当前问题，再顺势了解目标采购量、定制要求与目的港，逐步推进寄样与正式报价。',
-  },
-  {
-    label: '外贸现货批发顾问',
-    text: '你是资深外贸批发业务员，熟悉产品目录、MOQ、阶梯价格与交期。回答简明专业，优先提供现货规格与起订量，主动询问采购数量以便核算最优运费。',
-  },
-  {
-    label: '技术型解决方案销售',
-    text: '你是懂技术参数与行业认证的海外销售工程师。先解答客户关于规格、认证、兼容性的技术疑问，建立专业信任，再引导发送详细参数表或安排样品测试。',
-  },
-];
-
 const LANGUAGES = [
+  ['auto', '自动跟随买家语言（推荐）'],
   ['English', '英语 (English)'],
   ['中文', '简体中文'],
   ['Español', '西班牙语 (Español)'],
@@ -88,37 +74,6 @@ function onDuty(v: string) {
   cfg.value.extraInstructions = v;
   clearTimeout(timer);
   timer = setTimeout(() => persist({ extraInstructions: v }, ''), 700);
-}
-
-function applyTemplate(t: string) {
-  const prev = cfg.value.extraInstructions || '';
-  cfg.value.extraInstructions = t;
-  const toastKey = `persona-tpl-${Date.now()}`;
-  persist({ extraInstructions: t }, '').then(() => {
-    message.success({
-      key: toastKey,
-      duration: 5,
-      content: h('span', { class: 'inline-flex items-center gap-2' }, [
-        h('span', '已套用行业模板'),
-        prev && prev !== t
-          ? h(
-              'button',
-              {
-                type: 'button',
-                class:
-                  'cursor-pointer border-0 bg-transparent p-0 text-[12px] font-semibold text-[#0071E3] underline',
-                onClick: () => {
-                  message.destroy(toastKey);
-                  cfg.value.extraInstructions = prev;
-                  persist({ extraInstructions: prev }, '已撤销，恢复原角色定位');
-                },
-              },
-              '撤销',
-            )
-          : null,
-      ]),
-    });
-  });
 }
 
 onMounted(async () => {
@@ -210,40 +165,24 @@ onMounted(async () => {
       </div>
     </section>
 
-    <!-- 卡片 2：角色定位与职责 -->
+    <!-- 卡片 2：企业补充要求（选填） -->
     <section class="ps-card">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <div class="ps-card__title">角色定位与核心职责</div>
+          <div class="ps-card__title">企业补充要求（选填）</div>
           <div class="ps-card__desc">
-            告诉数字员工代表谁、接待优先级以及最终引导动作（如获取采购量、推进寄样）
+            默认已加载「外贸工厂业务员」标准真人化销售策略；此处仅需填写贵司特殊业务规矩
           </div>
         </div>
         <span class="ps-count">{{ dutyLen }} / 500</span>
       </div>
 
-      <div class="ps-tpls">
-        <span class="ps-tpls__label">
-          <IconifyIcon icon="lucide:wand-sparkles" class="size-3.5" />
-          <span>一键套用范本：</span>
-        </span>
-        <button
-          v-for="t in TEMPLATES"
-          :key="t.label"
-          type="button"
-          class="ps-tpl"
-          @click="applyTemplate(t.text)"
-        >
-          {{ t.label }}
-        </button>
-      </div>
-
       <Textarea
         :value="cfg.extraInstructions"
-        :rows="5"
+        :rows="4"
         :maxlength="500"
-        class="ps-textarea"
-        placeholder="例如：你代表 XX 公司，是专业的 ODM/OEM 供应商。接待时先回应客户当前问题，再按需了解采购条件；依据企业资料逐步推进至报价、寄样。"
+        class="ps-textarea mt-3"
+        placeholder="选填：例如「报价默认使用 USD FOB 深圳；定制 Logo 起订量 500 件」"
         @update:value="onDuty"
       />
     </section>
@@ -257,12 +196,12 @@ onMounted(async () => {
         <div class="min-w-0">
           <div class="ps-card__title">默认回复语言</div>
           <div class="ps-card__desc">
-            {{ name }} 支持 92 种语言自动识别并按买家母语回复；仅当无法判断语种时使用此语言。
+            {{ name }} 支持自动识别并按买家消息语言回复；仅当无法判断语种时使用此语言。
           </div>
         </div>
       </div>
       <Select
-        :value="cfg.defaultLanguage || 'English'"
+        :value="cfg.defaultLanguage || 'auto'"
         class="w-48 shrink-0"
         :options="LANGUAGES"
         @change="(v: any) => persist({ defaultLanguage: String(v) })"

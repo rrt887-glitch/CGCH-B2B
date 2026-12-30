@@ -17,6 +17,9 @@ public class ChannelAiDraftRespVO {
     private Integer promptTokens;
     private Integer completionTokens;
     private String model;
+    private String ruleCode;
+    private String policyVersion;
+    private String evidenceSummary;
     private LocalDateTime createTime;
 
 }

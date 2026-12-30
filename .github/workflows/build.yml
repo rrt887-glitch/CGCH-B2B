@@ -63,7 +63,7 @@ jobs:
 
       - name: 导入数据库
         run: |
-          for f in backend/sql/mysql/ruoyi-vue-pro.sql backend/sql/mysql/quartz.sql backend/sql/mysql/cgch/00-bpm-schema.sql backend/sql/mysql/cgch/00-crm-schema.sql backend/sql/mysql/cgch/00-pay-schema.sql backend/sql/mysql/cgch/00-ai-schema.sql backend/sql/mysql/cgch/00-channel-schema.sql backend/sql/mysql/cgch/01-menu.sql backend/sql/mysql/cgch/02-crm-seed.sql backend/sql/mysql/cgch/03-channel-seed.sql backend/sql/mysql/cgch/04-indexes.sql backend/sql/mysql/cgch/migrations/071-crm-smart-outreach.sql backend/sql/mysql/cgch/migrations/072-outreach-notify-and-auto-mode-cleanup.sql backend/sql/mysql/cgch/migrations/073-crm-customer-nature.sql; do
+          for f in backend/sql/mysql/ruoyi-vue-pro.sql backend/sql/mysql/quartz.sql backend/sql/mysql/cgch/00-bpm-schema.sql backend/sql/mysql/cgch/00-crm-schema.sql backend/sql/mysql/cgch/00-pay-schema.sql backend/sql/mysql/cgch/00-ai-schema.sql backend/sql/mysql/cgch/00-channel-schema.sql backend/sql/mysql/cgch/01-menu.sql backend/sql/mysql/cgch/02-crm-seed.sql backend/sql/mysql/cgch/03-channel-seed.sql backend/sql/mysql/cgch/04-indexes.sql backend/sql/mysql/cgch/migrations/071-crm-smart-outreach.sql backend/sql/mysql/cgch/migrations/072-outreach-notify-and-auto-mode-cleanup.sql backend/sql/mysql/cgch/migrations/073-crm-customer-nature.sql backend/sql/mysql/cgch/migrations/074-ai-factory-sales-policy.sql; do
             echo "导入 $f"
             if ! mysql -h 127.0.0.1 -uroot -p123456 --default-character-set=utf8mb4 ruoyi-vue-pro < "$f" 2> sql_err.txt; then
               cat sql_err.txt
@@ -3066,7 +3066,7 @@ jobs:
             for f in ctx/mysql/migrations/*.sql; do
               [ -f "$f" ] || continue
               case "$(basename "$f")" in
-                050-*|058-*|059-*|060-*|061-*|062-*|063-*|064-*|065-*|066-*|067-*|068-*|071-*|072-*|073-*) continue ;;
+                050-*|058-*|059-*|060-*|061-*|062-*|063-*|064-*|065-*|066-*|067-*|068-*|071-*|072-*|073-*|074-*) continue ;;
               esac
               echo "INSERT IGNORE INTO cgch_migration (name) VALUES ('$(basename "$f")');"
             done

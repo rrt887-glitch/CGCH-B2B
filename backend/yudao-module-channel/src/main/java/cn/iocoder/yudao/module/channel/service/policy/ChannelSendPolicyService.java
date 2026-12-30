@@ -45,8 +45,9 @@ public class ChannelSendPolicyService {
 
     /** 退订用语（只看客户本次写的内容，不看引用的历史邮件） */
     private static final Pattern UNSUBSCRIBE = Pattern.compile(
-            "(?i)(\\bunsubscribe\\b|\\bopt[- ]?out\\b|remove me from (your|the) (list|mailing)|stop (sending|emailing|messaging) me|"
-                    + "do not (contact|email|message) me|退订|取消订阅|不要再(给我)?发|别再发)");
+            "(?i)(\\bunsubscribe\\b|\\bopt[- ]?out\\b|remove me from (your|the) (list|mailing)|stop (contacting|sending|emailing|messaging) me|"
+                    + "do not (contact|email|message) me|don't (contact|email|message) me|"
+                    + "退订|取消订阅|不要再(给我)?(发|联系|推销|打扰)|别再(发|联系|打扰)|停止联系|请勿再联系)");
     /** WhatsApp 的退订一般是单独一句 STOP */
     private static final Pattern WA_STOP = Pattern.compile("(?i)^\\s*(stop|unsubscribe|退订|取消订阅)\\s*[.!。！]?\\s*$");
     private static final Pattern QUOTE_START = Pattern.compile(

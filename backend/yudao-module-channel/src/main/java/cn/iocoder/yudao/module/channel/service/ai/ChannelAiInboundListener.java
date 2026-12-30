@@ -64,6 +64,10 @@ public class ChannelAiInboundListener {
                                 } catch (Exception ignore) {
                                 }
                             }
+                            try {
+                                aiService.cancelPendingMarketingForOptOut(e.channel(), e.refId(), e.messageId());
+                            } catch (Exception ignore) {
+                            }
                             return;
                         }
                     } catch (Exception ex) {

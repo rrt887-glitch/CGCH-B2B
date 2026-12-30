@@ -43,16 +43,12 @@ import { fmtDateTime } from '#/utils/datetime';
 
 defineOptions({ name: 'CgchAgentProfile' });
 
-const PERSONALITIES = [
-  { value: 'professional', label: '专业严谨', desc: '用词准确、条理清楚' },
-  { value: 'concise', label: '高效简洁', desc: '直奔主题、少寒暄' },
-  { value: 'friendly', label: '温和友好', desc: '语气亲切' },
-  { value: 'proactive', label: '积极推进', desc: '主动提出寄样、报价等下一步' },
-  { value: 'calm', label: '冷静专业', desc: '客户情绪激动时保持克制' },
+const LANGUAGES = [
+  { value: 'auto', label: '自动跟随买家语言（推荐）' },
+  ...['English', 'Español', 'Français', 'Deutsch', 'Português', 'Русский', 'العربية', '日本語', '한국어', '中文'].map(
+    (v) => ({ value: v, label: v }),
+  ),
 ];
-const LANGUAGES = ['English', 'Español', 'Français', 'Deutsch', 'Português', 'Русский', 'العربية', '日本語', '한국어', '中文'].map(
-  (v) => ({ value: v, label: v }),
-);
 /** 常见服务商的接口地址与双档模型（极速轻量主模型 + 可选深度思考模型），自动根据当前接口地址反向匹配并回显 */
 const PROVIDERS = [
   { label: 'DeepSeek', base: 'https://api.deepseek.com/v1', model: 'deepseek-chat', deep: 'deepseek-reasoner', embed: '' },
@@ -269,21 +265,10 @@ onMounted(() => {
                 </FormItem>
               </Col>
             </Row>
-            <FormItem label="个性">
-              <div class="flex flex-wrap gap-2">
-                <Tooltip v-for="p in PERSONALITIES" :key="p.value" :title="p.desc">
-                  <button
-                    type="button"
-                    class="ap-chip"
-                    :class="{ on: form.personality === p.value }"
-                    @click="form.personality = p.value"
-                  >
-                    {{ p.label }}
-                  </button>
-                </Tooltip>
-              </div>
+            <FormItem label="默认身份">
+              <Tag color="blue">外贸工厂业务员（平台统一维护真人化销售策略）</Tag>
             </FormItem>
-            <FormItem label="补充要求" help="例如：报价统一用美元；不主动提及竞品">
+            <FormItem label="补充要求（选填）" help="例如：报价统一用美元；不主动提及竞品">
               <Textarea v-model:value="form.extraInstructions" :rows="3" :maxlength="1000" />
             </FormItem>
             <FormItem label="邮件签名"><Textarea v-model:value="form.mailSignature" :rows="3" :maxlength="1000" /></FormItem>

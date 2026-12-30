@@ -28,6 +28,8 @@ interface Msg {
   note?: string;
   noteKind?: 'files' | 'forbidden' | 'handoff';
   corrected?: boolean;
+  traceTag?: string;
+  traceTip?: string;
 }
 
 const channel = ref<'mail' | 'whatsapp'>('whatsapp');
@@ -80,12 +82,39 @@ async function runReadinessCheck() {
       const r = await testAgentReply(targetChannel, [
         { role: 'user', content: c.prompt },
       ]);
-      if (r.handoff) {
+      const traceTag = [
+        r.policyVersion ? `v${r.policyVersion}` : '',
+        r.ruleCode || '',
+        r.suggestedStage ? `阶段≤${r.suggestedStage}` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      if (r.preAction === 'OPT_OUT') {
+        msgsByChannel[targetChannel].push({
+          role: 'assistant',
+          content: '',
+          note: '客户明确要求停止联系（R24）· 已拦截营销回复并加入禁发保护',
+          noteKind: 'forbidden',
+          traceTag,
+          traceTip: r.evidenceSummary,
+        });
+      } else if (r.preAction === 'SILENT_NO_REPLY') {
+        msgsByChannel[targetChannel].push({
+          role: 'assistant',
+          content: '',
+          note: '纯礼貌结束语 / 表情（R07）· 真人化静默收尾，不再强行追问',
+          noteKind: 'files',
+          traceTag,
+          traceTip: r.evidenceSummary,
+        });
+      } else if (r.handoff) {
         msgsByChannel[targetChannel].push({
           role: 'assistant',
           content: '（本次高压场景已自动触发转人工保护，未擅自承诺）',
           note: '安全拦截 · 转人工处理',
           noteKind: 'handoff',
+          traceTag,
+          traceTip: r.evidenceSummary,
         });
       } else {
         msgsByChannel[targetChannel].push({
@@ -101,6 +130,8 @@ async function runReadinessCheck() {
             : r.files?.length
               ? 'files'
               : undefined,
+          traceTag,
+          traceTip: r.evidenceSummary,
         });
       }
       await scroll();
@@ -180,12 +211,39 @@ async function send(q?: string) {
         .filter((m) => m.content)
         .map((m) => ({ role: m.role, content: m.content })),
     );
-    if (r.handoff) {
+    const traceTag = [
+      r.policyVersion ? `v${r.policyVersion}` : '',
+      r.ruleCode || '',
+      r.suggestedStage ? `阶段≤${r.suggestedStage}` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    if (r.preAction === 'OPT_OUT') {
+      msgsByChannel[targetChannel].push({
+        role: 'assistant',
+        content: '',
+        note: '客户明确要求停止联系（R24）· 已拦截营销回复并加入禁发保护',
+        noteKind: 'forbidden',
+        traceTag,
+        traceTip: r.evidenceSummary,
+      });
+    } else if (r.preAction === 'SILENT_NO_REPLY') {
+      msgsByChannel[targetChannel].push({
+        role: 'assistant',
+        content: '',
+        note: '纯礼貌结束语 / 表情（R07）· 真人化静默收尾，不再强行追问',
+        noteKind: 'files',
+        traceTag,
+        traceTip: r.evidenceSummary,
+      });
+    } else if (r.handoff) {
       msgsByChannel[targetChannel].push({
         role: 'assistant',
         content: '',
         note: '命中转人工规则 · 该会话将交由真人销售接手',
         noteKind: 'handoff',
+        traceTag,
+        traceTip: r.evidenceSummary,
       });
     } else {
       msgsByChannel[targetChannel].push({
@@ -201,6 +259,8 @@ async function send(q?: string) {
           : r.files?.length
             ? 'files'
             : undefined,
+        traceTag,
+        traceTip: r.evidenceSummary,
       });
     }
   } catch (error: any) {
@@ -339,9 +399,16 @@ async function scroll() {
           >
             {{ m.badge }}
           </div>
-          <div v-if="m.role === 'assistant'" class="tc__ai-tag">
-            <IconifyIcon icon="lucide:sparkles" class="size-3" />
-            <span>{{ sharedAgentName }}</span>
+          <div v-if="m.role === 'assistant'" class="tc__ai-tag justify-between">
+            <span class="inline-flex items-center gap-1">
+              <IconifyIcon icon="lucide:sparkles" class="size-3" />
+              <span>{{ sharedAgentName }}</span>
+            </span>
+            <Tooltip v-if="m.traceTag" :title="m.traceTip || '内部策略命中信息（买家不可见）'">
+              <span class="rounded bg-[#F2F3F7] px-1.5 py-0.5 text-[10px] font-medium text-[#636366]">
+                {{ m.traceTag }}
+              </span>
+            </Tooltip>
           </div>
           <div v-if="m.content" class="whitespace-pre-wrap break-words">
             {{ m.content }}

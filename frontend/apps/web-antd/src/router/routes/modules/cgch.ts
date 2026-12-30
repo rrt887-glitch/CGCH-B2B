@@ -73,6 +73,13 @@ const routes: RouteRecordRaw[] = [
         component: () => import('#/views/cgch/v3/platform/tenants.vue'),
         meta: { title: '客户管理', authority: ['system:tenant:query'] },
       },
+      {
+        // 平台运营：全平台统一维护「外贸工厂业务员」默认指令与动态销售话术规则（仅平台超管可见）
+        name: 'CgchV3PlatformAiPolicy',
+        path: 'platform/ai-policy',
+        component: () => import('#/views/cgch/v3/platform/ai-policy.vue'),
+        meta: { title: 'AI 出厂话术配置', authority: ['system:tenant:query'] },
+      },
     ],
   },
 ];

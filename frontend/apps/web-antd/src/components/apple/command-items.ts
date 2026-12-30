@@ -33,7 +33,7 @@ export const COMMANDS: CommandItem[] = [
   { group: '客户 CRM', label: 'CRM 设置', icon: 'lucide:sliders-horizontal', path: '/v3/crm', query: { tab: 'settings' }, keywords: 'tag group 标签 分组 公海规则' },
 
   { group: 'AI 助手', label: '知识库', icon: 'lucide:book-open', path: '/v3/agent', query: { tab: 'knowledge' }, keywords: 'knowledge 知识库 资料 文档' },
-  { group: 'AI 助手', label: '角色人设', icon: 'lucide:sparkles', path: '/v3/agent', query: { tab: 'persona' }, keywords: 'persona 人设 数字员工' },
+  { group: 'AI 助手', label: '确认身份与授权', icon: 'lucide:sparkles', path: '/v3/agent', query: { tab: 'setup' }, keywords: 'persona setup 身份 人设 外贸工厂业务员 数字员工' },
   { group: 'AI 助手', label: '配技能', icon: 'lucide:zap', path: '/v3/agent', query: { tab: 'skills' }, keywords: 'skills 技能 报价 跟进' },
   { group: 'AI 助手', label: '教话术', icon: 'lucide:message-square', path: '/v3/agent', query: { tab: 'scripts' }, keywords: 'scripts faq 话术 开场白' },
   { group: 'AI 助手', label: '转人工', icon: 'lucide:user-round', path: '/v3/agent', query: { tab: 'handoff' }, keywords: 'handoff 转人工 黑名单 工作时间' },
@@ -50,6 +50,7 @@ export const COMMANDS: CommandItem[] = [
   // 翻译是独立的设置页（设置 → 偏好 → 翻译设置），不能并到通知里，否则搜「翻译」点进去只有通知规则
   { group: '管理与设置', label: '翻译设置', icon: 'lucide:languages', path: '/v3/settings', query: { tab: 'translate' }, keywords: 'translate i18n 翻译 双语 中英' },
   { group: '管理与设置', label: '客户管理（平台）', icon: 'lucide:building-2', path: '/v3/platform/tenants', keywords: 'tenant platform 租户 开户', platformOnly: true },
+  { group: '管理与设置', label: 'AI 出厂话术配置（平台）', icon: 'lucide:file-cog', path: '/v3/platform/ai-policy', keywords: 'policy prompt rule ai 出厂 话术 规则 平台', platformOnly: true },
   { group: '账户', label: '个人中心', icon: 'lucide:user-round', path: '/profile', keywords: 'profile password 个人中心 密码' },
 ];
 

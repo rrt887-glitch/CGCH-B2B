@@ -77,8 +77,8 @@ const lazy = (loader: () => Promise<any>) =>
 const CORE_STEPS = [
   {
     key: 'setup',
-    label: '选岗位定人设',
-    sub: '选外贸角色、接入引擎',
+    label: '确认身份与授权',
+    sub: '外贸工厂业务员 · 接入引擎',
     icon: 'lucide:sparkles',
     view: lazy(() => import('./setup.vue')),
   },

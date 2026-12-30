@@ -101,5 +101,17 @@ public class ChannelAiDraftDO extends TenantBaseDO {
      * crisis 客情危机、compliance 合规风险、other 其他
      */
     private String supportType;
+    /**
+     * 命中的平台销售话术规则编号（内部追溯，客户不可见），如 R01、R13
+     */
+    private String ruleCode;
+    /**
+     * 实际生效的平台话术版本号（内部追溯，客户不可见），如 2.0
+     */
+    private String policyVersion;
+    /**
+     * 内部引用依据与护栏校验摘要（客户不可见）
+     */
+    private String evidenceSummary;
 
 }
