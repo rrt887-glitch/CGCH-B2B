@@ -43,6 +43,11 @@ public class ChannelSendPolicyService {
     public static final String CHANNEL_WHATSAPP = "whatsapp";
     static final String DEFAULT_FOOTER = "If you would prefer not to receive emails like this, simply reply \"unsubscribe\" and we will remove you.";
 
+    /** 收信识别结果：退信与退订都要拦截后续建线索/AI 回复，但只有退订才触发 R24 跨渠道同步 */
+    public enum InboundAction {
+        NONE, OPT_OUT, BOUNCE
+    }
+
     /** 退订用语（只看客户本次写的内容，不看引用的历史邮件） */
     private static final Pattern UNSUBSCRIBE = Pattern.compile(
             "(?i)(\\bunsubscribe\\b|\\bopt[- ]?out\\b|remove me from (your|the) (list|mailing)|stop (contacting|sending|emailing|messaging) me|"
@@ -240,12 +245,12 @@ public class ChannelSendPolicyService {
     /**
      * 收到消息时调用；识别为退订或退信时加入名单并返回 true（调用方不再建线索、不再让 AI 回复）。
      */
-    public boolean onInbound(String channel, Long refId, Long messageId) {
+    public InboundAction onInbound(String channel, Long refId, Long messageId) {
         ChannelSendPolicyDO p = getPolicy();
         if (CHANNEL_MAIL.equals(channel)) {
             ChannelMailMessageDO m = channelMailMessageMapper.selectById(messageId);
             if (m == null || m.getDirection() != ChannelMailMessageDO.DIRECTION_IN) {
-                return false;
+                return InboundAction.NONE;
             }
             String body = StrUtil.isNotBlank(m.getTextBody()) ? m.getTextBody() : HtmlText.toText(m.getHtmlBody());
             if (BOUNCE_FROM.matcher(StrUtil.nullToEmpty(m.getFromAddress()) + " " + StrUtil.nullToEmpty(m.getFromName())).find()
@@ -255,18 +260,18 @@ public class ChannelSendPolicyService {
                         add(CHANNEL_MAIL, addr, ChannelSuppressionDO.REASON_BOUNCE, "退信：" + StrUtil.maxLength(m.getSubject(), 100), null);
                     }
                 }
-                return true; // 退信本身不需要建线索或回复
+                return InboundAction.BOUNCE; // 退信本身不需要建线索或回复，但也不能当退订处理
             }
             if (Boolean.TRUE.equals(p.getAutoUnsubscribe()) && isUnsubscribe(m.getSubject(), body)) {
                 add(CHANNEL_MAIL, m.getFromAddress(), ChannelSuppressionDO.REASON_UNSUBSCRIBE,
                         StrUtil.maxLength(StrUtil.trim(ownText(body)), 200), null);
-                return true;
+                return InboundAction.OPT_OUT;
             }
-            return false;
+            return InboundAction.NONE;
         }
         ChannelWaMessageDO wm = channelWaMessageMapper.selectById(messageId);
         if (wm == null || !Boolean.TRUE.equals(p.getAutoUnsubscribe()) || StrUtil.isBlank(wm.getTextBody())) {
-            return false;
+            return InboundAction.NONE;
         }
         if (WA_STOP.matcher(wm.getTextBody()).matches() || UNSUBSCRIBE.matcher(wm.getTextBody()).find()) {
             ChannelWaConversationDO c = channelWaConversationMapper.selectById(wm.getConversationId());
@@ -277,10 +282,10 @@ public class ChannelSendPolicyService {
                 }
                 channelWaConversationMapper.updateById(
                         new ChannelWaConversationDO().setId(c.getId()).setAiEnabled(false).setPrivateAiEnabled(false));
-                return true;
+                return InboundAction.OPT_OUT;
             }
         }
-        return false;
+        return InboundAction.NONE;
     }
 
     /** 从退信正文里找出投递失败的地址（排除我方邮箱） */

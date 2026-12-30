@@ -3,6 +3,7 @@ package cn.iocoder.yudao.module.channel.service.ai;
 import cn.iocoder.yudao.framework.tenant.core.util.TenantUtils;
 import cn.iocoder.yudao.module.channel.service.event.ChannelInboundEvent;
 import cn.iocoder.yudao.module.channel.service.lead.ChannelLeadService;
+import cn.iocoder.yudao.module.channel.service.policy.ChannelSendPolicyService.InboundAction;
 import jakarta.annotation.PreDestroy;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
@@ -57,16 +58,20 @@ public class ChannelAiInboundListener {
                 TenantUtils.execute(e.tenantId(), () -> {
                     // 0. 退订请求、退信：加入名单，不再建线索或回复
                     try {
-                        if (channelSendPolicyService.onInbound(e.channel(), e.refId(), e.messageId())) {
+                        InboundAction action = channelSendPolicyService.onInbound(e.channel(), e.refId(), e.messageId());
+                        if (action != InboundAction.NONE) {
                             if (channelOutreachService != null) {
                                 try {
                                     channelOutreachService.onChannelUnsubscribed(e.channel(), e.refId(), e.messageId());
                                 } catch (Exception ignore) {
                                 }
                             }
-                            try {
-                                aiService.cancelPendingMarketingForOptOut(e.channel(), e.refId(), e.messageId());
-                            } catch (Exception ignore) {
+                            // R24 跨渠道同步只适用于客户明确退订/拒联；退信不能把 MAILER-DAEMON 或我方地址写进抑制名单
+                            if (action == InboundAction.OPT_OUT) {
+                                try {
+                                    aiService.cancelPendingMarketingForOptOut(e.channel(), e.refId(), e.messageId());
+                                } catch (Exception ignore) {
+                                }
                             }
                             return;
                         }
