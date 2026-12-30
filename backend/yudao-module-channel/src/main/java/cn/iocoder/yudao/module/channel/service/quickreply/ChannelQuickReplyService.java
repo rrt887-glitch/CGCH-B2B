@@ -247,13 +247,28 @@ public class ChannelQuickReplyService {
         // 同归属范围下重复话术标题检测
         LambdaQueryWrapperX<ChannelQuickReplyDO> dupQ = new LambdaQueryWrapperX<ChannelQuickReplyDO>()
                 .eq(ChannelQuickReplyDO::getScope, scope)
-                .eq(ChannelQuickReplyDO::getTitle, title);
+                .eq(ChannelQuickReplyDO::getTitle, title)
+                .neIfPresent(ChannelQuickReplyDO::getId, req.getId());
         if (ChannelQuickReplyDO.SCOPE_PERSONAL.equals(scope)) {
             dupQ.eq(ChannelQuickReplyDO::getOwnerUserId, userId);
         }
         ChannelQuickReplyDO dup = channelQuickReplyMapper.selectOne(dupQ.last("LIMIT 1"));
-        if (dup != null && !Objects.equals(dup.getId(), req.getId())) {
+        if (dup != null) {
             throw exception(AI_LLM_FAIL, "话术标题「" + title + "」已存在，请修改标题或直接编辑原话术");
+        }
+        // 同归属范围下重复纯文本话术正文检测（避免同一条聊天消息被重复收藏入库）
+        if (StrUtil.isBlank(attJson)) {
+            LambdaQueryWrapperX<ChannelQuickReplyDO> dupContentQ = new LambdaQueryWrapperX<ChannelQuickReplyDO>()
+                    .eq(ChannelQuickReplyDO::getScope, scope)
+                    .eq(ChannelQuickReplyDO::getContent, content)
+                    .neIfPresent(ChannelQuickReplyDO::getId, req.getId());
+            if (ChannelQuickReplyDO.SCOPE_PERSONAL.equals(scope)) {
+                dupContentQ.eq(ChannelQuickReplyDO::getOwnerUserId, userId);
+            }
+            ChannelQuickReplyDO dupContent = channelQuickReplyMapper.selectOne(dupContentQ.last("LIMIT 1"));
+            if (dupContent != null) {
+                throw exception(AI_LLM_FAIL, "话术库中已存在相同正文的话术「" + dupContent.getTitle() + "」，请勿重复添加");
+            }
         }
 
         if (req.getId() == null) {
