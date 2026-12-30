@@ -107,9 +107,11 @@ public final class SalesRuleEngine {
                     + "好|好的|好呀|行|可以|发吧|发来看看|发我看看|麻烦发一下)"
                     + "(?:[,，.\\s]+(?:thanks|thank\\s+you|thx|please|谢谢|多谢|麻烦了))?[.!。！~～\\s]*$");
 
+    private static final String CLOSING_EMOJI_SEQ = "(?:👍|🙏|🤝|👌|❤️|❤|😊)";
     private static final Pattern PURE_CLOSING_THANKS = Pattern.compile(
-            "(?i)^\\s*(?:thanks|thank\\s+you|thx|ty|many\\s+thanks|got\\s+it,?\\s*thanks|noted,?\\s*thanks|"
-                    + "谢谢|多谢|感谢|收到谢谢|[👍🙏🤝👌❤️😊]+)[.!。！~～\\s]*$");
+            "(?i)^\\s*(?:(?:thanks|thank\\s+you|thx|ty|many\\s+thanks|got\\s+it(?:[,，\\s]+thanks)?|noted(?:[,，\\s]+thanks)?|"
+                    + "谢谢|多谢|感谢|收到[,，\\s]*谢谢)(?:[\\s.!。！~～,，]|" + CLOSING_EMOJI_SEQ + ")*|"
+                    + CLOSING_EMOJI_SEQ + "(?:[\\s.!。！~～]|" + CLOSING_EMOJI_SEQ + ")*)\\s*$");
 
     private static final Pattern OUTBOUND_OFFER_HINT = Pattern.compile(
             "(?i)(catalog|catalogue|brochure|pdf|spec|datasheet|price\\s*list|send\\s+you|share\\s+with\\s+you|"
@@ -140,9 +142,21 @@ public final class SalesRuleEngine {
             "(?i)(shipping\\s+cost|freight\\s+is\\s+high|cheaper\\s+shipping|sea\\s+freight|"
                     + "运费偏高|运费太贵|换种运输|海运费用)");
 
+    private static final Pattern SAMPLE_ISSUE_HINT = Pattern.compile(
+            "(?i)(\\bnot\\s+(?:good|ok|okay|approved|satisfied|working|acceptable)\\b|"
+                    + "\\bdid\\s*n[o']?t\\s+pass\\b|\\bfailed\\b|\\bdefect(?:ive)?\\b|\\bbroken\\b|\\bdamaged\\b|\\bproblem\\b|\\bissue\\b|"
+                    + "不(?:满意|合格|合适|行|通过)|没通过|有问题|故障|损坏|不良|瑕疵)");
+
     private static final Pattern SAMPLE_APPROVED = Pattern.compile(
-            "(?i)(sample\\s+(?:is\\s+good|works\\s+well|passed|approved|looks\\s+great)|satisfied\\s+with\\s+the\\s+sample|"
-                    + "样品(?:没问题|测试通过|很满意|认可|合格|确认了)|试装合适)");
+            "(?i)(samples?\\b[^.\\n!?]{0,48}\\b(?:is\\s+good|are\\s+good|works?\\s+(?:well|great)|passed|approved|looks?\\s+(?:good|great)|meets?\\s+our)|"
+                    + "(?:satisfied|happy|pleased)\\s+with\\s+(?:the\\s+)?samples?|"
+                    + "样品[^，。！？\\n]{0,18}(?:没问题|通过|满意|认可|合格|确认了|确认通过|很棒)|试装合适)");
+
+    private static boolean isSampleApproved(String msg) {
+        return StrUtil.isNotBlank(msg)
+                && !SAMPLE_ISSUE_HINT.matcher(msg).find()
+                && SAMPLE_APPROVED.matcher(msg).find();
+    }
 
     private static final Pattern SAMPLE_FEEDBACK = Pattern.compile(
             "(?i)(received\\s+the\\s+sample|tested\\s+the\\s+sample|sample\\s+arrived|"
@@ -215,7 +229,7 @@ public final class SalesRuleEngine {
             "(?i)(运费另计|不含运费|运费单算|freight\\s+(?:extra|not\\s+included|excluded)|shipping\\s+(?:extra|excluded)|\\bEXW\\b|\\bFOB\\b)");
 
     private static final Pattern PLACEHOLDER_LEAK = Pattern.compile(
-            "\\{[\\u4e00-\\u9fa5A-Za-z0-9_\\s/-]{1,30}\\}|｛[\\u4e00-\\u9fa5A-Za-z0-9_\\s/-]{1,30}｝|\\[待补充]");
+            "\\{[\\u4e00-\\u9fa5A-Za-z0-9_\\s/-]{1,30}\\}|｛[\\u4e00-\\u9fa5A-Za-z0-9_\\s/-]{1,30}｝|\\[(?:待补充|待填|填写[^\\]]{1,24})]");
 
     private static final Pattern INTERNAL_LEAK = Pattern.compile(
             "(?i)(\\[RULE:\\s*R\\d+\\s*]|\\[R\\d{2}\\s*]|\\b(?:11\\.20|12\\.25)\\s*P\\d+(?:[–-]\\d+)?\\b)");
@@ -339,7 +353,7 @@ public final class SalesRuleEngine {
         if (ASKS_ORDER_STATUS.matcher(msg).find() || (stage == 6 && StrUtil.isNotBlank(ctx.latestOrderStatus()))) {
             ids.add("R22");
         }
-        if (SAMPLE_APPROVED.matcher(msg).find()) {
+        if (isSampleApproved(msg)) {
             ids.add("R21");
         } else if (SAMPLE_FEEDBACK.matcher(msg).find() || stage == 4) {
             ids.add("R20");
@@ -545,7 +559,7 @@ public final class SalesRuleEngine {
 
     private static Integer computeSafeStageSuggestion(String msg, Integer currentStage, String primaryCode) {
         int cur = currentStage == null ? 1 : currentStage;
-        if ("R21".equals(primaryCode) || SAMPLE_APPROVED.matcher(msg).find()) {
+        if ("R21".equals(primaryCode) || isSampleApproved(msg)) {
             // 客户认可样品但未实际下单：仅建议推进到 5（升单跟进），绝不记为 6（已成交）
             return cur < 5 ? 5 : cur;
         }
@@ -582,7 +596,7 @@ public final class SalesRuleEngine {
             sb.append("- 已记录意向产品：").append(ctx.demandProduct().trim()).append("\n");
         }
         if (ctx.hasUploadedDrawingOrFile()) {
-            sb.append("- 已收到文件/图纸状态：客户在本会话已上传过文件或图片，严禁再向客户重复索要同一份图纸或文件！\n");
+            sb.append("- 已上传图纸/规格文件：客户在本会话已上传过图纸、规格文件或图片，严禁再次索要同一份图纸或文件！\n");
         }
         if (StrUtil.isNotBlank(ctx.latestOrderStatus())) {
             sb.append("- 已核实订单状态：").append(ctx.latestOrderStatus().trim()).append("\n");
@@ -621,7 +635,7 @@ public final class SalesRuleEngine {
             }
         }
         if (busyOnly) {
-            sb.append("- 【强制执行】客户当前正忙（如开车/开会），本轮只用 1 句简短礼貌的话收尾（例如“好，您先忙。”或对应外语），严禁追问任何问题，严禁附加任何产品推销！\n");
+            sb.append("- 【强制执行】客户当前正忙（如开车/开会），本轮只用 1 句简短礼貌的话收尾（例如“好，您先忙。”或对应外语），禁止追问任何业务问题，严禁附加任何产品推销！\n");
         }
         if (verifiedQuote != null) {
             sb.append("- 【报价模块已核实金额（必须严格按此数字作答，不得自行改算或混同货值与到门价）】")

@@ -152,10 +152,13 @@ public class ChannelAiService {
         if (ChannelAiSalesPolicyDefaults.isLegacyBuiltInPreset(req.getExtraInstructions())) {
             req.setExtraInstructions("");
         }
-        req.setMailMode(normalizeMode(req.getMailMode()));
-        req.setWaMode(normalizeMode(req.getWaMode()));
+        req.setMailMode(req.getMailMode() == null && old != null
+                ? normalizeMode(old.getMailMode()) : normalizeMode(req.getMailMode()));
+        req.setWaMode(req.getWaMode() == null && old != null
+                ? normalizeMode(old.getWaMode()) : normalizeMode(req.getWaMode()));
         if (req.getHumanPauseHours() == null || req.getHumanPauseHours() < 0) {
-            req.setHumanPauseHours(12);
+            req.setHumanPauseHours(old != null && old.getHumanPauseHours() != null && old.getHumanPauseHours() >= 0
+                    ? old.getHumanPauseHours() : 12);
         }
         if (StrUtil.isBlank(req.getLlmApiKey())) {
             req.setLlmApiKey(null); // 不填表示不修改

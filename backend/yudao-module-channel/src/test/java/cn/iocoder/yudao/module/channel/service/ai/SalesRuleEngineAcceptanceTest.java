@@ -55,6 +55,7 @@ class SalesRuleEngineAcceptanceTest {
                 ChannelAiSalesPolicyDefaults.defaultRules());
 
         assertEquals(SalesRuleEngine.PreAction.REPLY, eval.preAction());
+        assertNotEquals("R03", eval.primaryRuleCode());
         assertTrue(eval.knownFactsBlock().contains("已上传图纸/规格文件"));
         assertTrue(eval.knownFactsBlock().contains("严禁再次索要同一份图纸"));
         assertTrue(eval.knownFactsBlock().contains("严禁重复提问"));
@@ -200,6 +201,10 @@ class SalesRuleEngineAcceptanceTest {
         SalesRuleEngine.OutboundCheck hyphenPlaceholderCheck = SalesRuleEngine.validateOutbound(
                 "Unit price is {unit-price} and lead time is [待补充].", eval, expiredCtx);
         assertTrue(hyphenPlaceholderCheck.blocked());
+
+        SalesRuleEngine.OutboundCheck templatePlaceholderCheck = SalesRuleEngine.validateOutbound(
+                "我们的月产能为 [待填]，主营产品包括 [填写 2-3 个主打品类]。", eval, expiredCtx);
+        assertTrue(templatePlaceholderCheck.blocked());
     }
 
     @Test
@@ -248,6 +253,15 @@ class SalesRuleEngineAcceptanceTest {
         assertNotNull(eval.suggestedNextStage());
         assertTrue(eval.suggestedNextStage() <= 5, "样品认可未下正式单时，最高只能推进到 5.升单跟进，严禁记为 6.已成交");
         assertNotEquals(6, eval.suggestedNextStage());
+
+        // 若样品测试有故障/未通过，应走 R20 质量处理而不误触发 R21 升单跟进
+        SalesRuleEngine.Evaluation defectEval = SalesRuleEngine.evaluate(
+                "We tested the sample and the quality is not approved, there is an issue.",
+                List.of(),
+                ctx,
+                ChannelAiSalesPolicyDefaults.defaultRules());
+        assertEquals("R20", defectEval.primaryRuleCode());
+        assertNull(defectEval.suggestedNextStage());
     }
 
     @Test
