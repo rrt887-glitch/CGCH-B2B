@@ -20,6 +20,14 @@ public interface ChannelAiDeferredMapper extends BaseMapperX<ChannelAiDeferredDO
                 .orderByAsc(ChannelAiDeferredDO::getDueTime).last("LIMIT " + limit));
     }
 
+    /** 关闭某渠道 AI 接待时，立即中止该渠道所有尚未执行的延迟起草/自动回复任务 */
+    default int cancelWaitingByChannel(String channel) {
+        return update(new ChannelAiDeferredDO().setStatus(ChannelAiDeferredDO.STATUS_SUPERSEDED),
+                new LambdaUpdateWrapper<ChannelAiDeferredDO>()
+                        .eq(ChannelAiDeferredDO::getChannel, channel)
+                        .eq(ChannelAiDeferredDO::getStatus, ChannelAiDeferredDO.STATUS_WAITING));
+    }
+
     /** 同一对象之前还在等待的项作废（客户又来了新消息，重新计时） */
     default void supersede(String channel, Long refId) {
         update(new ChannelAiDeferredDO().setStatus(ChannelAiDeferredDO.STATUS_SUPERSEDED),

@@ -91,3 +91,22 @@ export const deleteQuickReply = (id: number) =>
 
 export const markQuickReplyUsed = (id: number) =>
   requestClient.post(`/channel/quick-reply/used?id=${id}`);
+
+export interface AiExtractQuickReplyResult {
+  categoryId?: null | number;
+  replacedContent: string;
+  title: string;
+  variables: Array<{ label: string; original: string; placeholder: string }>;
+}
+
+export const aiExtractQuickReply = (data: {
+  companyName?: string;
+  context?: string;
+  customerName?: string;
+  productName?: string;
+  text: string;
+}) =>
+  requestClient.post<AiExtractQuickReplyResult>(
+    '/channel/quick-reply/ai-extract',
+    data,
+  );

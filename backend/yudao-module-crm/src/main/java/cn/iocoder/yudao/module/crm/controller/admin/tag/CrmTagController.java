@@ -33,7 +33,7 @@ public class CrmTagController {
 
     @PostMapping("/create")
     @Operation(summary = "创建CRM 标签")
-    @PreAuthorize("@ss.hasPermission('crm:tag:create')")
+    @PreAuthorize("@ss.hasAnyPermissions('crm:tag:create', 'crm:customer:create', 'crm:customer:update')")
     public CommonResult<Long> create(@Valid @RequestBody CrmTagSaveReqVO reqVO) {
         CrmTagDO obj = BeanUtils.toBean(reqVO, CrmTagDO.class).setId(null);
         normalize(obj);
@@ -76,7 +76,7 @@ public class CrmTagController {
 
     @GetMapping("/list")
     @Operation(summary = "获得CRM 标签列表，前端按 parentId 组装成树")
-    @PreAuthorize("@ss.hasPermission('crm:tag:query')")
+    @PreAuthorize("@ss.hasAnyPermissions('crm:tag:query', 'crm:customer:query')")
     public CommonResult<List<CrmTagRespVO>> list() {
         return success(BeanUtils.toBean(mapper.selectListOrdered(), CrmTagRespVO.class));
     }

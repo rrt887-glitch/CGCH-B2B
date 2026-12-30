@@ -96,6 +96,10 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
     @Resource
     private cn.iocoder.yudao.module.crm.dal.mysql.followup.CrmFollowUpRecordMapper followUpRecordMapper;
     @Resource
+    private cn.iocoder.yudao.module.crm.dal.mysql.tag.CrmTagMapper crmTagMapper;
+    @Resource
+    private cn.iocoder.yudao.module.crm.dal.mysql.nature.CrmCustomerNatureMapper crmCustomerNatureMapper;
+    @Resource
     private cn.iocoder.yudao.module.crm.service.demandproduct.CrmDemandProductService demandProductService;
 
     @Override
@@ -189,6 +193,11 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
             customerMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<CrmCustomerDO>()
                     .eq(CrmCustomerDO::getId, updateReqVO.getId())
                     .set(CrmCustomerDO::getLevel, null));
+        }
+        if (oldCustomer.getNatureId() != null && updateReqVO.getNatureId() == null) {
+            customerMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<CrmCustomerDO>()
+                    .eq(CrmCustomerDO::getId, updateReqVO.getId())
+                    .set(CrmCustomerDO::getNatureId, null));
         }
 
         // 3. 记录操作日志上下文
@@ -698,6 +707,20 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
                     if (CollUtil.isNotEmpty(prodIds)) {
                         customer.setDemandProductIds(prodIds);
                         customer.setDemandProduct(demandProductService.formatDisplayNames(prodIds));
+                    }
+                }
+                // Excel 导入「客户标签」：按逗号分隔，已有自动匹配，未创建自动新增（全员共享）
+                if (StrUtil.isNotBlank(importCustomer.getTagNames())) {
+                    List<Long> resolvedTagIds = resolveOrCreateTagIds(importCustomer.getTagNames());
+                    if (CollUtil.isNotEmpty(resolvedTagIds)) {
+                        customer.setTagIds(resolvedTagIds);
+                    }
+                }
+                // Excel 导入「客户性质」：单选，已有自动匹配，未创建自动新增（全员共享）
+                if (StrUtil.isNotBlank(importCustomer.getNatureName())) {
+                    Long resolvedNatureId = resolveOrCreateNatureId(importCustomer.getNatureName());
+                    if (resolvedNatureId != null) {
+                        customer.setNatureId(resolvedNatureId);
                     }
                 }
                 if (StrUtil.isNotBlank(importCustomer.getContactLastContent())) {
@@ -1382,6 +1405,72 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
         if (lockCount >= maxCount) {
             throw exception(CUSTOMER_LOCK_EXCEED_LIMIT);
         }
+    }
+
+    private static final String[] DEFAULT_PALETTE = {
+            "#0071E3", "#34C759", "#FF9500", "#AF52DE", "#5856D6", "#0D9488", "#FF2D55", "#FF3B30"
+    };
+
+    /** Excel 导入「客户标签」解析：逗号/中文逗号分隔，已有匹配，未创建自动新增 */
+    private List<Long> resolveOrCreateTagIds(String raw) {
+        if (StrUtil.isBlank(raw)) {
+            return List.of();
+        }
+        String[] parts = raw.split("[,，]+");
+        List<cn.iocoder.yudao.module.crm.dal.dataobject.tag.CrmTagDO> existing = crmTagMapper.selectListOrdered();
+        Map<String, Long> byName = new HashMap<>();
+        for (cn.iocoder.yudao.module.crm.dal.dataobject.tag.CrmTagDO t : existing) {
+            if (StrUtil.isNotBlank(t.getName())) {
+                byName.putIfAbsent(t.getName().trim().toLowerCase(Locale.ROOT), t.getId());
+            }
+        }
+        List<Long> ids = new ArrayList<>();
+        for (String p : parts) {
+            String name = StrUtil.maxLength(StrUtil.trim(p), 100);
+            if (StrUtil.isBlank(name)) {
+                continue;
+            }
+            String key = name.toLowerCase(Locale.ROOT);
+            Long id = byName.get(key);
+            if (id == null) {
+                cn.iocoder.yudao.module.crm.dal.dataobject.tag.CrmTagDO created =
+                        cn.iocoder.yudao.module.crm.dal.dataobject.tag.CrmTagDO.builder()
+                                .name(name)
+                                .parentId(cn.iocoder.yudao.module.crm.dal.dataobject.tag.CrmTagDO.PARENT_ID_ROOT)
+                                .color(DEFAULT_PALETTE[Math.abs(name.hashCode()) % DEFAULT_PALETTE.length])
+                                .sort(0)
+                                .build();
+                crmTagMapper.insert(created);
+                id = created.getId();
+                byName.put(key, id);
+            }
+            if (id != null && !ids.contains(id)) {
+                ids.add(id);
+            }
+        }
+        return ids;
+    }
+
+    /** Excel 导入「客户性质」解析：单选，已有匹配，未创建自动新增 */
+    private Long resolveOrCreateNatureId(String raw) {
+        String name = StrUtil.maxLength(StrUtil.trim(raw), 100);
+        if (StrUtil.isBlank(name)) {
+            return null;
+        }
+        List<cn.iocoder.yudao.module.crm.dal.dataobject.nature.CrmCustomerNatureDO> existing = crmCustomerNatureMapper.selectListOrdered();
+        for (cn.iocoder.yudao.module.crm.dal.dataobject.nature.CrmCustomerNatureDO n : existing) {
+            if (n.getName() != null && n.getName().trim().equalsIgnoreCase(name)) {
+                return n.getId();
+            }
+        }
+        cn.iocoder.yudao.module.crm.dal.dataobject.nature.CrmCustomerNatureDO created =
+                cn.iocoder.yudao.module.crm.dal.dataobject.nature.CrmCustomerNatureDO.builder()
+                        .name(name)
+                        .color(DEFAULT_PALETTE[Math.abs(name.hashCode()) % DEFAULT_PALETTE.length])
+                        .sort(0)
+                        .build();
+        crmCustomerNatureMapper.insert(created);
+        return created.getId();
     }
 
     /**

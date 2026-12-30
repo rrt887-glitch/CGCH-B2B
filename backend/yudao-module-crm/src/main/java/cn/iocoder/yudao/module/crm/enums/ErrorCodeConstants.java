@@ -128,4 +128,8 @@ public interface ErrorCodeConstants {
     ErrorCode CUSTOMER_GROUP_PARENT_ERROR = new ErrorCode(1_020_101_003, "不能把自己设为父级分组");
     ErrorCode CUSTOMER_GROUP_NAME_DUPLICATE = new ErrorCode(1_020_101_004, "同一层级下已存在同名分组");
 
+    // ========== CGCH 客户性质 1-020-102-000 ==========
+    ErrorCode CUSTOMER_NATURE_NOT_EXISTS = new ErrorCode(1_020_102_000, "客户性质不存在");
+    ErrorCode CUSTOMER_NATURE_NAME_DUPLICATE = new ErrorCode(1_020_102_001, "已存在同名客户性质");
+
 }

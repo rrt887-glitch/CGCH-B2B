@@ -93,6 +93,9 @@ public class CrmCustomerPageReqVO extends PageParam {
     @Schema(description = "标签编号", example = "1")
     private Long tagId;
 
+    @Schema(description = "客户性质编号", example = "1")
+    private Long natureId;
+
     @Schema(description = "是否特别关注", example = "true")
     private Boolean starred;
 

@@ -64,6 +64,10 @@ public class CrmCustomerController {
     private AdminUserApi adminUserApi;
     @Resource
     private cn.iocoder.yudao.module.crm.dal.mysql.followup.CrmFollowUpRecordMapper followUpRecordMapper;
+    @Resource
+    private cn.iocoder.yudao.module.crm.dal.mysql.tag.CrmTagMapper crmTagMapper;
+    @Resource
+    private cn.iocoder.yudao.module.crm.dal.mysql.nature.CrmCustomerNatureMapper crmCustomerNatureMapper;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private cn.iocoder.yudao.module.crm.service.customer.CrmCustomerLatestMessageProvider latestMessageProvider;
 
@@ -380,15 +384,36 @@ public class CrmCustomerController {
         pageVO.setPageSize(PAGE_SIZE_NONE); // 不分页
         List<CrmCustomerDO> list = customerService.getCustomerPage(pageVO, getLoginUserId()).getList();
         List<CrmCustomerRespVO> details = buildCustomerDetailList(list);
-        List<CrmCustomerImportExcelVO> exportRows = BeanUtils.toBean(details, CrmCustomerImportExcelVO.class);
-        // 导出与导入模板严格对齐的 20 列标准 Excel（含字典下拉）
+        Map<Long, String> tagNameMap = crmTagMapper.selectListOrdered().stream()
+                .collect(java.util.stream.Collectors.toMap(
+                        cn.iocoder.yudao.module.crm.dal.dataobject.tag.CrmTagDO::getId,
+                        cn.iocoder.yudao.module.crm.dal.dataobject.tag.CrmTagDO::getName, (a, b) -> a));
+        Map<Long, String> natureNameMap = crmCustomerNatureMapper.selectListOrdered().stream()
+                .collect(java.util.stream.Collectors.toMap(
+                        cn.iocoder.yudao.module.crm.dal.dataobject.nature.CrmCustomerNatureDO::getId,
+                        cn.iocoder.yudao.module.crm.dal.dataobject.nature.CrmCustomerNatureDO::getName, (a, b) -> a));
+        List<CrmCustomerImportExcelVO> exportRows = new java.util.ArrayList<>(details.size());
+        for (CrmCustomerRespVO d : details) {
+            CrmCustomerImportExcelVO row = BeanUtils.toBean(d, CrmCustomerImportExcelVO.class);
+            if (CollUtil.isNotEmpty(d.getTagIds())) {
+                row.setTagNames(d.getTagIds().stream()
+                        .map(tagNameMap::get)
+                        .filter(cn.hutool.core.util.StrUtil::isNotBlank)
+                        .collect(java.util.stream.Collectors.joining(",")));
+            }
+            if (d.getNatureId() != null) {
+                row.setNatureName(natureNameMap.get(d.getNatureId()));
+            }
+            exportRows.add(row);
+        }
+        // 导出与导入模板严格对齐的标准 Excel（含客户标签、客户性质与字典下拉）
         ExcelUtils.write(response, "客户列表.xlsx", "客户列表", CrmCustomerImportExcelVO.class, exportRows);
     }
 
     @GetMapping("/get-import-template")
     @Operation(summary = "获得导入客户模板")
     public void importTemplate(HttpServletResponse response) throws IOException {
-        // 手动创建外贸示例行（与标准 20 列模板完全一致，可直接删除示例后填入真实客户）
+        // 手动创建外贸示例行（与标准模板完全一致，可直接删除示例后填入真实客户）
         List<CrmCustomerImportExcelVO> list = singletonList(
                 CrmCustomerImportExcelVO.builder()
                         .name("John Smith（示例，导入前可删除）")
@@ -411,6 +436,8 @@ public class CrmCustomerController {
                         .countryCode("US")
                         .website("https://acme-trading.example")
                         .whatsapp("+14155550100")
+                        .tagNames("重点跟进,欧美大客")
+                        .natureName("批发商")
                         .build()
         );
         // 输出

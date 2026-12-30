@@ -27,6 +27,7 @@ import AiHealthBanner, {
 
 import {
   computed,
+  defineComponent,
   nextTick,
   onBeforeUnmount,
   onActivated,
@@ -39,6 +40,7 @@ import {
 } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
+import { useAccess } from '@vben/access';
 import { Page } from '@vben/common-ui';
 import { IconifyIcon } from '@vben/icons';
 import { useUserStore } from '@vben/stores';
@@ -68,6 +70,8 @@ import {
 import { getSimpleUserList } from '#/api/system/user';
 import OutreachDetailPanel from '#/components/cgch/OutreachDetailPanel.vue';
 import {
+  deleteQuickReply,
+  deleteQuickReplyCategory,
   getQuickReplies,
   getQuickReplyCategories,
   markQuickReplyUsed,
@@ -87,6 +91,7 @@ import { followUpSummaryText } from './follow-up';
 import { conversationEmptyDescription } from './list-empty';
 import { aiToggleBlockedMessage } from './suppression';
 import ImMemoryPanel from './im-memory-panel.vue';
+import ImScriptLibraryModal from './ImScriptLibraryModal.vue';
 import { requestClient } from '#/api/request';
 import {
   levelLabel,
@@ -634,9 +639,19 @@ function schedulePoll() {
 }
 onActivated(() => {
   viewActive.value = true;
-  // 切回来先静默刷新一次（缓存期间可能错过推送）
+  // 切回来先静默刷新一次（缓存期间可能错过推送或变更了 AI 接待开关/话术库）
   void loadConversations(true);
   void refreshCurrent();
+  void loadScriptCategories();
+  void loadQuick();
+  if (current.value?.id) {
+    const cid = current.value.id;
+    void getPendingDraft('whatsapp', cid)
+      .then((d) => {
+        if (current.value?.id === cid) aiDraft.value = d ?? undefined;
+      })
+      .catch(() => {});
+  }
 });
 onDeactivated(() => {
   viewActive.value = false;
@@ -933,6 +948,7 @@ interface PanelCustomer {
   email?: string;
   mobile?: string;
   whatsapp?: string;
+  demandProduct?: string;
   remark?: string;
   ownerUserId?: number;
   contactNextTime?: number | string;
@@ -1577,6 +1593,18 @@ function onMenu(key: string) {
 
 // ===== 话术库与右侧栏（客户资料 / 话术库 / AI 记忆） =====
 const inspectorTab = ref<'memory' | 'profile' | 'scripts'>('profile');
+const ScriptDropdownVNodes = defineComponent({
+  props: { vnodes: { type: Object, required: true } },
+  render() {
+    return this.vnodes;
+  },
+});
+
+const { hasAccessByCodes: hasImAccess } = useAccess();
+const canManageEnterpriseScripts = computed(() =>
+  hasImAccess(['channel:quick-reply:manage']),
+);
+const scriptModalRef = ref<InstanceType<typeof ImScriptLibraryModal>>();
 const memoryPanelRef = ref<InstanceType<typeof ImMemoryPanel>>();
 const quickOpen = ref(false);
 const quickLoading = ref(false);
@@ -1670,7 +1698,102 @@ function resolveCustomerSalutation(): string {
 }
 
 function quickBody(q: QuickReplyApi.Item) {
-  return renderScriptContent(q.content, resolveCustomerSalutation());
+  let out = renderScriptContent(q.content, resolveCustomerSalutation());
+  const comp = cleanText(customer.value?.companyName || '');
+  const prod = cleanText(customer.value?.demandProduct || '');
+  if (comp) out = out.replace(/\{company\}/gi, comp);
+  if (prod) out = out.replace(/\{product\}/gi, prod);
+  return out;
+}
+
+function canEditScript(q: QuickReplyApi.Item) {
+  return q.scope === 'personal' || canManageEnterpriseScripts.value;
+}
+
+function currentDefaultScriptCategoryId(): number | undefined {
+  return typeof scriptCatFilter.value === 'number'
+    ? scriptCatFilter.value
+    : undefined;
+}
+
+async function reloadScriptLibrary() {
+  await Promise.all([loadScriptCategories(), loadQuick()]);
+}
+
+async function copyQuickContent(q: QuickReplyApi.Item) {
+  const txt = quickBody(q);
+  try {
+    await navigator.clipboard.writeText(txt);
+    message.success('已复制话术正文');
+  } catch {
+    message.warning('复制失败，请点击编辑手动复制');
+  }
+}
+
+function handleDeleteQuick(q: QuickReplyApi.Item) {
+  if (!q.id) return;
+  Modal.confirm({
+    title: `确定删除话术「${q.title}」吗？`,
+    okText: '删除',
+    okType: 'danger',
+    cancelText: '取消',
+    onOk: async () => {
+      await deleteQuickReply(q.id!);
+      message.success('已删除话术');
+      await reloadScriptLibrary();
+    },
+  });
+}
+
+function handleDeleteScriptCategory(cat: QuickReplyApi.Category) {
+  if (!cat.id) return;
+  Modal.confirm({
+    title: `确定删除分类「${cat.name}」吗？`,
+    content: '删除后该分类下的已有话术会保留并归入未分类，不会丢失。',
+    okText: '删除',
+    okType: 'danger',
+    cancelText: '取消',
+    onOk: async () => {
+      await deleteQuickReplyCategory(cat.id!);
+      if (scriptCatFilter.value === cat.id) scriptCatFilter.value = 'all';
+      message.success('已删除分类');
+      await reloadScriptLibrary();
+    },
+  });
+}
+
+async function openSaveMessageToScript(m: ChannelWaApi.Message) {
+  const bodyText = msgCopyText(m).trim();
+  const attachments: QuickReplyApi.Attachment[] = [];
+  if (m.fileUrl) {
+    attachments.push({
+      name: m.fileName || `${m.type || 'file'}`,
+      url: m.fileUrl,
+      mimeType: m.mimeType || 'application/octet-stream',
+    });
+  }
+  if (!bodyText && attachments.length === 0) {
+    message.warning('这条消息没有可保存的文字或附件');
+    return;
+  }
+  // 截取附近 4 条聊天上下文帮助 AI 推荐最贴切的话术分类
+  const recentCtx = messages.value
+    .slice(-6)
+    .map((x) => `${x.direction === 2 ? '我方' : '客户'}：${msgCopyText(x)}`)
+    .filter((s) => s.length > 4)
+    .join('\n');
+  if (!scriptCategories.value.length) {
+    await loadScriptCategories();
+  }
+  void scriptModalRef.value?.openCollectFromMessage({
+    text: bodyText,
+    attachments,
+    context: recentCtx,
+    customerName: resolveCustomerSalutation(),
+    companyName: cleanText(customer.value?.companyName || ''),
+    productName: cleanText(customer.value?.demandProduct || ''),
+    defaultCategoryId: currentDefaultScriptCategoryId(),
+  });
 }
 
 function mergePendingAttachments(incoming: PendingComposeAttachment[]) {
@@ -3824,6 +3947,15 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                       <IconifyIcon icon="lucide:forward" class="size-3" />
                       <span>转发</span>
                     </button>
+                    <button
+                      type="button"
+                      class="im-msg-action"
+                      title="收藏优质回复到话术库（AI 自动提炼标题、分类与变量）"
+                      @click="openSaveMessageToScript(it.m)"
+                    >
+                      <IconifyIcon icon="lucide:star" class="size-3 text-[#FF9500]" />
+                      <span>加入话术库</span>
+                    </button>
                   </div>
                   <div
                     class="cg-bubble im-bubble max-w-[72%] px-4 py-2.5 text-[14px] leading-[22px]"
@@ -4794,16 +4926,90 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
           ref="memoryPanelRef"
         />
 
-        <!-- 右侧栏 Tab 2：话术库面板（按分类筛选 + 搜索 + 预览正文与附件 + 一键带入输入框） -->
+        <!-- 右侧栏 Tab 2：话术库面板（快捷建分类/加话术 + 分类重命名删除 + 卡片操作菜单 + 插入话术） -->
         <template v-else-if="inspectorTab === 'scripts'">
           <div class="flex flex-col gap-2">
+            <div class="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                class="inline-flex cursor-pointer items-center justify-center gap-1 rounded-lg border border-black/10 bg-white px-2 py-1.5 text-[11.5px] font-semibold text-[#1D1D1F] transition hover:border-[#0071E3]/40 hover:text-[#0071E3]"
+                @click="scriptModalRef?.openCreateCategory()"
+              >
+                <IconifyIcon icon="lucide:folder-plus" class="size-3.5" />
+                <span>+ 新建分类</span>
+              </button>
+              <button
+                type="button"
+                class="inline-flex cursor-pointer items-center justify-center gap-1 rounded-lg border-0 bg-[#0071E3] px-2 py-1.5 text-[11.5px] font-semibold text-white transition hover:bg-[#0062CC]"
+                @click="scriptModalRef?.openCreateItem(currentDefaultScriptCategoryId())"
+              >
+                <IconifyIcon icon="lucide:plus" class="size-3.5" />
+                <span>+ 添加话术</span>
+              </button>
+            </div>
+
             <div class="text-[11.5px] font-semibold text-[#6E6E73]">选择分类</div>
             <Select
               v-model:value="scriptCatFilter"
               size="small"
               class="w-full"
               :options="scriptCatOptions"
-            />
+            >
+              <template #option="{ value, label }">
+                <div class="group flex items-center justify-between gap-1">
+                  <span class="min-w-0 flex-1 truncate">{{ label }}</span>
+                  <span
+                    v-if="typeof value === 'number'"
+                    class="hidden shrink-0 items-center gap-1 group-hover:inline-flex"
+                    @click.stop
+                    @mousedown.stop.prevent
+                  >
+                    <button
+                      type="button"
+                      class="cursor-pointer border-0 bg-transparent p-0.5 text-[#6E6E73] hover:text-[#0071E3]"
+                      title="重命名分类"
+                      @click.stop="
+                        (() => {
+                          const cat = scriptCategories.find((c) => c.id === value);
+                          if (cat) scriptModalRef?.openRenameCategory(cat);
+                        })()
+                      "
+                    >
+                      <IconifyIcon icon="lucide:pencil" class="size-3" />
+                    </button>
+                    <button
+                      type="button"
+                      class="cursor-pointer border-0 bg-transparent p-0.5 text-[#6E6E73] hover:text-[#FF3B30]"
+                      title="删除分类"
+                      @click.stop="
+                        (() => {
+                          const cat = scriptCategories.find((c) => c.id === value);
+                          if (cat) handleDeleteScriptCategory(cat);
+                        })()
+                      "
+                    >
+                      <IconifyIcon icon="lucide:trash-2" class="size-3" />
+                    </button>
+                  </span>
+                </div>
+              </template>
+              <template #dropdownRender="{ menuNode: menu }">
+                <ScriptDropdownVNodes :vnodes="menu" />
+                <div
+                  class="mt-1 border-t border-black/[0.06] px-2 pb-1 pt-1.5"
+                  @mousedown.prevent
+                >
+                  <button
+                    type="button"
+                    class="flex w-full cursor-pointer items-center gap-1 rounded border-0 bg-transparent px-1 py-1 text-left text-xs font-medium text-[#0071E3] hover:bg-[#F0F7FF]"
+                    @click="scriptModalRef?.openCreateCategory()"
+                  >
+                    <IconifyIcon icon="lucide:plus" class="size-3.5" />
+                    <span>新建分类</span>
+                  </button>
+                </div>
+              </template>
+            </Select>
             <InputSearch
               v-model:value="quickKeyword"
               allow-clear
@@ -4822,15 +5028,11 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
               >
                 <Button
                   size="small"
-                  type="link"
-                  @click="
-                    router.push({
-                      path: '/v3/settings',
-                      query: { tab: 'quickReplies' },
-                    })
-                  "
+                  type="primary"
+                  ghost
+                  @click="scriptModalRef?.openCreateItem(currentDefaultScriptCategoryId())"
                 >
-                  去设置管理话术库 ›
+                  + 添加第一条话术
                 </Button>
               </Empty>
 
@@ -4843,13 +5045,56 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                   <div class="min-w-0 flex-1 text-[13.5px] font-bold text-[#1D1D1F]">
                     {{ q.title }}
                   </div>
-                  <Tag
-                    v-if="q.scope === 'personal'"
-                    class="m-0 shrink-0"
-                    color="default"
-                  >
-                    个人
-                  </Tag>
+                  <div class="flex shrink-0 items-center gap-1">
+                    <Tag
+                      v-if="q.scope === 'personal'"
+                      class="m-0"
+                      color="default"
+                    >
+                      个人
+                    </Tag>
+                    <Dropdown :trigger="['click']" placement="bottomRight">
+                      <button
+                        type="button"
+                        class="grid size-6 cursor-pointer place-items-center rounded-md border-0 bg-transparent text-[#86868B] hover:bg-black/[0.06] hover:text-[#1D1D1F]"
+                        title="更多操作"
+                      >
+                        <IconifyIcon icon="lucide:more-horizontal" class="size-3.5" />
+                      </button>
+                      <template #overlay>
+                        <Menu>
+                          <MenuItem
+                            v-if="canEditScript(q)"
+                            key="edit"
+                            @click="scriptModalRef?.openEditItem(q)"
+                          >
+                            编辑话术
+                          </MenuItem>
+                          <MenuItem
+                            v-if="canEditScript(q)"
+                            key="move"
+                            @click="scriptModalRef?.openMoveCategory(q)"
+                          >
+                            修改所属分类
+                          </MenuItem>
+                          <MenuItem
+                            key="copy"
+                            @click="copyQuickContent(q)"
+                          >
+                            复制话术
+                          </MenuItem>
+                          <MenuItem
+                            v-if="canEditScript(q)"
+                            key="delete"
+                            danger
+                            @click="handleDeleteQuick(q)"
+                          >
+                            删除话术
+                          </MenuItem>
+                        </Menu>
+                      </template>
+                    </Dropdown>
+                  </div>
                 </div>
 
                 <div class="line-clamp-4 whitespace-pre-wrap text-[12.5px] leading-[19px] text-[#515154]">
@@ -5883,6 +6128,12 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
         </div>
       </div>
     </Modal>
+
+    <ImScriptLibraryModal
+      ref="scriptModalRef"
+      :categories="scriptCategories"
+      @saved="reloadScriptLibrary"
+    />
   </Page>
 </template>
 

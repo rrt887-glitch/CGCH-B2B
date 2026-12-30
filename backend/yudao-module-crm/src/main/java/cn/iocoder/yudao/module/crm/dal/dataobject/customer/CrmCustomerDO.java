@@ -169,6 +169,10 @@ public class CrmCustomerDO extends BaseDO {
     @TableField(typeHandler = LongListTypeHandler.class)
     private List<Long> tagIds;
     /**
+     * 客户性质编号（单选，关联 crm_customer_nature）
+     */
+    private Long natureId;
+    /**
      * 是否由 AI 数字员工托管接待
      */
     private Boolean aiHosted;

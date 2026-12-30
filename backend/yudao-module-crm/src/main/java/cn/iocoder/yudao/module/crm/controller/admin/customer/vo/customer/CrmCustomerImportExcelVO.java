@@ -89,4 +89,10 @@ public class CrmCustomerImportExcelVO {
     @ExcelProperty("WhatsApp")
     private String whatsapp;
 
+    @ExcelProperty("客户标签")
+    private String tagNames;
+
+    @ExcelProperty("客户性质")
+    private String natureName;
+
 }

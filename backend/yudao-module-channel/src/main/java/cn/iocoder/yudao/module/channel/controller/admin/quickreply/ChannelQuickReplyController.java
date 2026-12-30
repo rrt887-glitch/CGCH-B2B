@@ -103,4 +103,19 @@ public class ChannelQuickReplyController {
         return success(true);
     }
 
+    public record AiExtractReq(String text, String context, String customerName, String companyName, String productName) {
+    }
+
+    @PostMapping("/ai-extract")
+    @Operation(summary = "聊天消息一键加入话术库：AI 自动提炼标题、推荐已有分类并替换通用变量")
+    @PreAuthorize("@ss.hasAnyPermissions('channel:wa-message:send', 'channel:mail-message:send', 'channel:quick-reply:manage')")
+    public CommonResult<Map<String, Object>> aiExtract(@RequestBody AiExtractReq req) {
+        return success(channelQuickReplyService.aiExtractFromMessage(
+                req == null ? null : req.text(),
+                req == null ? null : req.context(),
+                req == null ? null : req.customerName(),
+                req == null ? null : req.companyName(),
+                req == null ? null : req.productName()));
+    }
+
 }

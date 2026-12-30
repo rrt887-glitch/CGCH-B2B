@@ -91,6 +91,7 @@ public interface CrmCustomerMapper extends BaseMapperX<CrmCustomerDO> {
                 .likeIfPresent(CrmCustomerDO::getFormSource, pageReqVO.getFormSource())
                 .betweenIfPresent(CrmCustomerDO::getCreateTime, pageReqVO.getCreateTime())
                 .eqIfPresent(CrmCustomerDO::getGroupId, pageReqVO.getGroupId())
+                .eqIfPresent(CrmCustomerDO::getNatureId, pageReqVO.getNatureId())
                 .eqIfPresent(CrmCustomerDO::getAiHosted, pageReqVO.getAiHosted())
                 .eqIfPresent(CrmCustomerDO::getStarred, pageReqVO.getStarred())
                 .eqIfPresent(CrmCustomerDO::getStage, pageReqVO.getStage())

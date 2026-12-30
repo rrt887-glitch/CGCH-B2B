@@ -31,9 +31,13 @@ import {
   setRoutingRuleEnabled,
 } from '#/api/channel/routing';
 import {
+  createCustomerNature,
   createTreeNode,
+  deleteCustomerNature,
   deleteTreeNode,
+  getCustomerNatureList,
   getTagList,
+  updateCustomerNature,
   updateTreeNode,
 } from '#/api/crm/cgch';
 import { getSimpleUserList, getUserList } from '#/api/system/user';
@@ -49,10 +53,11 @@ const PoolConfig = defineAsyncComponent(
 );
 
 const emit = defineEmits<{
+  'natures-changed': [];
   'tags-changed': [];
 }>();
 
-const activeTab = ref<'pool' | 'routing' | 'tags'>('routing');
+const activeTab = ref<'natures' | 'pool' | 'routing' | 'tags'>('routing');
 
 // ==================== 1. 询盘自动分流规则 ====================
 const routingLoading = ref(false);
@@ -255,14 +260,6 @@ const PRESET_COLORS = [
   '#FF2D55',
 ];
 
-const QUICK_SUGGESTIONS = [
-  { name: '欧美KA大客', color: '#0071E3' },
-  { name: 'OEM定制意向', color: '#AF52DE' },
-  { name: '广交会名片', color: '#FF9500' },
-  { name: '终端品牌商', color: '#34C759' },
-  { name: '价格敏感', color: '#FF3B30' },
-];
-
 const tagLoading = ref(false);
 const tags = ref<CgchCrmApi.TreeNode[]>([]);
 const newName = ref('');
@@ -271,11 +268,70 @@ const creating = ref(false);
 
 const editOpen = ref(false);
 const editSaving = ref(false);
-const editForm = reactive<{ color: string; id?: number; name: string }>({
+const editForm = reactive<{ color: string; id?: number; kind: 'nature' | 'tag'; name: string }>({
   id: undefined,
+  kind: 'tag',
   name: '',
   color: PRESET_COLORS[0]!,
 });
+
+// ==================== 3. 客户性质（企业自定义单选） ====================
+const natureLoading = ref(false);
+const natures = ref<CgchCrmApi.CustomerNature[]>([]);
+const newNatureName = ref('');
+const newNatureColor = ref(PRESET_COLORS[0]!);
+const creatingNature = ref(false);
+
+async function loadNatures() {
+  natureLoading.value = true;
+  try {
+    natures.value = (await getCustomerNatureList()) || [];
+  } finally {
+    natureLoading.value = false;
+  }
+}
+
+async function handleQuickAddNature() {
+  const name = newNatureName.value.trim();
+  if (!name) {
+    message.warning('请输入客户性质名称');
+    return;
+  }
+  if (natures.value.some((n) => n.name === name)) {
+    message.info(`客户性质「${name}」已存在`);
+    return;
+  }
+  creatingNature.value = true;
+  try {
+    await createCustomerNature({
+      name,
+      color: newNatureColor.value,
+      sort: 0,
+    });
+    newNatureName.value = '';
+    message.success(`已添加客户性质「${name}」`);
+    await loadNatures();
+    emit('natures-changed');
+  } finally {
+    creatingNature.value = false;
+  }
+}
+
+function openEditNature(n: CgchCrmApi.CustomerNature) {
+  editForm.kind = 'nature';
+  editForm.id = n.id;
+  editForm.name = n.name;
+  editForm.color = n.color || PRESET_COLORS[0]!;
+  editOpen.value = true;
+}
+
+async function handleRemoveNature(id?: number) {
+  if (!id) return;
+  await deleteCustomerNature(id);
+  message.success('已删除客户性质');
+  await loadNatures();
+  emit('natures-changed');
+}
 
 async function loadTags() {
   tagLoading.value = true;
@@ -315,6 +371,7 @@ async function handleQuickAdd(nameInput?: string, colorInput?: string) {
 }
 
 function openEdit(t: CgchCrmApi.TreeNode) {
+  editForm.kind = 'tag';
   editForm.id = t.id;
   editForm.name = t.name;
   editForm.color = t.color || PRESET_COLORS[0]!;
@@ -325,17 +382,30 @@ async function handleSaveEdit() {
   if (!editForm.id || !editForm.name.trim()) return;
   editSaving.value = true;
   try {
-    await updateTreeNode('tag', {
-      id: editForm.id,
-      name: editForm.name.trim(),
-      color: editForm.color,
-      parentId: 0,
-      sort: 0,
-    });
-    editOpen.value = false;
-    message.success('标签已更新');
-    await loadTags();
-    emit('tags-changed');
+    if (editForm.kind === 'nature') {
+      await updateCustomerNature({
+        id: editForm.id,
+        name: editForm.name.trim(),
+        color: editForm.color,
+        sort: 0,
+      });
+      editOpen.value = false;
+      message.success('客户性质已更新');
+      await loadNatures();
+      emit('natures-changed');
+    } else {
+      await updateTreeNode('tag', {
+        id: editForm.id,
+        name: editForm.name.trim(),
+        color: editForm.color,
+        parentId: 0,
+        sort: 0,
+      });
+      editOpen.value = false;
+      message.success('标签已更新');
+      await loadTags();
+      emit('tags-changed');
+    }
   } finally {
     editSaving.value = false;
   }
@@ -352,6 +422,7 @@ async function handleRemove(id?: number) {
 onMounted(() => {
   void loadRouting();
   void loadTags();
+  void loadNatures();
 });
 </script>
 
@@ -375,7 +446,16 @@ onMounted(() => {
         @click="activeTab = 'tags'"
       >
         <IconifyIcon icon="lucide:tags" class="size-3.5" />
-        <span>彩色客户标签 ({{ tags.length }})</span>
+        <span>客户标签 ({{ tags.length }})</span>
+      </button>
+      <button
+        type="button"
+        class="set-seg-btn"
+        :class="{ on: activeTab === 'natures' }"
+        @click="activeTab = 'natures'"
+      >
+        <IconifyIcon icon="lucide:building-2" class="size-3.5" />
+        <span>客户性质 ({{ natures.length }})</span>
       </button>
       <button
         type="button"
@@ -624,7 +704,7 @@ onMounted(() => {
       </Spin>
     </section>
 
-    <!-- ==================== 2. 极简彩色客户标签墙 ==================== -->
+    <!-- ==================== 2. 客户标签 ==================== -->
     <section v-else-if="activeTab === 'tags'" class="set-section">
       <div class="mb-3 flex items-center justify-between gap-2">
         <div class="flex items-center gap-2.5">
@@ -633,10 +713,10 @@ onMounted(() => {
           </span>
           <div>
             <h4 class="m-0 text-[14.5px] font-bold text-[#1D1D1F]">
-              彩色客户标签
+              客户标签
             </h4>
             <p class="m-0 text-[12px] text-[#6E6E73]">
-              统一替代繁琐的多级分组，在看板、聊天侧栏与全景抽屉中一键筛选客户
+              企业自定义多选标签，一次创建、全员共享，在列表与客户资料中快速标记和筛选
             </p>
           </div>
         </div>
@@ -662,7 +742,7 @@ onMounted(() => {
         <Input
           v-model:value="newName"
           :maxlength="24"
-          placeholder="输入新标签名（如：欧美大客、寄样跟进），按回车即创建…"
+          placeholder="输入新标签名称，按回车即创建…"
           class="flex-1"
           @press-enter="() => handleQuickAdd()"
         />
@@ -677,24 +757,9 @@ onMounted(() => {
         </button>
       </div>
 
-      <div v-if="tags.length < 6" class="mt-2 flex flex-wrap items-center gap-1.5 text-[11.5px]">
-        <span class="text-[#86868B]">外贸常用推荐：</span>
-        <button
-          v-for="sug in QUICK_SUGGESTIONS.filter(
-            (s) => !tags.some((t) => t.name === s.name),
-          )"
-          :key="sug.name"
-          type="button"
-          class="set-sug-chip"
-          @click="handleQuickAdd(sug.name, sug.color)"
-        >
-          + {{ sug.name }}
-        </button>
-      </div>
-
       <Spin :spinning="tagLoading">
         <div v-if="tags.length === 0 && !tagLoading" class="set-empty">
-          暂未创建客户标签，可在上方输入或点击推荐词一键生成
+          暂未创建客户标签，可在上方输入名称自定义添加
         </div>
         <div v-else class="mt-3.5 flex flex-wrap gap-2">
           <div
@@ -734,15 +799,110 @@ onMounted(() => {
       </Spin>
     </section>
 
-    <!-- ==================== 3. 客户公海自动回收规则 ==================== -->
+    <!-- ==================== 3. 客户性质（企业自定义单选） ==================== -->
+    <section v-else-if="activeTab === 'natures'" class="set-section">
+      <div class="mb-3 flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2.5">
+          <span class="set-badge is-blue">
+            <IconifyIcon icon="lucide:building-2" class="size-4" />
+          </span>
+          <div>
+            <h4 class="m-0 text-[14.5px] font-bold text-[#1D1D1F]">
+              客户性质
+            </h4>
+            <p class="m-0 text-[12px] text-[#6E6E73]">
+              企业自定义单选性质（如批发商、品牌商、零售商等），一次创建、全员共享，不影响现有 A/B/C/D 客户分类
+            </p>
+          </div>
+        </div>
+        <span class="rounded-full bg-[#F2F2F7] px-2.5 py-0.5 text-[11.5px] font-semibold text-[#6E6E73]">
+          共 {{ natures.length }} 个
+        </span>
+      </div>
+
+      <div class="set-creator">
+        <div class="flex items-center gap-1.5">
+          <button
+            v-for="c in PRESET_COLORS"
+            :key="c"
+            type="button"
+            class="set-dot-pick"
+            :style="{
+              background: c,
+              boxShadow: newNatureColor === c ? `0 0 0 2px #fff, 0 0 0 3.5px ${c}` : 'none',
+            }"
+            @click="newNatureColor = c"
+          />
+        </div>
+        <Input
+          v-model:value="newNatureName"
+          :maxlength="24"
+          placeholder="输入新客户性质名称，按回车即创建…"
+          class="flex-1"
+          @press-enter="handleQuickAddNature"
+        />
+        <button
+          type="button"
+          class="set-add-btn"
+          :disabled="creatingNature"
+          @click="handleQuickAddNature"
+        >
+          <IconifyIcon icon="lucide:plus" class="size-3.5" />
+          <span>添加性质</span>
+        </button>
+      </div>
+
+      <Spin :spinning="natureLoading">
+        <div v-if="natures.length === 0 && !natureLoading" class="set-empty">
+          暂未创建客户性质，可在上方输入名称自定义添加
+        </div>
+        <div v-else class="mt-3.5 flex flex-wrap gap-2">
+          <div
+            v-for="n in natures"
+            :key="n.id"
+            class="set-tag-pill"
+            :style="{
+              borderColor: `${n.color || '#0071E3'}30`,
+              background: `${n.color || '#0071E3'}10`,
+            }"
+          >
+            <span
+              class="size-2.5 rounded-full"
+              :style="{ background: n.color || '#0071E3' }"
+            />
+            <button
+              type="button"
+              class="set-tag-label"
+              :style="{ color: n.color || '#1D1D1F' }"
+              title="点击修改名称或颜色"
+              @click="openEditNature(n)"
+            >
+              {{ n.name }}
+            </button>
+            <Popconfirm
+              :title="`确定删除客户性质「${n.name}」吗？（已关联客户的性质将置空）`"
+              ok-text="删除"
+              cancel-text="取消"
+              @confirm="handleRemoveNature(n.id)"
+            >
+              <button type="button" class="set-tag-del" title="删除客户性质">
+                <IconifyIcon icon="lucide:x" class="size-3" />
+              </button>
+            </Popconfirm>
+          </div>
+        </div>
+      </Spin>
+    </section>
+
+    <!-- ==================== 4. 客户公海自动回收规则 ==================== -->
     <section v-else class="set-section">
       <PoolConfig />
     </section>
 
-    <!-- 编辑标签弹窗 -->
+    <!-- 编辑标签 / 客户性质弹窗 -->
     <Modal
       v-model:open="editOpen"
-      title="修改客户标签"
+      :title="editForm.kind === 'nature' ? '修改客户性质' : '修改客户标签'"
       :width="380"
       centered
       :confirm-loading="editSaving"
@@ -753,11 +913,13 @@ onMounted(() => {
     >
       <div class="flex flex-col gap-3 py-2">
         <div>
-          <div class="mb-1 text-[12px] font-semibold text-[#3A3A3C]">标签名称</div>
+          <div class="mb-1 text-[12px] font-semibold text-[#3A3A3C]">
+            {{ editForm.kind === 'nature' ? '客户性质名称' : '标签名称' }}
+          </div>
           <Input v-model:value="editForm.name" :maxlength="24" />
         </div>
         <div>
-          <div class="mb-1.5 text-[12px] font-semibold text-[#3A3A3C]">标签色彩</div>
+          <div class="mb-1.5 text-[12px] font-semibold text-[#3A3A3C]">显示色彩</div>
           <div class="flex gap-2">
             <button
               v-for="c in PRESET_COLORS"

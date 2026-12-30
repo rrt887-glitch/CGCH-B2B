@@ -49,6 +49,8 @@ export const COLUMN_WIDTH_MAX = 600;
 /** 全部列定义（默认顺序）：客户/公司固定在左，快捷操作固定在右 */
 export const CUSTOMER_COLUMN_DEFS: CustomerColumnDef[] = [
   { title: '客户 / 公司', key: 'buyer', width: 235, locked: true, fixed: 'left' },
+  { title: '客户标签', key: 'tags', width: 170 },
+  { title: '客户性质', key: 'nature', width: 120 },
   { title: '国家与当地时间', key: 'country', width: 155 },
   { title: '当前阶段', key: 'stage', width: 125 },
   { title: '触达进度', key: 'outreach', width: 155 },

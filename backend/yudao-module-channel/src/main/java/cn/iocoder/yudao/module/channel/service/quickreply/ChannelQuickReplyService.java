@@ -50,6 +50,8 @@ public class ChannelQuickReplyService {
     private ChannelQuickReplyCategoryMapper categoryMapper;
     @Resource
     private SecurityFrameworkService securityFrameworkService;
+    @Resource
+    private cn.iocoder.yudao.module.channel.dal.mysql.ai.ChannelAiConfigMapper channelAiConfigMapper;
 
     // ==================== 话术分类 ====================
 
@@ -242,6 +244,18 @@ public class ChannelQuickReplyService {
         String content = StrUtil.maxLength(req.getContent().trim(), 4000);
         int sort = req.getSort() == null ? 0 : req.getSort();
 
+        // 同归属范围下重复话术标题检测
+        LambdaQueryWrapperX<ChannelQuickReplyDO> dupQ = new LambdaQueryWrapperX<ChannelQuickReplyDO>()
+                .eq(ChannelQuickReplyDO::getScope, scope)
+                .eq(ChannelQuickReplyDO::getTitle, title);
+        if (ChannelQuickReplyDO.SCOPE_PERSONAL.equals(scope)) {
+            dupQ.eq(ChannelQuickReplyDO::getOwnerUserId, userId);
+        }
+        ChannelQuickReplyDO dup = channelQuickReplyMapper.selectOne(dupQ.last("LIMIT 1"));
+        if (dup != null && !Objects.equals(dup.getId(), req.getId())) {
+            throw exception(AI_LLM_FAIL, "话术标题「" + title + "」已存在，请修改标题或直接编辑原话术");
+        }
+
         if (req.getId() == null) {
             ChannelQuickReplyDO r = ChannelQuickReplyDO.builder()
                     .categoryId(categoryId)
@@ -390,6 +404,123 @@ public class ChannelQuickReplyService {
         if (r != null && (ChannelQuickReplyDO.SCOPE_ENTERPRISE.equals(r.getScope()) || Objects.equals(r.getOwnerUserId(), userId))) {
             channelQuickReplyMapper.incrementUse(id);
         }
+    }
+
+    /**
+     * 聊天消息一键加入话术库：AI 自动生成话术标题、推荐已有分类、识别客户姓名/公司/产品并替换为通用变量。
+     * 未配置大模型或超时自动降级为规则提炼，绝不阻塞业务员收藏操作。
+     */
+    public Map<String, Object> aiExtractFromMessage(String text, String context,
+                                                    String customerName, String companyName, String productName) {
+        String raw = StrUtil.trimToEmpty(text);
+        List<ChannelQuickReplyCategoryDO> categories = categoryMapper.selectOrdered();
+
+        // 1. 规则兜底：先准备默认标题与通用变量替换
+        String fallbackTitle = buildFallbackTitle(raw);
+        List<Map<String, String>> fallbackVars = new ArrayList<>();
+        String fallbackContent = replaceKnownVariables(raw, customerName, companyName, productName, fallbackVars);
+        Long fallbackCatId = matchCategoryByKeyword(raw + " " + StrUtil.nullToEmpty(context), categories);
+
+        cn.iocoder.yudao.module.channel.dal.dataobject.ai.ChannelAiConfigDO cfg = channelAiConfigMapper.selectCurrent();
+        if (cfg != null && !StrUtil.hasBlank(cfg.getLlmBaseUrl(), cfg.getLlmApiKey(), cfg.getLlmModel()) && StrUtil.isNotBlank(raw)) {
+            try {
+                String catListStr = categories.isEmpty() ? "（暂无已有分类）"
+                        : categories.stream().map(c -> c.getId() + ":" + c.getName()).reduce((a, b) -> a + "；" + b).orElse("");
+                String sys = "你是外贸 B2B 话术沉淀助手。请根据给定的聊天消息与上下文，返回严格合法的 JSON 对象（不要用 markdown 代码块）：\n"
+                        + "{\"title\": \"4~14字简明中文话术标题\", \"categoryId\": 匹配到的已有分类数字ID或null, "
+                        + "\"replacedContent\": \"保留原话术语言与语气，仅把其中具体客户姓名替换为{name}、客户公司名替换为{company}、具体型号/产品名替换为{product}后的正文\", "
+                        + "\"variables\": [{\"original\": \"被替换原词\", \"placeholder\": \"{name}/{company}/{product}\", \"label\": \"客户姓名/公司名称/产品名称\"}]}";
+                StringBuilder usr = new StringBuilder();
+                usr.append("已有话术分类：").append(catListStr).append("\n");
+                if (StrUtil.isNotBlank(customerName)) usr.append("当前客户姓名：").append(customerName.trim()).append("\n");
+                if (StrUtil.isNotBlank(companyName)) usr.append("当前客户公司：").append(companyName.trim()).append("\n");
+                if (StrUtil.isNotBlank(productName)) usr.append("客户需求产品：").append(productName.trim()).append("\n");
+                if (StrUtil.isNotBlank(context)) usr.append("近期聊天上下文：\n").append(StrUtil.maxLength(context.trim(), 800)).append("\n");
+                usr.append("待收藏的优质消息正文：\n").append(StrUtil.maxLength(raw, 2000));
+
+                cn.iocoder.yudao.module.channel.service.ai.LlmClient.Result res =
+                        cn.iocoder.yudao.module.channel.service.ai.LlmClient.chatJson(
+                                cfg.getLlmBaseUrl(), cfg.getLlmApiKey(), cfg.getLlmModel(),
+                                List.of(cn.iocoder.yudao.module.channel.service.ai.LlmClient.Message.system(sys),
+                                        cn.iocoder.yudao.module.channel.service.ai.LlmClient.Message.user(usr.toString())),
+                                0.2);
+                com.fasterxml.jackson.databind.JsonNode node = JSON.readTree(
+                        res.content().replaceAll("^```(?:json)?\\s*", "").replaceAll("\\s*```$", "").trim());
+                String aiTitle = StrUtil.maxLength(StrUtil.trim(node.path("title").asText("")), 60);
+                String aiContent = StrUtil.trim(node.path("replacedContent").asText(""));
+                Long aiCatId = node.path("categoryId").isNumber() ? node.path("categoryId").asLong() : null;
+                boolean validCat = aiCatId != null && categories.stream().anyMatch(c -> Objects.equals(c.getId(), aiCatId));
+
+                List<Map<String, String>> aiVars = new ArrayList<>();
+                if (node.path("variables").isArray()) {
+                    for (com.fasterxml.jackson.databind.JsonNode v : node.path("variables")) {
+                        String orig = StrUtil.trim(v.path("original").asText(""));
+                        String ph = StrUtil.trim(v.path("placeholder").asText(""));
+                        String lbl = StrUtil.blankToDefault(StrUtil.trim(v.path("label").asText("")), "通用变量");
+                        if (StrUtil.isNotBlank(orig) && StrUtil.isNotBlank(ph)) {
+                            aiVars.add(Map.of("original", orig, "placeholder", ph, "label", lbl));
+                        }
+                    }
+                }
+                Map<String, Object> out = new LinkedHashMap<>();
+                out.put("title", StrUtil.blankToDefault(aiTitle, fallbackTitle));
+                out.put("categoryId", validCat ? aiCatId : fallbackCatId);
+                out.put("replacedContent", StrUtil.blankToDefault(aiContent, fallbackContent));
+                out.put("variables", aiVars.isEmpty() ? fallbackVars : aiVars);
+                return out;
+            } catch (Exception ignored) {
+                // 大模型不可用时静默走规则兜底
+            }
+        }
+
+        Map<String, Object> fallback = new LinkedHashMap<>();
+        fallback.put("title", fallbackTitle);
+        fallback.put("categoryId", fallbackCatId);
+        fallback.put("replacedContent", fallbackContent);
+        fallback.put("variables", fallbackVars);
+        return fallback;
+    }
+
+    private static String buildFallbackTitle(String raw) {
+        if (StrUtil.isBlank(raw)) {
+            return "快捷话术";
+        }
+        String firstLine = raw.split("[\\r\\n。.!?！？]+")[0].trim();
+        return StrUtil.maxLength(StrUtil.blankToDefault(firstLine, "快捷话术"), 20);
+    }
+
+    private static String replaceKnownVariables(String raw, String customerName, String companyName, String productName,
+                                                List<Map<String, String>> outVars) {
+        String out = raw;
+        if (StrUtil.isNotBlank(customerName) && customerName.trim().length() >= 2
+                && StrUtil.containsIgnoreCase(out, customerName.trim())) {
+            out = out.replaceAll("(?i)" + java.util.regex.Pattern.quote(customerName.trim()), "{name}");
+            outVars.add(Map.of("original", customerName.trim(), "placeholder", "{name}", "label", "客户姓名"));
+        }
+        if (StrUtil.isNotBlank(companyName) && companyName.trim().length() >= 2
+                && StrUtil.containsIgnoreCase(out, companyName.trim())) {
+            out = out.replaceAll("(?i)" + java.util.regex.Pattern.quote(companyName.trim()), "{company}");
+            outVars.add(Map.of("original", companyName.trim(), "placeholder", "{company}", "label", "客户公司"));
+        }
+        if (StrUtil.isNotBlank(productName) && productName.trim().length() >= 2
+                && StrUtil.containsIgnoreCase(out, productName.trim())) {
+            out = out.replaceAll("(?i)" + java.util.regex.Pattern.quote(productName.trim()), "{product}");
+            outVars.add(Map.of("original", productName.trim(), "placeholder", "{product}", "label", "需求产品"));
+        }
+        return out;
+    }
+
+    private static Long matchCategoryByKeyword(String text, List<ChannelQuickReplyCategoryDO> categories) {
+        if (StrUtil.isBlank(text) || categories == null || categories.isEmpty()) {
+            return null;
+        }
+        String lower = text.toLowerCase(Locale.ROOT);
+        for (ChannelQuickReplyCategoryDO c : categories) {
+            if (StrUtil.isNotBlank(c.getName()) && lower.contains(c.getName().trim().toLowerCase(Locale.ROOT))) {
+                return c.getId();
+            }
+        }
+        return null;
     }
 
 }

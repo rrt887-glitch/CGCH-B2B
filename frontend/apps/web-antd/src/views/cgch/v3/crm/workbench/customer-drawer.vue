@@ -93,6 +93,7 @@ import {
 import DemandProductSelect, {
   resolveDemandProductNames,
 } from '#/views/cgch/v3/crm/components/DemandProductSelect.vue';
+import TagOrNatureSelect from '#/views/cgch/v3/crm/components/TagOrNatureSelect.vue';
 
 import {
   buildSafeCustomerPayload,
@@ -137,6 +138,7 @@ const props = defineProps<{
   customerId: null | number;
   hasNext?: boolean;
   hasPrev?: boolean;
+  natures?: CgchCrmApi.CustomerNature[];
   open: boolean;
   positionLabel?: string;
   tags?: CgchCrmApi.TreeNode[];
@@ -145,9 +147,11 @@ const props = defineProps<{
 const emit = defineEmits<{
   changed: [];
   'edit-order-modal': [order: Record<string, any>, customer: Record<string, any>];
+  'natures-changed': [];
   next: [];
   'open-order-modal': [customer: Record<string, any>];
   prev: [];
+  'tags-changed': [];
   'update:open': [val: boolean];
 }>();
 
@@ -249,6 +253,7 @@ const profileForm = reactive({
   demandProduct: '',
   formSource: '',
   tagIds: [] as number[],
+  natureId: undefined as number | undefined,
   note: '',
 });
 
@@ -515,6 +520,7 @@ function syncFormsFromDetail(d: Record<string, any>) {
   profileForm.demandProduct = d.demandProduct || '';
   profileForm.formSource = d.formSource || '';
   profileForm.tagIds = Array.isArray(d.tagIds) ? [...d.tagIds] : [];
+  profileForm.natureId = d.natureId ?? undefined;
   profileForm.note = b.note || '';
 }
 
@@ -1117,6 +1123,7 @@ async function handleSaveProfile() {
       demandProduct: displayNames,
       formSource: profileForm.formSource.trim(),
       tagIds: profileForm.tagIds,
+      natureId: profileForm.natureId ?? null,
       remark: nextRemark,
     });
     await updateCustomer(payload as any);
@@ -1135,6 +1142,30 @@ async function handleSaveProfile() {
     emit('changed');
   } finally {
     profileSaving.value = false;
+  }
+}
+
+/** 客户资料页新建/选择标签或客户性质后自动保存并同步列表 */
+async function autoSaveTagsOrNature(kind: 'nature' | 'tag') {
+  if (!detail.value?.id) return;
+  try {
+    if (kind === 'tag') {
+      await updateCustomerTags(
+        detail.value.id,
+        profileForm.tagIds,
+        detail.value.groupId,
+      );
+      detail.value.tagIds = [...profileForm.tagIds];
+    } else {
+      const payload = buildSafeCustomerPayload(detail.value, {
+        natureId: profileForm.natureId ?? null,
+      });
+      await updateCustomer(payload as any);
+      detail.value.natureId = profileForm.natureId ?? null;
+    }
+    emit('changed');
+  } catch {
+    // 失败提示由全局拦截器处理
   }
 }
 
@@ -2494,15 +2525,26 @@ defineExpose({
                     placeholder="如：官网询盘表单 / 广交会"
                   />
                 </div>
-                <div class="col-span-2">
-                  <label class="cd-lbl">客户标签</label>
-                  <Select
-                    v-model:value="profileForm.tagIds"
-                    mode="multiple"
-                    allow-clear
-                    :options="(tags || []).map((t) => ({ label: t.name, value: t.id }))"
-                    placeholder="选择标签"
-                    class="w-full"
+                <div>
+                  <label class="cd-lbl">客户标签（多选）</label>
+                  <TagOrNatureSelect
+                    v-model="profileForm.tagIds"
+                    kind="tag"
+                    :options="tags"
+                    placeholder="选择或创建客户标签"
+                    @created="emit('tags-changed')"
+                    @change="autoSaveTagsOrNature('tag')"
+                  />
+                </div>
+                <div>
+                  <label class="cd-lbl">客户性质（单选）</label>
+                  <TagOrNatureSelect
+                    v-model="profileForm.natureId"
+                    kind="nature"
+                    :options="natures"
+                    placeholder="选择或创建客户性质"
+                    @created="emit('natures-changed')"
+                    @change="autoSaveTagsOrNature('nature')"
                   />
                 </div>
                 <div class="col-span-2">

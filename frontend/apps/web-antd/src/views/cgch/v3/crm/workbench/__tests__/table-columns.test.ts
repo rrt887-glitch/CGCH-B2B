@@ -35,6 +35,8 @@ describe('客户列表表格列（BIZ-37 窄屏勾选框被遮挡）', () => {
   it('列 key 不重复，包含新增的最新信息、备注与跟进小记', () => {
     const keys = customerTableColumns(true).map((c) => c.key);
     expect(new Set(keys).size).toBe(keys.length);
+    expect(keys).toContain('tags');
+    expect(keys).toContain('nature');
     expect(keys).toContain('latestMsg');
     expect(keys).toContain('remark');
     expect(keys).toContain('followup');

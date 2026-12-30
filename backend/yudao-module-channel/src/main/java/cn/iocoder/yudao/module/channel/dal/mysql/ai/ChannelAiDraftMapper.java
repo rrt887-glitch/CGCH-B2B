@@ -5,12 +5,23 @@ import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.mybatis.core.mapper.BaseMapperX;
 import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
 import cn.iocoder.yudao.module.channel.dal.dataobject.ai.ChannelAiDraftDO;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import org.apache.ibatis.annotations.Mapper;
 
 import java.util.List;
 
 @Mapper
 public interface ChannelAiDraftMapper extends BaseMapperX<ChannelAiDraftDO> {
+
+    /** 关闭某渠道 AI 接待时，立即清理该渠道历史待发送的自动草稿（保留人工主动触发的草稿） */
+    default int discardPendingAutoDrafts(String channel) {
+        return update(new ChannelAiDraftDO().setStatus(ChannelAiDraftDO.STATUS_DISCARDED),
+                new LambdaUpdateWrapper<ChannelAiDraftDO>()
+                        .eq(ChannelAiDraftDO::getChannel, channel)
+                        .eq(ChannelAiDraftDO::getStatus, ChannelAiDraftDO.STATUS_PENDING)
+                        .and(w -> w.isNull(ChannelAiDraftDO::getReason)
+                                .or().ne(ChannelAiDraftDO::getReason, ChannelAiDraftDO.REASON_MANUAL)));
+    }
 
     /** 某封邮件 / 某个会话最新的待处理草稿 */
     default ChannelAiDraftDO selectLatestPending(String channel, Long refId) {

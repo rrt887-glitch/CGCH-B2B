@@ -959,10 +959,18 @@ async function initMailPage() {
 }
 
 onActivated(() => {
-  // 路由缓存（KeepAlive）下切回邮件页：静默刷新账号与列表，避免未读数/新邮件滞后
+  // 路由缓存（KeepAlive）下切回邮件页：静默刷新账号、列表与当前邮件 AI 草稿状态（确保关闭 AI 接待后立即同步隐藏）
   if (!mountedOnce) return;
   void loadAccounts();
   if (!listLoading.value) void loadList();
+  if (current.value?.id && current.value.direction === 1) {
+    const cid = current.value.id;
+    void getPendingDraft('mail', cid)
+      .then((d) => {
+        if (current.value?.id === cid) aiDraft.value = d ?? undefined;
+      })
+      .catch(() => {});
+  }
 });
 
 onMounted(async () => {

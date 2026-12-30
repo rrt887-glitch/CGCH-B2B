@@ -131,6 +131,9 @@ public class CrmCustomerSaveReqVO {
     @Schema(description = "标签编号列表", example = "[1, 2]")
     private List<Long> tagIds;
 
+    @Schema(description = "客户性质编号（单选，关联 crm_customer_nature）", example = "1")
+    private Long natureId;
+
     @Schema(description = "是否由 AI 数字员工托管接待", example = "true")
     private Boolean aiHosted;
 

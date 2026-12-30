@@ -127,6 +127,15 @@ public class ChannelAiService {
             req.setId(old.getId());
             channelAiConfigMapper.updateById(req);
         }
+        // 某渠道切换为「关闭」时，立即停止尚未执行的延迟任务并清理历史待发送的自动草稿（重开后仅针对新消息起草）
+        if (ChannelAiConfigDO.MODE_OFF.equals(req.getWaMode())) {
+            channelAiDeferredMapper.cancelWaitingByChannel(ChannelAiDraftDO.CHANNEL_WHATSAPP);
+            channelAiDraftMapper.discardPendingAutoDrafts(ChannelAiDraftDO.CHANNEL_WHATSAPP);
+        }
+        if (ChannelAiConfigDO.MODE_OFF.equals(req.getMailMode())) {
+            channelAiDeferredMapper.cancelWaitingByChannel(ChannelAiDraftDO.CHANNEL_MAIL);
+            channelAiDraftMapper.discardPendingAutoDrafts(ChannelAiDraftDO.CHANNEL_MAIL);
+        }
         ChannelAiHealthTracker.clearCurrentTenant();
     }
 
@@ -1077,7 +1086,22 @@ public class ChannelAiService {
 
 
     public ChannelAiDraftDO getPendingDraft(String channel, Long refId) {
-        return channelAiDraftMapper.selectLatestPending(channel, refId);
+        ChannelAiDraftDO draft = channelAiDraftMapper.selectLatestPending(channel, refId);
+        if (draft == null) {
+            return null;
+        }
+        // 全局渠道关闭时优先级最高：隐藏并清理历史自动草稿，仅保留业务员人工主动点击「AI 起草」生成的草稿
+        ChannelAiConfigDO cfg = channelAiConfigMapper.selectCurrent();
+        boolean channelOff = ChannelAiDraftDO.CHANNEL_MAIL.equals(channel)
+                ? (cfg == null || ChannelAiConfigDO.MODE_OFF.equals(cfg.getMailMode()))
+                : (cfg == null || ChannelAiConfigDO.MODE_OFF.equals(cfg.getWaMode()));
+        if (channelOff && !ChannelAiDraftDO.REASON_MANUAL.equals(draft.getReason())) {
+            channelAiDraftMapper.updateById(new ChannelAiDraftDO()
+                    .setId(draft.getId())
+                    .setStatus(ChannelAiDraftDO.STATUS_DISCARDED));
+            return null;
+        }
+        return draft;
     }
 
     public PageResult<ChannelAiDraftDO> getDraftPage(PageParam page, String channel, String status) {

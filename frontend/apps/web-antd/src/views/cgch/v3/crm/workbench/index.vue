@@ -64,7 +64,7 @@ import {
 } from '#/api/channel/outreach';
 import OutreachProgressBar from '#/components/cgch/OutreachProgressBar.vue';
 import { fmtDateTime } from '#/utils/datetime';
-import { getTagList } from '#/api/crm/cgch';
+import { getCustomerNatureList, getTagList } from '#/api/crm/cgch';
 import { getCluePage } from '#/api/crm/clue';
 import {
   createCustomer,
@@ -94,6 +94,7 @@ import DemandProductSelect, {
   resolveDemandProductNames,
   sharedDemandProducts,
 } from '#/views/cgch/v3/crm/components/DemandProductSelect.vue';
+import TagOrNatureSelect from '#/views/cgch/v3/crm/components/TagOrNatureSelect.vue';
 
 import SettingsView from '../settings.vue';
 import {
@@ -219,7 +220,8 @@ const extraFilterCount = computed(
     Number(Boolean(filterSource.value)) +
     Number(Boolean(filterFormSource.value.trim())) +
     Number(Boolean(filterLevel.value)) +
-    Number(Boolean(filterTagId.value)),
+    Number(Boolean(filterTagId.value)) +
+    Number(Boolean(filterNatureId.value)),
 );
 /**
  * 切换主视图时同步地址栏（?tab=order / pool），刷新、收藏、发给同事才能回到同一页签。
@@ -249,6 +251,7 @@ const loading = ref(false);
 const allCustomers = ref<any[]>([]);
 const researchMap = ref<Record<number, LatestResearch>>({});
 const tags = ref<CgchCrmApi.TreeNode[]>([]);
+const natures = ref<CgchCrmApi.CustomerNature[]>([]);
 const simpleUsers = ref<{ id: number; nickname: string }[]>([]);
 
 // 每分钟刷新买家当地日夜时钟
@@ -281,6 +284,7 @@ const filterSource = ref<number | undefined>();
 const filterFormSource = ref('');
 const filterLevel = ref<number | undefined>();
 const filterTagId = ref<number | undefined>();
+const filterNatureId = ref<number | undefined>();
 const filterOwnerId = ref<number | undefined>();
 const LEVEL_FILTER_OPTIONS = [
   { label: 'A类客户', value: 1 },
@@ -397,6 +401,8 @@ const newCustForm = reactive({
   source: undefined as number | undefined,
   formSource: '',
   level: undefined as number | undefined,
+  tagIds: [] as number[],
+  natureId: undefined as number | undefined,
   createDate: dayjs().format('YYYY-MM-DD'),
   remark: '',
 });
@@ -620,6 +626,10 @@ const filteredCustomers = computed(() => {
     );
   }
 
+  if (filterNatureId.value) {
+    list = list.filter((c) => Number(c.natureId) === filterNatureId.value);
+  }
+
   const q = keywordApplied.value.trim().toLowerCase();
   if (q) {
     list = list.filter((c) => String(c._searchText || '').includes(q));
@@ -723,6 +733,15 @@ const activeFilterChips = computed(() => {
       },
     });
   }
+  if (filterNatureId.value) {
+    chips.push({
+      key: 'nature',
+      label: `客户性质：${natureNameById(filterNatureId.value) || `#${filterNatureId.value}`}`,
+      clear: () => {
+        filterNatureId.value = undefined;
+      },
+    });
+  }
   return chips;
 });
 
@@ -750,6 +769,7 @@ function resetFilters() {
   filterFormSource.value = '';
   filterLevel.value = undefined;
   filterTagId.value = undefined;
+  filterNatureId.value = undefined;
   filterOwnerId.value = undefined;
   keyword.value = '';
 }
@@ -762,6 +782,7 @@ function clearExtraFilters() {
   filterFormSource.value = '';
   filterLevel.value = undefined;
   filterTagId.value = undefined;
+  filterNatureId.value = undefined;
   filterOwnerId.value = undefined;
 }
 
@@ -914,12 +935,14 @@ async function loadTriageBadge() {
 }
 
 async function loadTaxonomyAndUsers() {
-  const [tList, uList] = await Promise.all([
+  const [tList, nList, uList] = await Promise.all([
     getTagList().catch(() => []),
+    getCustomerNatureList().catch(() => []),
     getSimpleUserList().catch(() => []),
     refreshDemandProducts(),
   ]);
   tags.value = tList || [];
+  natures.value = nList || [];
   simpleUsers.value = (uList as any[]) || [];
 }
 
@@ -1183,6 +1206,8 @@ function openCreateCustomerModal() {
     source: undefined,
     formSource: '',
     level: undefined,
+    tagIds: [],
+    natureId: undefined,
     createDate: dayjs().format('YYYY-MM-DD'),
     remark: '',
   });
@@ -1263,6 +1288,8 @@ async function doCreateCustomer() {
         source: newCustForm.source,
         formSource: newCustForm.formSource.trim() || undefined,
         level: newCustForm.level,
+        tagIds: [...newCustForm.tagIds],
+        natureId: newCustForm.natureId,
         createTime,
         remark,
         ownerUserId: targetOwner,
@@ -1302,6 +1329,8 @@ async function doCreateCustomer() {
       source: undefined,
       formSource: '',
       level: undefined,
+      tagIds: [],
+      natureId: undefined,
       createDate: dayjs().format('YYYY-MM-DD'),
       remark: '',
     });
@@ -1516,6 +1545,7 @@ async function handleExportCustomers() {
     starred: quickChip.value === 'starred' ? true : undefined,
     contactStatus: quickChip.value === 'due' ? 1 : undefined,
     tagId: filterTagId.value,
+    natureId: filterNatureId.value,
   });
   downloadFileFromBlobPart({ fileName: '客户列表.xlsx', source: data });
 }
@@ -1532,6 +1562,14 @@ function tagNameById(id: number) {
 
 function tagColorById(id: number) {
   return tags.value.find((t) => t.id === id)?.color || '#0071E3';
+}
+
+function natureNameById(id: number) {
+  return natures.value.find((n) => n.id === id)?.name;
+}
+
+function natureColorById(id: number) {
+  return natures.value.find((n) => n.id === id)?.color || '#0071E3';
 }
 
 /** 需求产品 / 预估金额列展示的文本：只显示需求产品与商务记录，不再与聊天内容重叠覆盖 */
@@ -1777,6 +1815,7 @@ watch(
     filterFormSource.value,
     filterLevel.value,
     filterTagId.value,
+    filterNatureId.value,
   ],
   () => {
     tablePage.value = 1;
@@ -2380,7 +2419,7 @@ onBeforeUnmount(() => {
                     />
                   </div>
 
-                  <div v-if="tags.length" class="col-span-2">
+                  <div v-if="tags.length">
                     <div class="mb-1 text-[11.5px] font-semibold text-[#3A3A3C]">
                       客户标签
                     </div>
@@ -2389,6 +2428,18 @@ onBeforeUnmount(() => {
                       allow-clear
                       placeholder="全部标签"
                       :options="tags.map((t) => ({ label: t.name, value: t.id }))"
+                      class="w-full"
+                    />
+                  </div>
+                  <div v-if="natures.length">
+                    <div class="mb-1 text-[11.5px] font-semibold text-[#3A3A3C]">
+                      客户性质
+                    </div>
+                    <Select
+                      v-model:value="filterNatureId"
+                      allow-clear
+                      placeholder="全部性质"
+                      :options="natures.map((n) => ({ label: n.name, value: n.id }))"
                       class="w-full"
                     />
                   </div>
@@ -3057,6 +3108,40 @@ onBeforeUnmount(() => {
                 </div>
               </template>
 
+              <template v-else-if="column.key === 'tags'">
+                <div
+                  v-if="Array.isArray(record.tagIds) && record.tagIds.length"
+                  class="flex flex-wrap gap-1"
+                >
+                  <span
+                    v-for="tid in record.tagIds"
+                    :key="tid"
+                    class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
+                    :style="{
+                      color: tagColorById(tid),
+                      background: `${tagColorById(tid)}14`,
+                    }"
+                  >
+                    {{ tagNameById(tid) || `#${tid}` }}
+                  </span>
+                </div>
+                <span v-else class="text-[#C7C7CC]">—</span>
+              </template>
+
+              <template v-else-if="column.key === 'nature'">
+                <span
+                  v-if="record.natureId && natureNameById(record.natureId)"
+                  class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
+                  :style="{
+                    color: natureColorById(record.natureId),
+                    background: `${natureColorById(record.natureId)}14`,
+                  }"
+                >
+                  {{ natureNameById(record.natureId) }}
+                </span>
+                <span v-else class="text-[#C7C7CC]">—</span>
+              </template>
+
               <template v-else-if="column.key === 'country'">
                 <div v-if="record.countryCode" class="text-[12.5px] text-[#3A3A3C]">
                   <div>
@@ -3475,6 +3560,7 @@ onBeforeUnmount(() => {
       v-model:open="drawerOpen"
       :customer-id="activeCustomerId"
       :tags="tags"
+      :natures="natures"
       :position-label="
         activeIndexInList >= 0
           ? `${activeIndexInList + 1} / ${filteredCustomers.length}`
@@ -3488,6 +3574,8 @@ onBeforeUnmount(() => {
       @prev="stepDrawer(-1)"
       @next="stepDrawer(1)"
       @changed="loadPipeline"
+      @tags-changed="loadTaxonomyAndUsers"
+      @natures-changed="loadTaxonomyAndUsers"
       @open-order-modal="openCreateOrderModal"
       @edit-order-modal="openEditOrderModal"
     />
@@ -3509,7 +3597,7 @@ onBeforeUnmount(() => {
                 询盘分流、标签与公海规则
               </h3>
               <p class="m-0 text-[12px] text-[#86868B]">
-                配置新询盘自动分配规则、彩色客户标签与公海自动回收策略
+                配置新询盘自动分配规则、客户标签、客户性质与公海自动回收策略
               </p>
             </div>
           </div>
@@ -3522,7 +3610,10 @@ onBeforeUnmount(() => {
           </button>
         </header>
         <div class="wb-set-body">
-          <SettingsView @tags-changed="loadTaxonomyAndUsers" />
+          <SettingsView
+            @tags-changed="loadTaxonomyAndUsers"
+            @natures-changed="loadTaxonomyAndUsers"
+          />
         </div>
       </div>
     </Drawer>
@@ -3667,6 +3758,26 @@ onBeforeUnmount(() => {
             placeholder="A / B / C / D 类客户"
             :options="LEVEL_FILTER_OPTIONS"
             class="w-full"
+          />
+        </div>
+        <div>
+          <label class="wb-modal-lbl">客户标签（选填，多选）</label>
+          <TagOrNatureSelect
+            v-model="newCustForm.tagIds"
+            kind="tag"
+            :options="tags"
+            placeholder="选择或创建客户标签"
+            @created="loadTaxonomyAndUsers"
+          />
+        </div>
+        <div>
+          <label class="wb-modal-lbl">客户性质（选填，单选）</label>
+          <TagOrNatureSelect
+            v-model="newCustForm.natureId"
+            kind="nature"
+            :options="natures"
+            placeholder="选择或创建客户性质"
+            @created="loadTaxonomyAndUsers"
           />
         </div>
         <div class="col-span-2">
@@ -4178,6 +4289,8 @@ onBeforeUnmount(() => {
 /* 阶段筛选条：单行紧凑横排（窄屏支持平滑横滑，避免 2 行挤压下方客户列表） */
 .wb-funnel {
   display: grid;
+  flex: none;
+  flex-shrink: 0;
   grid-template-columns: repeat(9, minmax(104px, 1fr));
   gap: 7px;
   overflow-x: auto;

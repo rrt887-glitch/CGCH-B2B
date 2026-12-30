@@ -12,6 +12,15 @@ export namespace CgchCrmApi {
     createTime?: Date;
   }
 
+  /** 客户性质（企业自定义单选） */
+  export interface CustomerNature {
+    id?: number;
+    name: string;
+    color?: string;
+    sort?: number;
+    createTime?: Date;
+  }
+
   /** 查重结果 */
   export interface DedupItem {
     type: 'clue' | 'customer';
@@ -52,6 +61,26 @@ export function getTagList() {
 /** 客户分组列表 */
 export function getCustomerGroupList() {
   return getTreeList('customer-group');
+}
+
+/** 客户性质列表 */
+export function getCustomerNatureList() {
+  return requestClient.get<CgchCrmApi.CustomerNature[]>('/crm/customer-nature/list');
+}
+
+/** 创建客户性质（全员共享） */
+export function createCustomerNature(data: CgchCrmApi.CustomerNature) {
+  return requestClient.post<number>('/crm/customer-nature/create', data);
+}
+
+/** 更新客户性质 */
+export function updateCustomerNature(data: CgchCrmApi.CustomerNature) {
+  return requestClient.put<boolean>('/crm/customer-nature/update', data);
+}
+
+/** 删除客户性质 */
+export function deleteCustomerNature(id: number) {
+  return requestClient.delete<boolean>(`/crm/customer-nature/delete?id=${id}`);
 }
 
 /** 查重搜索 */

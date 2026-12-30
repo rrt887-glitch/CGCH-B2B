@@ -131,6 +131,7 @@ export function buildSafeCustomerPayload(
         : undefined,
     groupId: merged.groupId ?? undefined,
     tagIds: Array.isArray(merged.tagIds) ? merged.tagIds : undefined,
+    natureId: merged.natureId ?? undefined,
     aiHosted: merged.aiHosted ?? undefined,
     contactNextTime,
     ...(createTime ? { createTime } : {}),
