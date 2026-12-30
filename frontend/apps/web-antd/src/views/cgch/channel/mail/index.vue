@@ -301,7 +301,7 @@ async function open(item: ChannelMailApi.Message) {
     // 已经填过内容（或已经采用过草稿）就不再弹 AI 草稿卡片，避免重复
     const draft =
       detail.direction === 1 && !replyText.value.trim()
-        ? ((await getPendingDraft('mail', detail.id)) ?? undefined)
+        ? ((await getPendingDraft('mail', detail.id, { showErrorMessage: false }).catch(() => null)) ?? undefined)
         : undefined;
     if (seq !== mailOpenSeq) return;
     aiDraft.value = draft;
@@ -965,7 +965,7 @@ onActivated(() => {
   if (!listLoading.value) void loadList();
   if (current.value?.id && current.value.direction === 1) {
     const cid = current.value.id;
-    void getPendingDraft('mail', cid)
+    void getPendingDraft('mail', cid, { showErrorMessage: false })
       .then((d) => {
         if (current.value?.id === cid) aiDraft.value = d ?? undefined;
       })

@@ -297,7 +297,7 @@ async function handleQuickAddNature() {
     message.warning('请输入客户性质名称');
     return;
   }
-  if (natures.value.some((n) => n.name === name)) {
+  if (natures.value.some((n) => n.name.trim().toLowerCase() === name.toLowerCase())) {
     message.info(`客户性质「${name}」已存在`);
     return;
   }
@@ -349,7 +349,7 @@ async function handleQuickAdd(nameInput?: string, colorInput?: string) {
     message.warning('请输入标签名称');
     return;
   }
-  if (tags.value.some((t) => t.name === name)) {
+  if (tags.value.some((t) => t.name.trim().toLowerCase() === name.toLowerCase())) {
     message.info(`标签「${name}」已存在`);
     return;
   }

@@ -501,7 +501,9 @@ async function openConversation(c: ChannelWaApi.Conversation) {
     emit('changed');
     const [freshConv, freshDraft] = await Promise.all([
       getWaConversation(c.id),
-      getPendingDraft('whatsapp', c.id).catch(() => undefined),
+      getPendingDraft('whatsapp', c.id, { showErrorMessage: false }).catch(
+        () => undefined,
+      ),
     ]);
     if (seq !== openSeq) return;
     current.value = freshConv;
@@ -652,7 +654,7 @@ onActivated(() => {
   void loadQuick();
   if (current.value?.id) {
     const cid = current.value.id;
-    void getPendingDraft('whatsapp', cid)
+    void getPendingDraft('whatsapp', cid, { showErrorMessage: false })
       .then((d) => {
         if (current.value?.id === cid) aiDraft.value = d ?? undefined;
       })
