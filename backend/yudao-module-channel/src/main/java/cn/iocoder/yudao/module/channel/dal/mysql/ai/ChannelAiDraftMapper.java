@@ -74,12 +74,13 @@ public interface ChannelAiDraftMapper extends BaseMapperX<ChannelAiDraftDO> {
                 .gt(ChannelAiDraftDO::getId, afterId).gt(ChannelAiDraftDO::getKnowledgeHits, 0)) > 0;
     }
 
-    /** 期间内知识库没有命中任何资料的问题 */
+    /** 期间内知识库没有命中任何资料的问题（排除已转人工及明确拒联退订记录） */
     default List<ChannelAiDraftDO> selectKnowledgeGaps(java.time.LocalDateTime start, java.time.LocalDateTime end, int limit) {
         return selectList(new LambdaQueryWrapperX<ChannelAiDraftDO>()
                 .eq(ChannelAiDraftDO::getKnowledgeHits, 0).isNotNull(ChannelAiDraftDO::getQuestion)
                 .ne(ChannelAiDraftDO::getQuestion, "")
                 .ne(ChannelAiDraftDO::getReason, ChannelAiDraftDO.REASON_HANDOFF)
+                .ne(ChannelAiDraftDO::getReason, "opt_out")
                 .ge(ChannelAiDraftDO::getCreateTime, start).lt(ChannelAiDraftDO::getCreateTime, end)
                 .orderByDesc(ChannelAiDraftDO::getId).last("LIMIT " + limit));
     }

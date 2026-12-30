@@ -52,7 +52,9 @@ public class ChannelAiReportService {
             Map.entry("manual", "手动起草"),
             Map.entry("no_credit", "AI 用量不足"),
             Map.entry("work_hours", "工作时间由业务员发送"),
-            Map.entry("off_hours", "非工作时间只起草"));
+            Map.entry("off_hours", "非工作时间只起草"),
+            Map.entry("condition", "命中条件转人工"),
+            Map.entry("opt_out", "客户拒绝联系（R24）"));
 
     @Resource
     private ChannelAiReportMapper channelAiReportMapper;
