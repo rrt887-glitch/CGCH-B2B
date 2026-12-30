@@ -946,6 +946,20 @@ async function loadTaxonomyAndUsers() {
   simpleUsers.value = (uList as any[]) || [];
 }
 
+function handleTagCreated(item?: { color: string; id: number; name: string }) {
+  if (item?.id && !tags.value.some((t) => t.id === item.id)) {
+    tags.value = [...tags.value, { id: item.id, name: item.name, color: item.color, parentId: 0, sort: 0 }];
+  }
+  void loadTaxonomyAndUsers();
+}
+
+function handleNatureCreated(item?: { color: string; id: number; name: string }) {
+  if (item?.id && !natures.value.some((n) => n.id === item.id)) {
+    natures.value = [...natures.value, { id: item.id, name: item.name, color: item.color, sort: 0 }];
+  }
+  void loadTaxonomyAndUsers();
+}
+
 /** 直观设置「下次跟进日期」（点明天/3天后/下周立即生效；填了备注则顺便写一条跟进小记） */
 function openRemindPop(row: any, visible: boolean) {
   remindPopRowId.value = visible ? row.id : null;
@@ -3574,8 +3588,8 @@ onBeforeUnmount(() => {
       @prev="stepDrawer(-1)"
       @next="stepDrawer(1)"
       @changed="loadPipeline"
-      @tags-changed="loadTaxonomyAndUsers"
-      @natures-changed="loadTaxonomyAndUsers"
+      @tags-changed="handleTagCreated"
+      @natures-changed="handleNatureCreated"
       @open-order-modal="openCreateOrderModal"
       @edit-order-modal="openEditOrderModal"
     />
@@ -3767,7 +3781,7 @@ onBeforeUnmount(() => {
             kind="tag"
             :options="tags"
             placeholder="选择或创建客户标签"
-            @created="loadTaxonomyAndUsers"
+            @created="handleTagCreated"
           />
         </div>
         <div>
@@ -3777,7 +3791,7 @@ onBeforeUnmount(() => {
             kind="nature"
             :options="natures"
             placeholder="选择或创建客户性质"
-            @created="loadTaxonomyAndUsers"
+            @created="handleNatureCreated"
           />
         </div>
         <div class="col-span-2">
@@ -4082,6 +4096,7 @@ onBeforeUnmount(() => {
 
 .wb-top {
   display: flex;
+  flex-shrink: 0;
   flex-wrap: wrap;
   gap: 10px;
   align-items: center;
@@ -4378,6 +4393,7 @@ onBeforeUnmount(() => {
 /* 筛选条：统一收进一张轻透白底工具条，视觉更有秩序 */
 .wb-filter-bar {
   display: flex;
+  flex-shrink: 0;
   flex-wrap: wrap;
   gap: 8px;
   align-items: center;
@@ -4778,6 +4794,7 @@ onBeforeUnmount(() => {
 
 /* 列表视图与批量栏 */
 .wb-table-wrap {
+  flex-shrink: 0;
   overflow: hidden;
   background: #fff;
   border: 0.5px solid rgb(60 60 67 / 10%);
@@ -4927,6 +4944,7 @@ onBeforeUnmount(() => {
 .wb-guide-strip {
   position: relative;
   display: flex;
+  flex-shrink: 0;
   gap: 8px;
   align-items: stretch;
   padding: 10px 12px;

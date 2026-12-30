@@ -180,15 +180,25 @@ function openCatModal(cat?: QuickReplyApi.Category) {
 }
 
 async function saveCategory() {
-  if (!catForm.name.trim()) {
+  const name = catForm.name.trim();
+  if (!name) {
     message.warning('请填写分类名称');
+    return;
+  }
+  const dup = categories.value.find(
+    (c) =>
+      c.name.trim().toLowerCase() === name.toLowerCase() &&
+      c.id !== catForm.id,
+  );
+  if (dup) {
+    message.warning(`分类「${name}」已存在`);
     return;
   }
   catSaving.value = true;
   try {
     const savedId = await saveQuickReplyCategory({
       id: catForm.id,
-      name: catForm.name.trim(),
+      name,
       description: catForm.description?.trim() || '',
       sort: catForm.sort ?? 0,
     });
@@ -310,10 +320,14 @@ function duplicateAsPersonal(r: QuickReplyApi.Item) {
   open.value = true;
 }
 
-function insertNameVar() {
+function insertVarToken(token: string) {
+  if (!form.content && token === '{name}') {
+    form.content = '您好，{name}！';
+    return;
+  }
   form.content = form.content
-    ? `${form.content}{name}`
-    : '您好，{name}！';
+    ? `${form.content}${form.content.endsWith(' ') ? '' : ' '}${token}`
+    : token;
 }
 
 async function generateByAi() {
@@ -411,6 +425,10 @@ async function save() {
     message.warning('请填写话术标题和话术内容');
     return;
   }
+  if (!form.categoryId) {
+    message.warning('请选择所属话术分类（可点击上方「+ 新建分类」直接创建）');
+    return;
+  }
   if (uploadingCount.value > 0) {
     message.warning('附件正在上传中，请稍候保存');
     return;
@@ -419,7 +437,7 @@ async function save() {
   try {
     await saveQuickReply({
       id: form.id,
-      categoryId: form.categoryId ?? null,
+      categoryId: form.categoryId,
       scope: form.scope,
       title: form.title.trim(),
       content: form.content.trim(),
@@ -440,12 +458,11 @@ async function remove(r: QuickReplyApi.Item) {
   await reloadAll();
 }
 
-const categorySelectOptions = computed(() => [
-  { label: '未分类', value: 0 },
-  ...categories.value
+const categorySelectOptions = computed(() =>
+  categories.value
     .filter((c) => c.id != null)
     .map((c) => ({ label: c.name, value: c.id! })),
-]);
+);
 
 const rowSelection = computed(() => ({
   selectedRowKeys: selectedIds.value,
@@ -903,7 +920,7 @@ onMounted(reloadAll);
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div class="ap-sheet-field">
             <label class="ap-sheet-label">
-              <span>所属分类</span>
+              <span>所属分类 <span class="text-[#FF3B30]">*</span></span>
               <button
                 type="button"
                 class="cursor-pointer border-0 bg-transparent p-0 text-[12px] font-medium text-[#0071E3] hover:underline"
@@ -913,9 +930,11 @@ onMounted(reloadAll);
               </button>
             </label>
             <Select
-              :value="form.categoryId ?? 0"
+              :value="form.categoryId ?? undefined"
+              show-search
+              option-filter-prop="label"
               :options="categorySelectOptions"
-              placeholder="选择所属分类"
+              placeholder="请选择所属分类"
               @change="(v: any) => (form.categoryId = Number(v) > 0 ? Number(v) : null)"
             />
           </div>
@@ -950,13 +969,29 @@ onMounted(reloadAll);
         <div class="ap-sheet-field">
           <label class="ap-sheet-label">
             <span>话术内容 <span class="text-[#FF3B30]">*</span></span>
-            <button
-              type="button"
-              class="cursor-pointer rounded-full border-0 bg-[#E8F2FF] px-2.5 py-0.5 text-[11.5px] font-medium text-[#0071E3] hover:bg-[#D8E9FF]"
-              @click="insertNameVar"
-            >
-              + 插入 {name} 客户称呼
-            </button>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                class="cursor-pointer rounded-full border-0 bg-[#E8F2FF] px-2 py-0.5 text-[11px] font-medium text-[#0071E3] hover:bg-[#D8E9FF]"
+                @click="insertVarToken('{name}')"
+              >
+                + {name} 客户名
+              </button>
+              <button
+                type="button"
+                class="cursor-pointer rounded-full border-0 bg-[#E8F2FF] px-2 py-0.5 text-[11px] font-medium text-[#0071E3] hover:bg-[#D8E9FF]"
+                @click="insertVarToken('{company}')"
+              >
+                + {company} 公司
+              </button>
+              <button
+                type="button"
+                class="cursor-pointer rounded-full border-0 bg-[#E8F2FF] px-2 py-0.5 text-[11px] font-medium text-[#0071E3] hover:bg-[#D8E9FF]"
+                @click="insertVarToken('{product}')"
+              >
+                + {product} 产品
+              </button>
+            </div>
           </label>
           <Textarea
             v-model:value="form.content"

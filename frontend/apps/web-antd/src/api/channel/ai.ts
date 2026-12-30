@@ -138,8 +138,15 @@ export const draftMail = (messageId: number) =>
   requestClient.post<ChannelAiApi.Draft>(`/channel/ai/draft/mail?messageId=${messageId}`);
 export const draftWhatsApp = (conversationId: number) =>
   requestClient.post<ChannelAiApi.Draft>(`/channel/ai/draft/whatsapp?conversationId=${conversationId}`);
-export const getPendingDraft = (channel: 'mail' | 'whatsapp', refId: number) =>
-  requestClient.get<ChannelAiApi.Draft | null>('/channel/ai/draft/pending', { params: { channel, refId } });
+export const getPendingDraft = (
+  channel: 'mail' | 'whatsapp',
+  refId: number,
+  config?: { showErrorMessage?: boolean },
+) =>
+  requestClient.get<ChannelAiApi.Draft | null>('/channel/ai/draft/pending', {
+    params: { channel, refId },
+    ...config,
+  });
 export const getDraftPage = (params: PageParam & { channel?: string; status?: string }) =>
   requestClient.get<PageResult<ChannelAiApi.Draft>>('/channel/ai/draft/page', { params });
 export const closeDraft = (id: number, used: boolean) =>

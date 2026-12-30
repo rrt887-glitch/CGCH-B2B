@@ -497,7 +497,13 @@ async function handleTestModel() {
 async function handleSaveModel() {
   savingModel.value = true;
   try {
-    const payload: ChannelAiApi.Config = { ...modelForm };
+    const latest = await getAiConfig().catch(() => ({}) as ChannelAiApi.Config);
+    const payload: ChannelAiApi.Config = {
+      ...latest,
+      ...modelForm,
+      waMode: latest.waMode ?? modelForm.waMode,
+      mailMode: latest.mailMode ?? modelForm.mailMode,
+    };
     if (!editingKey.value) payload.llmApiKey = '';
     const trimmedSearchKey = webSearchForm.apiKey.trim();
     if (trimmedSearchKey || webSearchForm.hasKey) {

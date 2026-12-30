@@ -61,9 +61,11 @@ const dutyLen = computed(() => (cfg.value.extraInstructions || '').length);
 async function persist(patch: Partial<ChannelAiApi.Config>, tip = '已保存') {
   saving.value = true;
   try {
-    Object.assign(cfg.value, patch);
+    const latest = await getAiConfig().catch(() => cfg.value);
+    const next = { ...latest, ...patch, llmApiKey: '' };
+    Object.assign(cfg.value, next);
     if (patch.agentName) sharedAgentName.value = patch.agentName;
-    await saveAiConfig({ ...cfg.value, llmApiKey: '' });
+    await saveAiConfig(next);
     if (tip) message.success(tip);
   } finally {
     saving.value = false;

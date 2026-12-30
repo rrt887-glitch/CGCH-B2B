@@ -86,10 +86,23 @@ const itemForm = reactive<{
   attachments: [],
 });
 
-// 分类下拉框内联新建分类
+// 分类下拉框内联新建分类（乐观合并到本地选项，避免等待父级刷新期间下拉框短暂显示数字 ID）
 const inlineCatAdding = ref(false);
 const inlineCatName = ref('');
 const inlineCatSaving = ref(false);
+const localCreatedCats = ref<QuickReplyApi.Category[]>([]);
+
+const mergedCategories = computed(() => {
+  const seen = new Set<number>();
+  const out: QuickReplyApi.Category[] = [];
+  for (const c of [...props.categories, ...localCreatedCats.value]) {
+    if (c.id != null && !seen.has(c.id)) {
+      seen.add(c.id);
+      out.push(c);
+    }
+  }
+  return out;
+});
 
 async function handleInlineCreateCategory() {
   const name = inlineCatName.value.trim();
@@ -97,7 +110,7 @@ async function handleInlineCreateCategory() {
     message.warning('请输入分类名称');
     return;
   }
-  const dup = props.categories.find(
+  const dup = mergedCategories.value.find(
     (c) => c.name.trim().toLowerCase() === name.toLowerCase(),
   );
   if (dup?.id) {
@@ -110,6 +123,7 @@ async function handleInlineCreateCategory() {
   inlineCatSaving.value = true;
   try {
     const id = await saveQuickReplyCategory({ name, sort: 0 });
+    localCreatedCats.value = [...localCreatedCats.value, { id, name, sort: 0 }];
     itemForm.categoryId = id;
     inlineCatName.value = '';
     inlineCatAdding.value = false;
@@ -412,7 +426,7 @@ defineExpose({
               placeholder="选择或新建分类"
               class="w-full"
               :options="
-                categories
+                mergedCategories
                   .filter((c) => c.id != null)
                   .map((c) => ({ label: c.name, value: c.id! }))
               "

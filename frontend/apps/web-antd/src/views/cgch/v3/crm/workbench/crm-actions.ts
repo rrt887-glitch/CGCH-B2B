@@ -131,7 +131,10 @@ export function buildSafeCustomerPayload(
         : undefined,
     groupId: merged.groupId ?? undefined,
     tagIds: Array.isArray(merged.tagIds) ? merged.tagIds : undefined,
-    natureId: merged.natureId ?? undefined,
+    // 显式清空客户性质时传 0 告知后端置空；未传 natureId 的局部/历史表单不误清已有值
+    natureId: Object.prototype.hasOwnProperty.call(patch, 'natureId')
+      ? (patch.natureId ?? 0)
+      : (merged.natureId ?? undefined),
     aiHosted: merged.aiHosted ?? undefined,
     contactNextTime,
     ...(createTime ? { createTime } : {}),

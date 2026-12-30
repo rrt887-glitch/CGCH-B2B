@@ -187,11 +187,13 @@ async function saveGrades() {
 
 // ===== 自动建档 =====
 async function setLead(p: Partial<ChannelAiApi.Config>) {
-  if (p.leadAutoCreate === true && cfg.value.leadAiExtract == null) {
+  const latest = await getAiConfig().catch(() => cfg.value);
+  if (p.leadAutoCreate === true && (latest.leadAiExtract ?? cfg.value.leadAiExtract) == null) {
     p.leadAiExtract = true;
   }
-  Object.assign(cfg.value, p);
-  await saveAiConfig({ ...cfg.value, llmApiKey: '' });
+  const next = { ...latest, ...p, llmApiKey: '' };
+  Object.assign(cfg.value, next);
+  await saveAiConfig(next);
   message.success('已保存');
 }
 

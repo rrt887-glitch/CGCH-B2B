@@ -575,9 +575,15 @@ async function refreshCurrent() {
       messages.value = latest;
     }
     events.value = evs;
-    const freshConv = await getWaConversation(targetId, { showErrorMessage: false });
+    const [freshConv, freshDraft] = await Promise.all([
+      getWaConversation(targetId, { showErrorMessage: false }),
+      getPendingDraft('whatsapp', targetId, { showErrorMessage: false }).catch(
+        () => aiDraft.value,
+      ),
+    ]);
     if (seq !== openSeq || current.value?.id !== targetId) return;
     current.value = freshConv;
+    aiDraft.value = freshDraft ?? undefined;
     if (grew && nearBottom) await scrollBottom();
   } catch {
     // 静默失败：下一轮轮询/推送会重试
@@ -1765,10 +1771,23 @@ function handleDeleteScriptCategory(cat: QuickReplyApi.Category) {
 async function openSaveMessageToScript(m: ChannelWaApi.Message) {
   const bodyText = msgCopyText(m).trim();
   const attachments: QuickReplyApi.Attachment[] = [];
+  if (!m.fileUrl && m.mediaId && m.id) {
+    try {
+      const res = await getWaMedia(m.id);
+      if (res?.fileUrl) {
+        m.fileUrl = res.fileUrl;
+        m.fileSize = res.fileSize;
+        m.mimeType = res.mimeType;
+      }
+    } catch {
+      // 媒体下载失败时仍允许保存文字正文
+    }
+  }
   if (m.fileUrl) {
     attachments.push({
       name: m.fileName || `${m.type || 'file'}`,
       url: m.fileUrl,
+      size: m.fileSize,
       mimeType: m.mimeType || 'application/octet-stream',
     });
   }

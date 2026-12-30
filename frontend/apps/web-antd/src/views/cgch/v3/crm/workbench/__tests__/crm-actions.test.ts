@@ -55,4 +55,11 @@ describe('crm-actions phone sanitization & safe customer payload', () => {
     expect(payload.whatsapp).toBe('N/A 待确认');
     expect(payload.demandProduct).toBe('T1生发帽');
   });
+
+  it('preserves natureId on unrelated updates and sends explicit 0 sentinel when cleared', () => {
+    const base = { id: 103, name: 'Buyer Co', ownerUserId: 7, natureId: 12 };
+    expect(buildSafeCustomerPayload(base, { remark: 'note' }).natureId).toBe(12);
+    expect(buildSafeCustomerPayload(base, { natureId: null }).natureId).toBe(0);
+    expect(buildSafeCustomerPayload(base, { natureId: 18 }).natureId).toBe(18);
+  });
 });

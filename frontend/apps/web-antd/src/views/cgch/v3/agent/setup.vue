@@ -8,7 +8,7 @@
 import type { AgentApi } from '#/api/channel/agent';
 import type { ChannelAiApi } from '#/api/channel/ai';
 
-import { computed, h, onMounted, ref } from 'vue';
+import { computed, h, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 
 import { IconifyIcon } from '@vben/icons';
@@ -215,15 +215,26 @@ const activePresetKey = computed(() => {
 async function persistCfg(patch: Partial<ChannelAiApi.Config>, tip = '已自动保存') {
   saving.value = true;
   try {
-    const next = { ...cfg.value, ...patch };
+    const latest = await getAiConfig().catch(() => cfg.value);
+    const next = { ...latest, ...patch };
     await saveAiConfig(next);
     cfg.value = next;
     if (patch.agentName) sharedAgentName.value = patch.agentName;
+    if (next.waMode) sharedReadiness.waMode = next.waMode as any;
+    if (next.mailMode) sharedReadiness.mailMode = next.mailMode as any;
     if (tip) message.success(tip);
   } finally {
     saving.value = false;
   }
 }
+
+watch(
+  () => [sharedReadiness.waMode, sharedReadiness.mailMode] as const,
+  ([wa, mail]) => {
+    if (cfg.value.waMode !== wa) cfg.value.waMode = wa;
+    if (cfg.value.mailMode !== mail) cfg.value.mailMode = mail;
+  },
+);
 
 async function patchSkills(p: Partial<AgentApi.Skills>, tip = '已自动保存') {
   if (!skills.value) return;

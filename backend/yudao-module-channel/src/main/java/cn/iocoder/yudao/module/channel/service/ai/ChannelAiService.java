@@ -1096,10 +1096,11 @@ public class ChannelAiService {
                 ? (cfg == null || ChannelAiConfigDO.MODE_OFF.equals(cfg.getMailMode()))
                 : (cfg == null || ChannelAiConfigDO.MODE_OFF.equals(cfg.getWaMode()));
         if (channelOff && !ChannelAiDraftDO.REASON_MANUAL.equals(draft.getReason())) {
-            channelAiDraftMapper.updateById(new ChannelAiDraftDO()
-                    .setId(draft.getId())
-                    .setStatus(ChannelAiDraftDO.STATUS_DISCARDED));
-            return null;
+            // 一次性清理该对象下所有历史自动草稿，防止同一会话残留多条旧草稿逐次冒出
+            channelAiDraftMapper.discardPendingAutoDraftsForRef(channel, refId);
+            ChannelAiDraftDO remaining = channelAiDraftMapper.selectLatestPending(channel, refId);
+            return (remaining != null && ChannelAiDraftDO.REASON_MANUAL.equals(remaining.getReason()))
+                    ? remaining : null;
         }
         return draft;
     }
@@ -1152,11 +1153,16 @@ public class ChannelAiService {
         }
         List<LlmClient.Message> history = mailHistory(m);
         Generated g = generate(withWorkTime(cfg, wt), ChannelAiDraftDO.CHANNEL_MAIL, lastUserText(history), history, account.getUserId(), m.getCustomerId());
-        String content = withSignature(g, cfg);
-        String reason = blockReason(cfg.getMailMode(), g, m.getCustomerId(),
+        // 大模型生成耗时数秒，期间管理员可能已将邮件 AI 接待切换为「关闭」，二次校验避免残留新草稿或误发
+        ChannelAiConfigDO latestCfg = channelAiConfigMapper.selectCurrent();
+        if (latestCfg == null || ChannelAiConfigDO.MODE_OFF.equals(latestCfg.getMailMode())) {
+            return;
+        }
+        String content = withSignature(g, latestCfg);
+        String reason = blockReason(latestCfg.getMailMode(), g, m.getCustomerId(),
                 humanRepliedRecently(mailService.getThreadInternal(m).stream()
                         .filter(t -> t.getDirection() == ChannelMailMessageDO.DIRECTION_OUT && !Boolean.TRUE.equals(t.getAiGenerated()))
-                        .map(ChannelMailMessageDO::getSentTime).toList(), cfg));
+                        .map(ChannelMailMessageDO::getSentTime).toList(), latestCfg));
         if (reason == null && Decision.DRAFT.equals(wt.action())) {
             reason = wt.reason();
         }
@@ -1236,13 +1242,15 @@ public class ChannelAiService {
         }
         List<LlmClient.Message> history = waHistory(conversationId);
         Generated g = generate(withWorkTime(cfg, wt), ChannelAiDraftDO.CHANNEL_WHATSAPP, lastUserText(history), history, conv.handlerUserId(account), conv.getCustomerId());
-        if (!allowsWhatsAppAiReply(conversationId)) {
-            return; // 生成回复期间会话可能已切换为人工接待
+        ChannelAiConfigDO latestCfg = channelAiConfigMapper.selectCurrent();
+        if (latestCfg == null || ChannelAiConfigDO.MODE_OFF.equals(latestCfg.getWaMode())
+                || !allowsWhatsAppAiReply(conversationId)) {
+            return; // 生成回复期间渠道可能已全局关闭，或会话已切换为人工接待
         }
-        String reason = blockReason(cfg.getWaMode(), g, conv.getCustomerId(),
+        String reason = blockReason(latestCfg.getWaMode(), g, conv.getCustomerId(),
                 humanRepliedRecently(recent.stream()
                         .filter(t -> t.getDirection() == ChannelWaMessageDO.DIRECTION_OUT && !Boolean.TRUE.equals(t.getAiGenerated()))
-                        .map(ChannelWaMessageDO::getMessageTime).toList(), cfg));
+                        .map(ChannelWaMessageDO::getMessageTime).toList(), latestCfg));
         if (reason == null && Decision.DRAFT.equals(wt.action())) {
             reason = wt.reason();
         }
@@ -1538,9 +1546,13 @@ public class ChannelAiService {
                 .dueTime(LocalDateTime.now().plusSeconds(seconds)).status(ChannelAiDeferredDO.STATUS_WAITING).build());
     }
 
-    /** 等待到期：已有人回复则放弃；客户又发了新消息则交给新消息；否则由 AI 处理。返回最终状态 */
+    /** 等待到期：渠道已关闭/已有人回复则放弃；客户又发了新消息则交给新消息；否则由 AI 处理。返回最终状态 */
     public String resumeDeferred(ChannelAiDeferredDO d) {
+        ChannelAiConfigDO cfg = channelAiConfigMapper.selectCurrent();
         if (ChannelAiDraftDO.CHANNEL_MAIL.equals(d.getChannel())) {
+            if (cfg == null || ChannelAiConfigDO.MODE_OFF.equals(cfg.getMailMode())) {
+                return ChannelAiDeferredDO.STATUS_SUPERSEDED;
+            }
             ChannelMailMessageDO m = mailService.getMessageInternal(d.getRefId());
             if (m == null) {
                 return ChannelAiDeferredDO.STATUS_SUPERSEDED;
@@ -1553,7 +1565,7 @@ public class ChannelAiService {
             handleMailInbound(m.getId(), true);
             return ChannelAiDeferredDO.STATUS_AI_HANDLED;
         }
-        if (!allowsWhatsAppAiReply(d.getRefId())) {
+        if (cfg == null || ChannelAiConfigDO.MODE_OFF.equals(cfg.getWaMode()) || !allowsWhatsAppAiReply(d.getRefId())) {
             return ChannelAiDeferredDO.STATUS_SUPERSEDED;
         }
         List<ChannelWaMessageDO> recent = whatsAppService.getRecentMessagesInternal(d.getRefId(), WA_HISTORY);

@@ -147,11 +147,11 @@ const props = defineProps<{
 const emit = defineEmits<{
   changed: [];
   'edit-order-modal': [order: Record<string, any>, customer: Record<string, any>];
-  'natures-changed': [];
+  'natures-changed': [created?: { color: string; id: number; name: string }];
   next: [];
   'open-order-modal': [customer: Record<string, any>];
   prev: [];
-  'tags-changed': [];
+  'tags-changed': [created?: { color: string; id: number; name: string }];
   'update:open': [val: boolean];
 }>();
 
@@ -2532,7 +2532,7 @@ defineExpose({
                     kind="tag"
                     :options="tags"
                     placeholder="选择或创建客户标签"
-                    @created="emit('tags-changed')"
+                    @created="(item) => emit('tags-changed', item)"
                     @change="autoSaveTagsOrNature('tag')"
                   />
                 </div>
@@ -2543,7 +2543,7 @@ defineExpose({
                     kind="nature"
                     :options="natures"
                     placeholder="选择或创建客户性质"
-                    @created="emit('natures-changed')"
+                    @created="(item) => emit('natures-changed', item)"
                     @change="autoSaveTagsOrNature('nature')"
                   />
                 </div>

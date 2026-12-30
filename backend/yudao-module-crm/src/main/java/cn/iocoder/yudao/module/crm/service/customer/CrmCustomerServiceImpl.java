@@ -113,6 +113,9 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
 
         // 2. 插入客户（先规范化并按租户全库查重，防止手动新建或重复点击产生重复客户）
         CrmCustomerDO customer = initCustomer(createReqVO, userId);
+        if (customer.getNatureId() != null && customer.getNatureId() <= 0) {
+            customer.setNatureId(null);
+        }
         normalizeCustomerContacts(customer);
         validateNoDuplicateCustomer(customer);
         if (createReqVO.getDemandProductIds() != null) {
@@ -167,7 +170,11 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
         CrmCustomerDO oldCustomer = validateCustomerExists(updateReqVO.getId());
 
         // 2. 更新客户
+        boolean clearNature = updateReqVO.getNatureId() != null && updateReqVO.getNatureId() <= 0;
         CrmCustomerDO updateObj = BeanUtils.toBean(updateReqVO, CrmCustomerDO.class);
+        if (clearNature) {
+            updateObj.setNatureId(null);
+        }
         if (updateReqVO.getDemandProductIds() != null) {
             List<Long> cleanIds = updateReqVO.getDemandProductIds().stream().filter(Objects::nonNull).distinct().toList();
             if (!cleanIds.isEmpty()) {
@@ -194,7 +201,7 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
                     .eq(CrmCustomerDO::getId, updateReqVO.getId())
                     .set(CrmCustomerDO::getLevel, null));
         }
-        if (oldCustomer.getNatureId() != null && updateReqVO.getNatureId() == null) {
+        if (clearNature && oldCustomer.getNatureId() != null) {
             customerMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<CrmCustomerDO>()
                     .eq(CrmCustomerDO::getId, updateReqVO.getId())
                     .set(CrmCustomerDO::getNatureId, null));
@@ -523,6 +530,20 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
         Map<String, Integer> fileByEmail = new HashMap<>();
         Map<String, Integer> fileByName = new HashMap<>();
 
+        // 预加载当前租户已有客户标签与客户性质，导入过程中复用内存索引避免逐行查库
+        Map<String, Long> importTagByName = new HashMap<>();
+        for (cn.iocoder.yudao.module.crm.dal.dataobject.tag.CrmTagDO t : crmTagMapper.selectListOrdered()) {
+            if (StrUtil.isNotBlank(t.getName())) {
+                importTagByName.putIfAbsent(t.getName().trim().toLowerCase(Locale.ROOT), t.getId());
+            }
+        }
+        Map<String, Long> importNatureByName = new HashMap<>();
+        for (cn.iocoder.yudao.module.crm.dal.dataobject.nature.CrmCustomerNatureDO n : crmCustomerNatureMapper.selectListOrdered()) {
+            if (StrUtil.isNotBlank(n.getName())) {
+                importNatureByName.putIfAbsent(n.getName().trim().toLowerCase(Locale.ROOT), n.getId());
+            }
+        }
+
         CrmCustomerImportRespVO respVO = CrmCustomerImportRespVO.builder().createCustomerNames(new ArrayList<>())
                 .updateCustomerNames(new ArrayList<>()).failureCustomerNames(new LinkedHashMap<>())
                 .failures(new ArrayList<>()).build();
@@ -711,14 +732,14 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
                 }
                 // Excel 导入「客户标签」：按逗号分隔，已有自动匹配，未创建自动新增（全员共享）
                 if (StrUtil.isNotBlank(importCustomer.getTagNames())) {
-                    List<Long> resolvedTagIds = resolveOrCreateTagIds(importCustomer.getTagNames());
+                    List<Long> resolvedTagIds = resolveOrCreateTagIds(importCustomer.getTagNames(), importTagByName);
                     if (CollUtil.isNotEmpty(resolvedTagIds)) {
                         customer.setTagIds(resolvedTagIds);
                     }
                 }
                 // Excel 导入「客户性质」：单选，已有自动匹配，未创建自动新增（全员共享）
                 if (StrUtil.isNotBlank(importCustomer.getNatureName())) {
-                    Long resolvedNatureId = resolveOrCreateNatureId(importCustomer.getNatureName());
+                    Long resolvedNatureId = resolveOrCreateNatureId(importCustomer.getNatureName(), importNatureByName);
                     if (resolvedNatureId != null) {
                         customer.setNatureId(resolvedNatureId);
                     }
@@ -1412,18 +1433,11 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
     };
 
     /** Excel 导入「客户标签」解析：逗号/中文逗号分隔，已有匹配，未创建自动新增 */
-    private List<Long> resolveOrCreateTagIds(String raw) {
+    private List<Long> resolveOrCreateTagIds(String raw, Map<String, Long> byName) {
         if (StrUtil.isBlank(raw)) {
             return List.of();
         }
         String[] parts = raw.split("[,，]+");
-        List<cn.iocoder.yudao.module.crm.dal.dataobject.tag.CrmTagDO> existing = crmTagMapper.selectListOrdered();
-        Map<String, Long> byName = new HashMap<>();
-        for (cn.iocoder.yudao.module.crm.dal.dataobject.tag.CrmTagDO t : existing) {
-            if (StrUtil.isNotBlank(t.getName())) {
-                byName.putIfAbsent(t.getName().trim().toLowerCase(Locale.ROOT), t.getId());
-            }
-        }
         List<Long> ids = new ArrayList<>();
         for (String p : parts) {
             String name = StrUtil.maxLength(StrUtil.trim(p), 100);
@@ -1452,16 +1466,15 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
     }
 
     /** Excel 导入「客户性质」解析：单选，已有匹配，未创建自动新增 */
-    private Long resolveOrCreateNatureId(String raw) {
+    private Long resolveOrCreateNatureId(String raw, Map<String, Long> byName) {
         String name = StrUtil.maxLength(StrUtil.trim(raw), 100);
         if (StrUtil.isBlank(name)) {
             return null;
         }
-        List<cn.iocoder.yudao.module.crm.dal.dataobject.nature.CrmCustomerNatureDO> existing = crmCustomerNatureMapper.selectListOrdered();
-        for (cn.iocoder.yudao.module.crm.dal.dataobject.nature.CrmCustomerNatureDO n : existing) {
-            if (n.getName() != null && n.getName().trim().equalsIgnoreCase(name)) {
-                return n.getId();
-            }
+        String key = name.toLowerCase(Locale.ROOT);
+        Long existingId = byName.get(key);
+        if (existingId != null) {
+            return existingId;
         }
         cn.iocoder.yudao.module.crm.dal.dataobject.nature.CrmCustomerNatureDO created =
                 cn.iocoder.yudao.module.crm.dal.dataobject.nature.CrmCustomerNatureDO.builder()
@@ -1470,6 +1483,7 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
                         .sort(0)
                         .build();
         crmCustomerNatureMapper.insert(created);
+        byName.put(key, created.getId());
         return created.getId();
     }
 
