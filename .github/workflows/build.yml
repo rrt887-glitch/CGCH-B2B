@@ -1941,7 +1941,7 @@ jobs:
           sfx = uuid.uuid4().hex[:6]
           itn = lambda x: 'CI标签-' + x + '-' + sfx
           inn = lambda x: 'CI性质-' + x + '-' + sfx
-          icn = lambda x: 'CI导入客户-' + x + '-' + sfx
+          icn = lambda x: 'CI导入客户-' + sfx + '-' + x
           same_name = 'CI同名-' + sfx
           pre_tag = call('POST', '/crm/tag/create', {'name': itn('预先创建'), 'color': '#0071E3'})
           pre_nat = call('POST', '/crm/customer-nature/create', {'name': inn('预先创建'), 'color': '#0071E3'})
