@@ -314,6 +314,16 @@ public class ChannelWhatsAppService {
         return a;
     }
 
+    /**
+     * 写入口校验：明确停用（enabled=false）的号码不能再预检、发起新对话或发送（含已打开会话、AI / 系统发送、媒体）；
+     * enabled 为空的历史数据按启用处理。只在各写入口单独调用，validateAccount 本身保持不变，历史会话仍可读取。
+     */
+    private static void requireAccountEnabled(ChannelWaAccountDO a) {
+        if (a != null && Boolean.FALSE.equals(a.getEnabled())) {
+            throw exception(WA_ACCOUNT_DISABLED);
+        }
+    }
+
     private static void normalize(ChannelWaAccountDO a) {
         if (a.getApiBase() != null) {
             a.setApiBase(StrUtil.blankToDefault(a.getApiBase().trim(), WaGraphClient.DEFAULT_API_BASE));
@@ -1096,8 +1106,10 @@ public class ChannelWhatsAppService {
                 throw exception(WA_CONVERSATION_NOT_EXISTS);
             }
             a = accountMapper.selectById(conv.getAccountId());
+            requireAccountEnabled(a);
         } else {
             a = validateAccount(userId, req.getAccountId());
+            requireAccountEnabled(a);
             if (!a.isWhatsApp()) {
                 throw exception(META_NEW_CONVERSATION_UNSUPPORTED, platformLabel(a));
             }
@@ -1113,6 +1125,11 @@ public class ChannelWhatsAppService {
                 conv = ChannelWaConversationDO.builder().accountId(a.getId()).platform(platformOf(a))
                         .waId(to).customerId(findCustomerId(to)).unreadCount(0).build();
                 conv = insertConversationOrGet(conv);
+            } else if (Boolean.TRUE.equals(conv.getArchived())) {
+                // 从「新对话 / 对外模板」入口命中已有归档会话时，与 createConversation 一致恢复到收件箱；
+                // 否则消息发出后会话仍留在归档里，用户会以为没有发出去。
+                conversationMapper.updateById(new ChannelWaConversationDO().setId(conv.getId()).setArchived(false));
+                conv.setArchived(false);
             }
         }
         boolean template = StrUtil.isNotBlank(req.getTemplateName());
@@ -1407,6 +1424,7 @@ public class ChannelWhatsAppService {
                                                   String existingUrl, String caption) throws Exception {
         ChannelWaConversationDO conv = validateConversation(userId, conversationId);
         ChannelWaAccountDO a = accountMapper.selectById(conv.getAccountId());
+        requireAccountEnabled(a);
         if (!a.isWeb() && !windowOpen(conv)) {
             throw exception(WA_WINDOW_CLOSED);
         }
@@ -1842,6 +1860,7 @@ public class ChannelWhatsAppService {
      */
     public Long createConversation(Long userId, Long accountId, String to) {
         ChannelWaAccountDO a = validateAccount(userId, accountId);
+        requireAccountEnabled(a);
         if (!a.isWhatsApp()) {
             throw exception(WA_NEW_CHAT_ONLY_WHATSAPP);
         }
@@ -1926,6 +1945,7 @@ public class ChannelWhatsAppService {
      */
     public ChannelWaNumberVerifyRespVO verifyNumber(Long userId, Long accountId, String phone) {
         ChannelWaAccountDO a = validateAccount(userId, accountId);
+        requireAccountEnabled(a);
         if (!a.isWhatsApp()) {
             throw exception(WA_NEW_CHAT_ONLY_WHATSAPP);
         }
@@ -2035,19 +2055,20 @@ public class ChannelWhatsAppService {
 
     /**
      * 发送失败统一映射：原始异常只写日志，不把第三方 message / code 暴露给用户。
-     * 窗口关闭类保持 WA_WINDOW_CLOSED（文案仍含「24 小时」「模板」，触达服务据此识别）；
-     * 高置信未注册类 → WA_PHONE_NOT_REGISTERED；其他 → WA_SEND_FAILED 固定友好文案。
+     * 窗口关闭类仅对 WhatsApp 保持 WA_WINDOW_CLOSED（文案仍含「24 小时」「模板」，触达服务据此识别），
+     * 非 WhatsApp 走 MESSAGE_SEND_FAILED；高置信未注册类仅对 WhatsApp → WA_PHONE_NOT_REGISTERED；
+     * 其他 → WA_SEND_FAILED / MESSAGE_SEND_FAILED 固定友好文案。
      */
-    private RuntimeException friendlySendFailure(ChannelWaAccountDO a, ChannelWaConversationDO conv, Exception e) {
+    RuntimeException friendlySendFailure(ChannelWaAccountDO a, ChannelWaConversationDO conv, Exception e) {
         String raw = StrUtil.nullToEmpty(e.getMessage());
         String lower = raw.toLowerCase(Locale.ROOT);
         log.warn("[send][账号 {} 会话 {} 号码 {} 发送失败] {}",
                 a == null ? null : a.getId(), conv == null ? null : conv.getId(),
                 maskPhone(conv == null ? "" : conv.getWaId()), raw);
-        if (isWindowClosedSendError(lower)) {
+        boolean wa = a != null && a.isWhatsApp();
+        if (wa && isWindowClosedSendError(lower)) {
             return exception(WA_WINDOW_CLOSED);
         }
-        boolean wa = a != null && a.isWhatsApp();
         if (wa && isUnregisteredSendError(lower)) {
             return exception(WA_PHONE_NOT_REGISTERED);
         }
@@ -2060,9 +2081,12 @@ public class ChannelWhatsAppService {
                 || lower.contains("window") || lower.contains("re-engagement") || lower.contains("reengagement");
     }
 
-    /** 「号码未注册」只按高置信特征判断；实例 / 会话不存在等配置问题不能当成未注册 */
+    /**
+     * 「号码未注册」只按高置信特征判断；实例 / 会话不存在等配置问题不能当成未注册。
+     * 131026（Message Undeliverable）还可能是未接受条款、客户端版本过低等原因，不能据此判定未注册，走通用失败。
+     */
     static boolean isUnregisteredSendError(String lower) {
-        if (lower.contains("not a whatsapp user") || lower.contains("not on whatsapp") || lower.contains("131026")) {
+        if (lower.contains("not a whatsapp user") || lower.contains("not on whatsapp")) {
             return true;
         }
         if (lower.contains("not exist")) {
@@ -2079,6 +2103,7 @@ public class ChannelWhatsAppService {
     public Long createGroup(Long userId,
                             cn.iocoder.yudao.module.channel.controller.admin.whatsapp.vo.ChannelWaGroupCreateReqVO req) {
         ChannelWaAccountDO a = validateAccount(userId, req.getAccountId());
+        requireAccountEnabled(a);
         if (!a.isEvolution()) {
             throw exception(WA_GROUP_ONLY_EVOLUTION);
         }

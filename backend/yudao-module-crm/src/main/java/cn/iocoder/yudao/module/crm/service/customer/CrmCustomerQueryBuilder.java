@@ -6,7 +6,6 @@ import cn.hutool.core.util.ObjUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.extra.spring.SpringUtil;
 import cn.iocoder.yudao.framework.mybatis.core.query.MPJLambdaWrapperX;
-import cn.iocoder.yudao.module.crm.controller.admin.customer.vo.customer.CrmCustomerDuplicateCheckReqVO;
 import cn.iocoder.yudao.module.crm.controller.admin.customer.vo.customer.CrmCustomerPageReqVO;
 import cn.iocoder.yudao.module.crm.dal.dataobject.customer.CrmCustomerDO;
 import cn.iocoder.yudao.module.crm.enums.common.CrmBizTypeEnum;
@@ -21,11 +20,10 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.Collections;
 import java.util.List;
-import java.util.Locale;
 import java.util.Objects;
 
 /**
- * CRM 客户列表查询条件构造器：供 /page、/pipeline-stats、/export-excel、/check-duplicate 共用，
+ * CRM 客户列表查询条件构造器：供 /page、/pipeline-stats、/export-excel 共用，
  * 避免各接口的权限、关键词、筛选、到期（followDue）口径漂移。
  * <p>
  * 关键词规则（keyword）：跨字段模糊 name/company_name/email/whatsapp/mobile/telephone/demand_product/form_source/remark，
@@ -79,7 +77,7 @@ public final class CrmCustomerQueryBuilder {
     }
 
     /**
-     * 非公海范围（权限 + sceneType，与 /page 相同）。/pipeline-stats 与 /check-duplicate 使用。
+     * 非公海范围（权限 + sceneType，与 /page 相同）。/pipeline-stats 使用。
      */
     public static MPJLambdaWrapperX<CrmCustomerDO> buildNonPoolScopeQuery(Long userId, Integer sceneType) {
         MPJLambdaWrapperX<CrmCustomerDO> query = new MPJLambdaWrapperX<>();
@@ -231,73 +229,6 @@ public final class CrmCustomerQueryBuilder {
             log.warn("[resolveOwnerIdsByNickname][keyword({}) 解析负责人失败，仅按客户字段匹配]", keyword, ex);
             return Collections.emptyList();
         }
-    }
-
-    /**
-     * 客户查重提示查询：当前登录用户可见范围（非公海，sceneType 不传）内，
-     * email 忽略大小写精确、whatsapp 去非数字后与 wa_digits / mobile_digits / 电话数字匹配、
-     * name 精确、companyName 精确，任一命中即返回；最多 3 条、排除 excludeId。
-     * 所有查询条件都为空时返回空结果（不会退化成查全部）。
-     */
-    public static MPJLambdaWrapperX<CrmCustomerDO> buildDuplicateQuery(CrmCustomerDuplicateCheckReqVO reqVO, Long userId) {
-        MPJLambdaWrapperX<CrmCustomerDO> query = buildNonPoolScopeQuery(userId, null);
-        query.select(CrmCustomerDO::getId, CrmCustomerDO::getName, CrmCustomerDO::getCompanyName,
-                CrmCustomerDO::getEmail, CrmCustomerDO::getWhatsapp, CrmCustomerDO::getMobile,
-                CrmCustomerDO::getTelephone, CrmCustomerDO::getOwnerUserId, CrmCustomerDO::getCountryCode,
-                CrmCustomerDO::getStage, CrmCustomerDO::getCreateTime);
-        String name = reqVO == null ? null : StrUtil.trimToNull(reqVO.getName());
-        String companyName = reqVO == null ? null : StrUtil.trimToNull(reqVO.getCompanyName());
-        String email = reqVO == null ? null : StrUtil.trimToNull(reqVO.getEmail());
-        String whatsapp = reqVO == null ? null : StrUtil.trimToNull(reqVO.getWhatsapp());
-        String emailKey = email == null ? null : email.toLowerCase(Locale.ROOT);
-        String waDigits = whatsapp == null ? null : whatsapp.replaceAll("\\D", "");
-        if (StrUtil.isEmpty(waDigits)) {
-            waDigits = null;
-        }
-        if (name == null && companyName == null && emailKey == null && waDigits == null) {
-            // 没有任何查重条件：返回空结果，避免误查全部客户
-            query.eq(CrmCustomerDO::getId, -1L);
-            return query;
-        }
-        final String fName = name;
-        final String fCompanyName = companyName;
-        final String fEmailKey = emailKey;
-        final String fWaDigits = waDigits;
-        query.and(w -> {
-            boolean hasCondition = false;
-            if (fName != null) {
-                w.eq(CrmCustomerDO::getName, fName);
-                hasCondition = true;
-            }
-            if (fCompanyName != null) {
-                if (hasCondition) {
-                    w.or();
-                }
-                w.eq(CrmCustomerDO::getCompanyName, fCompanyName);
-                hasCondition = true;
-            }
-            if (fEmailKey != null) {
-                if (hasCondition) {
-                    w.or();
-                }
-                w.apply("LOWER(email) = {0}", fEmailKey);
-                hasCondition = true;
-            }
-            if (fWaDigits != null) {
-                if (hasCondition) {
-                    w.or();
-                }
-                // wa_digits / mobile_digits 为 065 迁移加的纯数字生成列；电话字段实时去非数字后比较
-                w.apply("(wa_digits = {0} OR mobile_digits = {0}"
-                        + " OR REGEXP_REPLACE(IFNULL(telephone, ''), '[^0-9]', '') = {0})", fWaDigits);
-            }
-        });
-        if (reqVO != null && reqVO.getExcludeId() != null) {
-            query.ne(CrmCustomerDO::getId, reqVO.getExcludeId());
-        }
-        query.orderByDesc(CrmCustomerDO::getUpdateTime).orderByDesc(CrmCustomerDO::getId);
-        query.last("LIMIT 3");
-        return query;
     }
 
 }

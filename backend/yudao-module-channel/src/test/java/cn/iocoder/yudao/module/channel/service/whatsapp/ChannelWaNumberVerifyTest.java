@@ -18,6 +18,7 @@ import org.springframework.data.redis.core.ValueOperations;
 
 import java.time.Duration;
 
+import static cn.iocoder.yudao.module.channel.enums.ErrorCodeConstants.WA_ACCOUNT_DISABLED;
 import static cn.iocoder.yudao.module.channel.enums.ErrorCodeConstants.WA_NEW_CHAT_ONLY_WHATSAPP;
 import static cn.iocoder.yudao.module.channel.enums.ErrorCodeConstants.WA_PHONE_INVALID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -217,6 +218,28 @@ class ChannelWaNumberVerifyTest {
         ServiceException notWa = assertThrows(ServiceException.class,
                 () -> service.verifyNumber(USER_ID, ACCOUNT_ID, DIGITS));
         assertEquals(WA_NEW_CHAT_ONLY_WHATSAPP.getCode(), notWa.getCode());
+        verifyNoInteractions(evolutionService);
+    }
+
+    @Test
+    void 停用账号verify被拒_不调用Evolution() {
+        account.setEnabled(false);
+
+        ServiceException ex = assertThrows(ServiceException.class,
+                () -> service.verifyNumber(USER_ID, ACCOUNT_ID, DIGITS));
+
+        assertEquals(WA_ACCOUNT_DISABLED.getCode(), ex.getCode());
+        verifyNoInteractions(evolutionService);
+    }
+
+    @Test
+    void enabled为空的历史账号按启用处理_verify正常返回() {
+        account.setEnabled(null);
+        account.setAuthType(ChannelWaAccountDO.AUTH_MANUAL);
+
+        ChannelWaNumberVerifyRespVO r = service.verifyNumber(USER_ID, ACCOUNT_ID, DIGITS);
+
+        assertEquals("unsupported", r.getStatus());
         verifyNoInteractions(evolutionService);
     }
 }

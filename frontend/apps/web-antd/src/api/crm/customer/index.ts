@@ -159,9 +159,28 @@ export interface CrmCustomerDuplicateCheckReqVO {
   excludeId?: number;
 }
 
-/** 查重：返回最多 3 条可能重复的既有客户（后端全库查重） */
+/**
+ * 查重命中的轻量客户信息（无列表查看权限的客户由后端脱敏）。
+ * 注意：公司名只用于同名不同公司的辅助区分，不再单独触发重复；masked=true 时不应展示真实姓名。
+ */
+export interface CrmCustomerDuplicateHit {
+  id?: number;
+  name?: string;
+  companyName?: string;
+  email?: string;
+  whatsapp?: string;
+  ownerUserId?: number;
+  ownerUserName?: string;
+  /** true = 当前账号无查看权限，后端已脱敏（name 可能是「已有客户（其他同事负责）」） */
+  masked?: boolean;
+}
+
+/**
+ * 查重：返回最多 3 条可能重复的既有客户（后端全库查重）。
+ * 命中无查看权限的客户时仅回传脱敏信息（masked=true），不包含真实姓名等敏感字段。
+ */
 export function checkCustomerDuplicate(data: CrmCustomerDuplicateCheckReqVO) {
-  return requestClient.post<CrmCustomerApi.Customer[]>(
+  return requestClient.post<CrmCustomerDuplicateHit[]>(
     '/crm/customer/check-duplicate',
     data,
   );

@@ -85,6 +85,50 @@ public interface CrmCustomerMapper extends BaseMapperX<CrmCustomerDO> {
                 .setSql("update_time = update_time"));
     }
 
+    /**
+     * 条件版派生列回写（启动回填专用）：仅当库里的 remark 仍等于调用方读取时的快照 expectedRemark 时，
+     * 才按该快照重算并回写 5 个派生列，返回受影响行数。
+     *
+     * <p>用于消除「启动回填读旧 remark 快照 → 用户在线编辑 remark 并已同步新派生列 → 回填用旧值覆盖」的竞态：
+     * 返回 0 表示 remark 已被改动（或记录已删除/不属于当前租户/目标值已无需更新），调用方必须跳过，
+     * 不得降级为无条件写入。
+     *
+     * <p>注意：
+     * <ul>
+     *     <li>沿用 {@link #syncDealBoardColumns(Long, String)} 的 MyBatis-Plus update 写法，不写自定义 SQL，
+     *         因此租户插件行为与它完全一致：在 TenantUtils.executeIgnore 下按 id 跨租户更新（回填需要），
+     *         普通请求下仍由租户插件自动附加 tenant_id 条件，不破坏租户隔离；</li>
+     *     <li>条件使用「= / IS NULL」组合，与 MySQL 的 {@code remark <=> #{expectedRemark}} 等价（NULL 安全），
+     *         同时兼容单测用的 H2（MySQL 模式）；</li>
+     *     <li>同样显式 {@code update_time = update_time}，不回写更新时间。</li>
+     * </ul>
+     *
+     * @param id             客户编号
+     * @param expectedRemark 读取时 remark 的快照（可为 null）
+     * @return 受影响行数：1 = 已回写；0 = remark 已变化/记录不存在/目标值已一致，已跳过
+     */
+    default int syncDealBoardColumnsIfRemark(Long id, String expectedRemark) {
+        if (id == null) {
+            return 0;
+        }
+        CrmDealBoardCodec.Board board = CrmDealBoardCodec.parse(expectedRemark);
+        LambdaUpdateWrapper<CrmCustomerDO> wrapper = new LambdaUpdateWrapper<CrmCustomerDO>()
+                .eq(CrmCustomerDO::getId, id)
+                .set(CrmCustomerDO::getArchived, board.archived())
+                .set(CrmCustomerDO::getArchivedReason, board.archivedReason())
+                .set(CrmCustomerDO::getRemindClearedDate, board.remindClearedDate())
+                .set(CrmCustomerDO::getDealAmount, board.dealAmount())
+                .set(CrmCustomerDO::getDealCurrency, board.dealCurrency())
+                .setSql("update_time = update_time");
+        // NULL 安全比较：expectedRemark 为空时用 IS NULL，否则用等值（等价于 MySQL 的 <=>，且 H2 兼容）
+        if (expectedRemark == null) {
+            wrapper.isNull(CrmCustomerDO::getRemark);
+        } else {
+            wrapper.eq(CrmCustomerDO::getRemark, expectedRemark);
+        }
+        return update(null, wrapper);
+    }
+
     default CrmCustomerDO selectByCustomerName(String name) {
         return selectOne(CrmCustomerDO::getName, name);
     }

@@ -17,6 +17,7 @@ import cn.iocoder.yudao.module.crm.dal.dataobject.customer.CrmCustomerDO;
 import cn.iocoder.yudao.module.crm.dal.dataobject.customer.CrmCustomerPoolConfigDO;
 import cn.iocoder.yudao.module.crm.service.customer.CrmCustomerPoolConfigService;
 import cn.iocoder.yudao.module.crm.service.customer.CrmCustomerService;
+import cn.iocoder.yudao.module.crm.util.CrmPermissionUtils;
 import cn.iocoder.yudao.module.system.api.dept.DeptApi;
 import cn.iocoder.yudao.module.system.api.dept.dto.DeptRespDTO;
 import cn.iocoder.yudao.module.system.api.user.AdminUserApi;
@@ -34,10 +35,14 @@ import org.springframework.web.bind.annotation.*;
 
 import java.io.IOException;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static cn.iocoder.yudao.framework.apilog.core.enums.OperateTypeEnum.EXPORT;
@@ -186,21 +191,44 @@ public class CrmCustomerController {
     @PostMapping("/check-duplicate")
     @Operation(summary = "客户查重提示（不阻断保存）")
     @PreAuthorize("@ss.hasPermission('crm:customer:query')")
-    public CommonResult<List<CrmCustomerRespVO>> checkDuplicate(@Valid @RequestBody CrmCustomerDuplicateCheckReqVO reqVO) {
-        List<CrmCustomerDO> list = customerService.checkDuplicateCustomers(reqVO, getLoginUserId());
+    public CommonResult<List<CrmCustomerDuplicateCheckRespVO>> checkDuplicate(@Valid @RequestBody CrmCustomerDuplicateCheckReqVO reqVO) {
+        Long loginUserId = getLoginUserId();
+        // 1. 查重口径与保存一致（租户全库，含公海/其他同事）。命中结果可能包含当前登录人无权查看的客户
+        List<CrmCustomerDO> list = customerService.checkDuplicateCustomers(reqVO, loginUserId);
         if (CollUtil.isEmpty(list)) {
             return success(java.util.Collections.emptyList());
         }
-        java.util.Set<Long> ownerIds = list.stream().map(CrmCustomerDO::getOwnerUserId)
-                .filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toSet());
+        // 2. 隐私控制：管理员 / 本人负责 / 公海（无负责人）可返回真实字段；其他同事负责的客户必须脱敏，
+        //    不返回客户编号、公司、联系方式、负责人等字段，只提示「已有客户（其他同事负责）」。
+        boolean admin = CrmPermissionUtils.isCrmAdmin();
+        Set<Long> ownerIds = list.stream()
+                .filter(hit -> canRevealDuplicate(admin, hit, loginUserId))
+                .map(CrmCustomerDO::getOwnerUserId)
+                .filter(Objects::nonNull).collect(Collectors.toSet());
+        // 只为可展示真实字段的命中解析负责人昵称（避免为无权查看的客户额外查询/泄露负责人信息）
         Map<Long, AdminUserRespDTO> userMap = ownerIds.isEmpty() ? Map.of() : adminUserApi.getUserMap(ownerIds);
-        List<CrmCustomerRespVO> result = BeanUtils.toBean(list, CrmCustomerRespVO.class, vo -> {
+        List<CrmCustomerDuplicateCheckRespVO> result = new ArrayList<>(list.size());
+        for (CrmCustomerDO hit : list) {
+            if (!canRevealDuplicate(admin, hit, loginUserId)) {
+                result.add(new CrmCustomerDuplicateCheckRespVO()
+                        .setName("已有客户（其他同事负责）")
+                        .setMasked(true));
+                continue;
+            }
+            CrmCustomerDuplicateCheckRespVO vo = BeanUtils.toBean(hit, CrmCustomerDuplicateCheckRespVO.class);
             AdminUserRespDTO owner = vo.getOwnerUserId() == null ? null : userMap.get(vo.getOwnerUserId());
             if (owner != null) {
                 vo.setOwnerUserName(owner.getNickname());
             }
-        });
+            vo.setMasked(false);
+            result.add(vo);
+        }
         return success(result);
+    }
+
+    /** 查重命中是否可向当前登录人展示真实字段：管理员 / 本人负责 / 公海客户（无负责人） */
+    private static boolean canRevealDuplicate(boolean admin, CrmCustomerDO hit, Long loginUserId) {
+        return admin || hit.getOwnerUserId() == null || Objects.equals(hit.getOwnerUserId(), loginUserId);
     }
 
     public List<CrmCustomerRespVO> buildCustomerDetailList(List<CrmCustomerDO> list) {

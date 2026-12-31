@@ -104,6 +104,7 @@ CREATE TABLE `crm_clue` (
   `whatsapp` varchar(255) NULL COMMENT 'WhatsApp 号码，含国际区号',
   `group_id` bigint NULL COMMENT '客户分组编号，关联 crm_customer_group',
   `tag_ids` varchar(2000) NULL COMMENT '标签编号列表，关联 crm_tag',
+  `nature_id` bigint NULL COMMENT '客户性质编号（关联 crm_customer_nature，单选）',
   `ai_hosted` bit(1) NULL DEFAULT b'0' COMMENT '是否由 AI 数字员工托管接待',
   `creator` varchar(64) NULL DEFAULT '' COMMENT '创建者',
   `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
@@ -501,6 +502,25 @@ CREATE TABLE `crm_tag` (
   `tenant_id` bigint NOT NULL DEFAULT 0 COMMENT '租户编号',
   PRIMARY KEY (`id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = 'CRM 标签 DO，树形结构，parentId = 0 表示顶级';
+
+-- ----------------------------
+-- CRM 客户性质（企业自定义、全员共享、单选，与迁移 073 保持一致）
+-- ----------------------------
+DROP TABLE IF EXISTS `crm_customer_nature`;
+CREATE TABLE `crm_customer_nature` (
+  `id` bigint NOT NULL AUTO_INCREMENT COMMENT '编号',
+  `name` varchar(100) NOT NULL COMMENT '客户性质名称',
+  `color` varchar(32) NULL DEFAULT '#0071E3' COMMENT '显示颜色',
+  `sort` int NOT NULL DEFAULT 0 COMMENT '排序，越小越靠前',
+  `creator` varchar(64) NULL DEFAULT '' COMMENT '创建者',
+  `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `updater` varchar(64) NULL DEFAULT '' COMMENT '更新者',
+  `update_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  `deleted` bit(1) NOT NULL DEFAULT b'0' COMMENT '是否删除',
+  `tenant_id` bigint NOT NULL DEFAULT 0 COMMENT '租户编号',
+  PRIMARY KEY (`id`),
+  KEY `idx_crm_customer_nature_tenant` (`tenant_id`, `deleted`, `sort`, `id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='CRM 客户性质（企业自定义）';
 
 -- ----------------------------
 -- CRM 客户需求产品选项（与迁移 062 保持一致）

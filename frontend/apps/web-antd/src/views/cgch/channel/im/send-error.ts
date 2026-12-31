@@ -16,7 +16,9 @@ export const WA_RECEIPT_FAILED_MESSAGE = 'WhatsApp 发送失败，请稍后重�
 
 /**
  * 消息列表 Tooltip：把数据库里保留的原始发送回执错误脱敏成用户可读文案。
- * 高置信特征：not a WhatsApp user / not on whatsapp / 131026 → 未注册；
+ * 高置信特征：not a WhatsApp user / not on whatsapp → 未注册；
+ * 131026 是 Meta 的通用「消息无法投递」，原因不止未注册，后端已按通用发送失败处理，
+ * 这里同样只映射为通用失败文案（不再误判为未注册）；
  * 131047 / 24 小时 / 窗口 → 窗口关闭提示；其他一律通用失败文案。
  */
 export function friendlySendError(raw?: null | string): string {
@@ -25,8 +27,7 @@ export function friendlySendError(raw?: null | string): string {
   const lower = text.toLowerCase();
   if (
     lower.includes('not a whatsapp user') ||
-    lower.includes('not on whatsapp') ||
-    lower.includes('131026')
+    lower.includes('not on whatsapp')
   ) {
     return WA_NOT_REGISTERED_MESSAGE;
   }

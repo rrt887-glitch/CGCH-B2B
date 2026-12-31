@@ -1,6 +1,7 @@
 package cn.iocoder.yudao.module.crm.controller.admin.nature;
 
 import cn.hutool.core.util.StrUtil;
+import cn.iocoder.yudao.framework.common.exception.ServiceException;
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import cn.iocoder.yudao.module.crm.dal.dataobject.customer.CrmCustomerDO;
 import cn.iocoder.yudao.module.crm.dal.dataobject.nature.CrmCustomerNatureDO;
@@ -19,6 +20,7 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.regex.Pattern;
 
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
 import static cn.iocoder.yudao.framework.common.pojo.CommonResult.success;
@@ -29,6 +31,9 @@ import static cn.iocoder.yudao.module.crm.enums.ErrorCodeConstants.*;
 @RequestMapping("/crm/customer-nature")
 @Validated
 public class CrmCustomerNatureController {
+
+    /** 客户性质为单选，单个名称不能包含逗号、顿号或分号等多值分隔符 */
+    private static final Pattern NATURE_NAME_SEPARATOR = Pattern.compile("[,，、;；]");
 
     @Resource
     private CrmCustomerNatureMapper mapper;
@@ -110,7 +115,10 @@ public class CrmCustomerNatureController {
         if (StrUtil.isBlank(s)) {
             throw exception(cn.iocoder.yudao.framework.common.exception.enums.GlobalErrorCodeConstants.BAD_REQUEST);
         }
-        return StrUtil.maxLength(s, 100);
+        if (NATURE_NAME_SEPARATOR.matcher(s).find()) {
+            throw new ServiceException(400, "客户性质为单选，不能包含逗号、顿号或分号");
+        }
+        return StrUtil.subPre(s, 100);
     }
 
 }

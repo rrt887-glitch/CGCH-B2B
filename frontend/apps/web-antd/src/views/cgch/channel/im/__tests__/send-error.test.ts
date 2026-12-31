@@ -13,12 +13,18 @@ describe('消息回执错误的前端脱敏映射', () => {
     expect(friendlySendError('Recipient is not a WhatsApp user')).toBe(
       WA_NOT_REGISTERED_MESSAGE,
     );
-    expect(friendlySendError('Message undeliverable (131026)')).toBe(
-      WA_NOT_REGISTERED_MESSAGE,
-    );
     expect(friendlySendError('Recipient is not on WhatsApp')).toBe(
       WA_NOT_REGISTERED_MESSAGE,
     );
+  });
+
+  it('131026 是通用无法投递，不再误判为未注册，显示通用失败文案', () => {
+    expect(friendlySendError('Message undeliverable (131026)')).toBe(
+      WA_RECEIPT_FAILED_MESSAGE,
+    );
+    expect(
+      friendlySendError('{"code":131026,"details":"Message undeliverable"}'),
+    ).toBe(WA_RECEIPT_FAILED_MESSAGE);
   });
 
   it('窗口关闭类映射为现有窗口提示', () => {
@@ -75,5 +81,24 @@ describe('接口异常文案提取（只弹一次提示时使用）', () => {
     expect(apiErrorText(undefined, '创建会话失败，请稍后重试')).toBe(
       '创建会话失败，请稍后重试',
     );
+  });
+
+  it('停用账号 / 权限等后端中文业务文案原样展示（verify/create 不再统一吞成兜底）', () => {
+    expect(
+      apiErrorText(
+        {
+          response: {
+            data: { code: 1030002024, msg: '该号码已停用，请启用后再操作' },
+          },
+        },
+        '暂时无法验证该号码，请稍后重试',
+      ),
+    ).toBe('该号码已停用，请启用后再操作');
+    expect(
+      apiErrorText(
+        { data: { msg: '您没有该 WhatsApp 账号的操作权限' } },
+        '暂时无法验证该号码，请稍后重试',
+      ),
+    ).toBe('您没有该 WhatsApp 账号的操作权限');
   });
 });

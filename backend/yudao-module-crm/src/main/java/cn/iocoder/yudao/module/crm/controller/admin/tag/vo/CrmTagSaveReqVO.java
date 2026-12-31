@@ -14,7 +14,7 @@ public class CrmTagSaveReqVO {
 
     @Schema(description = "名称", requiredMode = Schema.RequiredMode.REQUIRED, example = "重点客户")
     @NotBlank(message = "名称不能为空")
-    @Size(max = 64, message = "名称不能超过 64 个字符")
+    @Size(max = 100, message = "名称不能超过 100 个字符")
     private String name;
 
     @Schema(description = "父级编号，0 表示顶级", example = "0")

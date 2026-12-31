@@ -17,7 +17,11 @@ import { downloadFileFromBlobPart } from '@vben/utils';
 
 import { Button, message, Popconfirm, Select, Tooltip } from 'ant-design-vue';
 
-import { getCustomerGroupList, getTagList } from '#/api/crm/cgch';
+import {
+  getCustomerGroupList,
+  getCustomerNatureList,
+  getTagList,
+} from '#/api/crm/cgch';
 import {
   deleteCustomer,
   exportCustomer,
@@ -59,7 +63,24 @@ const selected = ref<any[]>([]);
 
 const groups = ref<CgchCrmApi.TreeNode[]>([]);
 const tags = ref<CgchCrmApi.TreeNode[]>([]);
+const natures = ref<CgchCrmApi.CustomerNature[]>([]);
 const tagName = (id: number) => tags.value.find((t) => t.id === id)?.name;
+const natureName = (id?: number) => natures.value.find((n) => n.id === id)?.name;
+
+/** 导入会自动创建标签/性质，刷新列表时必须同时刷新字典，否则新选项只会显示原始编号 */
+async function refreshTaxonomy() {
+  [groups.value, tags.value, natures.value] = await Promise.all([
+    getCustomerGroupList().catch(() => []),
+    getTagList().catch(() => []),
+    getCustomerNatureList().catch(() => []),
+  ]);
+}
+
+async function afterImport() {
+  await refreshTaxonomy();
+  listRef.value?.reload();
+  if (!props.pool) loadStageStats();
+}
 
 const rail = computed<RailItem[]>(() =>
   props.pool
@@ -88,6 +109,16 @@ const rail = computed<RailItem[]>(() =>
           divider: true,
           children: tags.value.map((t) => ({ key: `tag-${t.id}`, label: t.name, filter: { tagId: t.id } })),
         },
+        {
+          key: 'nature',
+          label: '客户性质',
+          divider: true,
+          children: natures.value.map((n) => ({
+            key: `nature-${n.id}`,
+            label: n.name,
+            filter: { natureId: n.id },
+          })),
+        },
       ],
 );
 
@@ -113,6 +144,7 @@ const columns = computed<CrmColumn[]>(() => [
   { key: 'industryId', title: '客户行业', width: 110 },
   { key: 'level', title: '客户级别', width: 100 },
   { key: 'tags', title: '标签', width: 160 },
+  { key: 'nature', title: '客户性质', width: 120 },
   { key: 'detailAddress', title: '详细地址', width: 200 },
   { key: 'contactNextTime', title: '下次联系时间', width: 150 },
   { key: 'contactLastTime', title: '最近联系时间', width: 150 },
@@ -286,9 +318,8 @@ function mailToSelected() {
 }
 
 onMounted(async () => {
-  if (props.pool) return;
-  loadStageStats();
-  [groups.value, tags.value] = await Promise.all([getCustomerGroupList().catch(() => []), getTagList().catch(() => [])]);
+  if (!props.pool) loadStageStats();
+  await refreshTaxonomy();
 });
 
 const me = computed(() => userStore.userInfo?.id);
@@ -297,7 +328,7 @@ const me = computed(() => userStore.userInfo?.id);
 <template>
   <div class="h-full">
     <FormModal @success="listRef?.reload()" />
-    <ImportModal @success="listRef?.reload()" />
+    <ImportModal @success="afterImport" />
     <CrmList
       ref="listRef"
       :title="pool ? '公海客户' : '客户列表'"
@@ -479,15 +510,25 @@ const me = computed(() => userStore.userInfo?.id);
           <span v-else class="text-[#C7C7CC]">-</span>
         </template>
         <template v-else-if="column.key === 'tags'">
-          <div v-if="record.tagIds?.length" class="flex flex-wrap gap-1">
-            <span
-              v-for="id in record.tagIds"
-              :key="id"
-              class="ap-crm-pill ap-crm-pill--gray"
-              >{{ tagName(id) || id }}</span
-            >
+          <div
+            v-if="record.tagIds?.some((id: number) => Boolean(tagName(id)))"
+            class="flex flex-wrap gap-1"
+          >
+            <template v-for="id in record.tagIds" :key="id">
+              <span
+                v-if="tagName(id)"
+                class="ap-crm-pill ap-crm-pill--gray"
+              >{{ tagName(id) }}</span>
+            </template>
           </div>
-          <span v-else class="text-[#C7C7CC]">-</span>
+          <span v-else class="text-[#C7C7CC]">—</span>
+        </template>
+        <template v-else-if="column.key === 'nature'">
+          <span
+            v-if="record.natureId && natureName(record.natureId)"
+            class="ap-crm-pill ap-crm-pill--gray"
+          >{{ natureName(record.natureId) }}</span>
+          <span v-else class="text-[#C7C7CC]">—</span>
         </template>
         <template v-else-if="column.key === 'research'">
           <template v-if="research[record.id]">

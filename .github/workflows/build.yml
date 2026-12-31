@@ -1889,8 +1889,121 @@ jobs:
           dups = call('POST', '/crm/customer/check-duplicate', {'email': 'PIPELINE.BUYER@example.com', 'whatsapp': '+86 139 0000 1111'})
           assert any(x['id'] == pcs for x in dups), dups
           assert call('POST', '/crm/customer/check-duplicate', {'email': 'pipeline.buyer@example.com', 'excludeId': pcs}) == []
+          # 查重口径与保存一致：公司名单独命中不算重复（保存也不拦）；带 00 国际前缀的号码与 +86 是同一号码
+          assert call('POST', '/crm/customer/check-duplicate', {'companyName': 'PipelineBuyer CI'}) == [], '公司名单独命中不应报重复'
+          zero_dups = call('POST', '/crm/customer/check-duplicate', {'whatsapp': '0086 139 0000 1111'})
+          assert any(x['id'] == pcs for x in zero_dups), zero_dups
           call('DELETE', f'/crm/customer/delete?id={pcs}')
           print('客户工作台：服务端分页/关键词/暂缓/到期/免提醒/金额统计/查重（不受 400 条限制）')
+          # 客户导入：客户标签/性质自动创建、字段独立、空值不补填、逗号/顿号多标签、同名并存；删除标签清理引用
+          def _ci_xlsx(headers, rows):
+              import io as _io, zipfile as _zip
+              def _esc(v):
+                  return str(v).replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;').replace('"', '&quot;')
+              def _col(i):
+                  s = ''
+                  i += 1
+                  while i:
+                      i, r = divmod(i - 1, 26)
+                      s = chr(65 + r) + s
+                  return s
+              sheet = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+                       '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>']
+              for r, row in enumerate([headers] + rows, 1):
+                  cells = []
+                  for c, val in enumerate(row):
+                      if val:
+                          cells.append(f'<c r="{_col(c)}{r}" t="inlineStr"><is><t xml:space="preserve">{_esc(val)}</t></is></c>')
+                  sheet.append(f'<row r="{r}">' + ''.join(cells) + '</row>')
+              sheet.append('</sheetData></worksheet>')
+              files = {
+                  '[Content_Types].xml': '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>',
+                  '_rels/.rels': '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>',
+                  'xl/workbook.xml': '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="客户列表" sheetId="1" r:id="rId1"/></sheets></workbook>',
+                  'xl/_rels/workbook.xml.rels': '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+                  'xl/worksheets/sheet1.xml': ''.join(sheet),
+              }
+              buf = _io.BytesIO()
+              with _zip.ZipFile(buf, 'w', _zip.ZIP_DEFLATED) as z:
+                  for name in ['[Content_Types].xml', '_rels/.rels', 'xl/workbook.xml', 'xl/_rels/workbook.xml.rels', 'xl/worksheets/sheet1.xml']:
+                      z.writestr(name, files[name].encode('utf-8'))
+              return buf.getvalue()
+          def _ci_import(content, owner=1):
+              b = '----cgchimport' + uuid.uuid4().hex
+              parts = (f'--{b}\r\nContent-Disposition: form-data; name="ownerUserId"\r\n\r\n{owner}\r\n'
+                       f'--{b}\r\nContent-Disposition: form-data; name="updateSupport"\r\n\r\nfalse\r\n'
+                       f'--{b}\r\nContent-Disposition: form-data; name="file"; filename="customers.xlsx"\r\n'
+                       f'Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet\r\n\r\n').encode() + content + f'\r\n--{b}--\r\n'.encode()
+              hdr = {k: v for k, v in H.items() if k != 'Content-Type'}
+              hdr['Content-Type'] = f'multipart/form-data; boundary={b}'
+              return json.load(urllib.request.urlopen(urllib.request.Request(BASE + '/crm/customer/import', method='POST', data=parts, headers=hdr)))
+          import urllib.parse as _up
+          sfx = uuid.uuid4().hex[:6]
+          itn = lambda x: 'CI标签-' + x + '-' + sfx
+          inn = lambda x: 'CI性质-' + x + '-' + sfx
+          icn = lambda x: 'CI导入客户-' + x + '-' + sfx
+          same_name = 'CI同名-' + sfx
+          pre_tag = call('POST', '/crm/tag/create', {'name': itn('预先创建'), 'color': '#0071E3'})
+          pre_nat = call('POST', '/crm/customer-nature/create', {'name': inn('预先创建'), 'color': '#0071E3'})
+          ih = ['客户名称', '手机', '电话', 'QQ', '微信', '邮箱', '地区', '详细地址', '所属行业', '客户等级', '客户来源',
+                '需求产品', '负责人', '备注', '跟进情况', '表单来源', '公司名称', '国家/地区（二字码，如 US）', '公司官网', 'WhatsApp', '客户标签', '客户性质']
+          irows = []
+          for key, tag, nat in [('A', itn('高意向') + '、' + itn('VIP'), inn('经销商')),
+                                ('B', '', inn('生产商')),
+                                ('C', itn('重点客户'), ''),
+                                ('D', '', ''),
+                                ('E', same_name, same_name),
+                                ('F', itn('多1') + ',' + itn('多2') + '，' + itn('多3'), inn('批发商')),
+                                ('G', itn('预先创建') + '、' + itn('新标签'), inn('预先创建'))]:
+              row = [''] * 22
+              row[0] = icn(key); row[20] = tag; row[21] = nat
+              irows.append(row)
+          imp = _ci_import(_ci_xlsx(ih, irows))
+          assert imp['code'] == 0 and imp['data']['successCount'] == 7 and imp['data']['totalCount'] == 7, imp
+          assert imp['data']['duplicateCount'] == 0 and imp['data']['formatErrorCount'] == 0, imp
+          itags = {x['name']: x['id'] for x in call('GET', '/crm/tag/list')}
+          inats = {x['name']: x['id'] for x in call('GET', '/crm/customer-nature/list')}
+          assert all(n in itags for n in [itn('高意向'), itn('VIP'), itn('重点客户'), same_name, itn('多1'), itn('多2'), itn('多3'), itn('新标签')]), itags
+          assert itags[itn('预先创建')] == pre_tag, itags
+          assert all(n in inats for n in [inn('经销商'), inn('生产商'), same_name, inn('批发商')]), inats
+          assert inats[inn('预先创建')] == pre_nat, inats
+          ipage = call('GET', '/crm/customer/page?pageNo=1&pageSize=100&keyword=' + _up.quote('CI导入客户-' + sfx))
+          ifound = {c['name']: c for c in ipage['list'] if c['name'].startswith('CI导入客户-' + sfx)}
+          assert len(ifound) == 7, ipage
+          ca, cb, cc, cd, ce, cf, cg = [ifound[icn(k)] for k in 'ABCDEFG']
+          assert ca['tagIds'] == [itags[itn('高意向')], itags[itn('VIP')]] and ca['natureId'] == inats[inn('经销商')], ca
+          assert not cb.get('tagIds') and cb['natureId'] == inats[inn('生产商')], cb
+          assert cc['tagIds'] == [itags[itn('重点客户')]] and not cc.get('natureId'), cc
+          assert not cd.get('tagIds') and not cd.get('natureId'), cd
+          assert ce['tagIds'] == [itags[same_name]] and ce['natureId'] == inats[same_name], ce
+          assert cf['tagIds'] == [itags[itn('多1')], itags[itn('多2')], itags[itn('多3')]] and cf['natureId'] == inats[inn('批发商')], cf
+          assert cg['tagIds'] == [pre_tag, itags[itn('新标签')]] and cg['natureId'] == pre_nat, cg
+          # 重复导入：全部判重，且不重复创建标签/性质
+          imp2 = _ci_import(_ci_xlsx(ih, irows))
+          assert imp2['code'] == 0 and imp2['data']['successCount'] == 0 and imp2['data']['duplicateCount'] == 7, imp2
+          assert len([x for x in call('GET', '/crm/tag/list') if x['name'] == itn('VIP')]) == 1, '同名标签只应创建一个'
+          assert len([x for x in call('GET', '/crm/customer-nature/list') if x['name'] == inn('经销商')]) == 1, '同名性质只应创建一个'
+          assert len([x for x in call('GET', '/crm/tag/list') if x['name'] == same_name]) == 1, '标签与性质同名时也要各建一个'
+          assert len([x for x in call('GET', '/crm/customer-nature/list') if x['name'] == same_name]) == 1, '标签与性质同名时也要各建一个'
+          # 客户性质多填（单选）：整行按格式错误拒绝，不静默丢值、不创建该行标签/性质
+          badrow = [''] * 22
+          badrow[0] = icn('H'); badrow[20] = itn('不应创建'); badrow[21] = inn('性质甲') + '、' + inn('性质乙')
+          impbad = _ci_import(_ci_xlsx(ih, [badrow]))
+          assert impbad['code'] == 0 and impbad['data']['successCount'] == 0 and impbad['data']['formatErrorCount'] == 1, impbad
+          assert not [x for x in call('GET', '/crm/tag/list') if x['name'] == itn('不应创建')], '性质多填的行不应创建标签'
+          assert not [x for x in call('GET', '/crm/customer-nature/list') if x['name'] in (inn('性质甲'), inn('性质乙'))], '性质多填不应创建性质'
+          # 删除标签：同步从客户 tag_ids 摘除，避免页面显示 #id / 空白
+          call('DELETE', f"/crm/tag/delete?id={itags[itn('VIP')]}")
+          assert call('GET', f"/crm/customer/get?id={ca['id']}")['tagIds'] == [itags[itn('高意向')]], '删除标签后客户不应再引用它'
+          for c in ifound.values():
+              call('DELETE', f"/crm/customer/delete?id={c['id']}")
+          for n in [itn('高意向'), itn('重点客户'), same_name, itn('多1'), itn('多2'), itn('多3'), itn('预先创建'), itn('新标签')]:
+              call('DELETE', f"/crm/tag/delete?id={itags[n]}")
+          for n in [inn('经销商'), inn('生产商'), same_name, inn('批发商'), inn('预先创建')]:
+              call('DELETE', f"/crm/customer-nature/delete?id={inats[n]}")
+          assert not [x for x in call('GET', '/crm/tag/list') if x['name'].startswith(('CI标签-', 'CI同名-'))], '导入测试标签应清理'
+          assert not [x for x in call('GET', '/crm/customer-nature/list') if x['name'].startswith(('CI性质-', 'CI同名-'))], '导入测试性质应清理'
+          print('客户导入：标签/性质自动创建、字段独立、空值不补填、逗号与顿号多标签、同名并存；重复不重复创建；性质多填拦截；删除标签清理引用')
           # 线索转客户：公司名、国家、官网、WhatsApp 一并带过去
           tl = call('POST', '/crm/clue/create', {'name': 'Transform Lead', 'ownerUserId': 1, 'companyName': 'Transform Co Ltd', 'countryCode': 'DE',
                      'website': 'https://transform.example', 'whatsapp': '+4915100000777', 'source': 1, 'remark': 'from expo'})
@@ -2529,6 +2642,10 @@ jobs:
           ex_conv = next(c for c in call('GET', '/channel/wa/conversation/page?pageNo=1&pageSize=100&keyword=15550177')['list'] if c['waId'] == '15550177')
           v_ex = call('POST', '/channel/wa/number/verify', {'accountId': ea['id'], 'phone': '+1 555 0177'})
           assert v_ex['status'] == 'existing' and v_ex['existingConversationId'] == ex_conv['id'], v_ex
+          # 已有会话若是归档状态：再次发起（verify=existing 后前端仍会调 create）应恢复归档，避免发出消息却在收件箱找不到
+          call('PUT', f"/channel/wa/conversation/archive?id={ex_conv['id']}&archived=true")
+          assert call('POST', f"/channel/wa/conversation/create?accountId={ea['id']}&to=15550177") == ex_conv['id']
+          assert not call('GET', f"/channel/wa/conversation/get?id={ex_conv['id']}").get('archived'), '已有归档会话再次发起应恢复到收件箱'
           off_acc = next((a for a in call('GET', '/channel/wa-account/list')
                           if a.get('platform') == 'whatsapp' and a.get('authType') != 'evolution'), None)
           if off_acc:

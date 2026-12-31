@@ -112,12 +112,14 @@ const CustomerDrawer = defineAsyncComponent({
 });
 import type { CustomerColumnPrefs } from './table-columns';
 import type {
+  CrmCustomerDuplicateHit,
   CrmCustomerImportFailure,
   CrmCustomerPageReqVO,
   CrmCustomerPipelineStats,
   CrmCustomerScopeOptions,
   CrmCustomerStatsBlock,
 } from '#/api/crm/customer';
+import type { ActiveStage, QuickChip } from './workbench-state';
 import {
   COMPACT_BREAKPOINT,
   CUSTOMER_COLUMN_DEFS,
@@ -132,6 +134,15 @@ import {
   shouldOpenCustomerOnRowClick,
   toggleCustomerColumnHidden,
 } from './table-columns';
+import {
+  agendaChipState,
+  buildDuplicateNotice,
+  isFilterStale,
+  resolveKanbanRetryAppend,
+  stableQueryKey,
+  toggleArchivedStage as toggleArchivedStageState,
+  toggleQuickChip as toggleQuickChipState,
+} from './workbench-state';
 import { isValidEmail, isValidPhone } from './customer-input';
 import {
   analyzeCustomerHealth,
@@ -167,7 +178,6 @@ const ClawView = defineAsyncComponent(() => import('../claw.vue'));
 
 type MainTab = 'order' | 'pipeline' | 'pool';
 type ViewMode = 'kanban' | 'table';
-type QuickChip = 'all' | 'due' | 'starred';
 
 const route = useRoute();
 const router = useRouter();
@@ -275,6 +285,10 @@ const tableTotal = ref(0);
 /** 列表当前页原始客户（只存当前页），展示用派生见 enrichedTableRows */
 const tableRows = ref<any[]>([]);
 const tableLoading = ref(false);
+/** 列表加载失败（保留旧数据；当前条件与旧数据是否一致见 tableStale） */
+const tableError = ref(false);
+/** 最近一次成功加载列表的筛选 + 分页 key：用于识别「页面上的旧结果不属于当前筛选」 */
+const lastTableSuccessKey = ref<null | string>(null);
 /** 上一次成功加载的分页状态：翻页失败时回退，保证分页器与已展示数据一致 */
 const tableLoadedPage = ref(1);
 const tableLoadedSize = ref(20);
@@ -282,6 +296,8 @@ let tableSeq = 0;
 
 interface KanbanColumnState {
   error: boolean;
+  /** 上次失败的是否为「加载更多」：重试时据此决定 append，避免把已加载卡片重置到第 1 页 */
+  failedAppend: boolean | null;
   loading: boolean;
   pageNo: number;
   rows: any[];
@@ -295,6 +311,7 @@ for (const st of PIPELINE_STAGES) {
     pageNo: 0,
     loading: false,
     error: false,
+    failedAppend: null,
   };
 }
 const kanbanSeqs: Record<number, number> = {};
@@ -304,6 +321,8 @@ const stats = ref<CrmCustomerPipelineStats | null>(null);
 /** 首次渲染即视为统计加载中：避免 onMounted 请求发出前闪出「还没有客户」新手引导 */
 const statsLoading = ref(true);
 const statsError = ref(false);
+/** 最近一次成功加载统计的筛选 key：用于提示阶段计数 / 金额是否仍属于上次筛选 */
+const lastStatsSuccessKey = ref<null | string>(null);
 let statsSeq = 0;
 
 const isKanbanActive = computed(
@@ -541,6 +560,12 @@ const kanbanVisibleStages = computed<number[]>(() =>
     ? [activeStage.value]
     : PIPELINE_STAGES.map((st) => st.value),
 );
+/** 当前看板可见列是否有加载失败（列内保留旧卡片并展示重试；空态判断用） */
+const kanbanAnyError = computed(() =>
+  kanbanVisibleStages.value.some((stage) =>
+    Boolean(kanbanState[stage]?.error),
+  ),
+);
 
 /** 当前已加载的原始行：列表视图取当前页；看板取当前展示列已加载的卡片 */
 const loadedRawRows = computed<any[]>(() => {
@@ -712,6 +737,14 @@ const kanbanColumns = computed(() => {
 
 /** 看板可见列总卡片数：空态判断用统计口径，统计未回时退回各列分页 total */
 const kanbanTotalCards = computed(() => {
+  // 统计失败时旧统计可能属于上一次筛选：改以当前各列实际加载的卡片为准，
+  // 避免旧统计的 0 把新筛选已经加载出来的列整个藏掉
+  if (statsError.value) {
+    return kanbanVisibleStages.value.reduce(
+      (sum, stage) => sum + (kanbanState[stage]?.rows.length ?? 0),
+      0,
+    );
+  }
   if (stats.value) {
     if (typeof activeStage.value === 'number') {
       return stageCountOf(activeStage.value);
@@ -781,10 +814,18 @@ async function quickAdvanceStage(row: any) {
   await applyStageChange(row, next.value, true);
 }
 
-/** 导览条快捷跳转：② 催到期 */
+/** 应用「已暂缓 / 快捷筛选」的下一状态（状态转换纯函数见 workbench-state.ts） */
+function applyStageChipState(next: {
+  activeStage: ActiveStage;
+  quickChip: QuickChip;
+}) {
+  activeStage.value = next.activeStage;
+  quickChip.value = next.quickChip;
+}
+
+/** 导览条快捷跳转：② 催到期（必须离开已暂缓，否则 followDue 与 archived 互斥导致列表恒空） */
 function focusDueCustomers() {
-  activeStage.value = null;
-  quickChip.value = 'due';
+  applyStageChipState(agendaChipState());
   if (chipCounts.value.due === 0) {
     message.info('太棒了，当前没有到期或逾期未跟进的客户');
   }
@@ -897,6 +938,8 @@ const activeFilterChips = computed(() => {
 
 /** 看板空态文案：搜索没匹配 / 星标与到期提醒说明 / 筛选没结果，说清楚是哪一种 */
 const kanbanEmptyText = computed(() => {
+  // 有列加载失败时不能谎称「没有客户」：先提示加载失败并提供重试
+  if (kanbanAnyError.value) return '客户数据加载失败，请点击重试';
   const q = keyword.value.trim();
   if (q) return `没有找到与“${q}”匹配的客户`;
   if (quickChip.value === 'starred') {
@@ -926,13 +969,37 @@ function resetFilters() {
   applyKeywordNow();
 }
 
-/** 切换「已暂缓」视图：到期需跟进只统计未暂缓客户（后端 followDue 会强制 archived=false），进入已暂缓时清掉到期筛选 */
+/**
+ * 切换「已暂缓」视图：快捷筛选（星标重点 / 到期需跟进）只统计未暂缓客户，
+ * 进入已暂缓时一律把 quickChip 置回「全部」，避免 archived=true&starred=true / followDue=true 的组合。
+ */
 function toggleArchivedStage() {
-  const next = activeStage.value === 'archived' ? null : 'archived';
-  activeStage.value = next;
-  if (next === 'archived' && quickChip.value === 'due') {
-    quickChip.value = 'all';
-  }
+  applyStageChipState(
+    toggleArchivedStageState({
+      activeStage: activeStage.value,
+      quickChip: quickChip.value,
+    }),
+  );
+}
+
+/** 快捷筛选「星标重点」：已暂缓视图下先回到未暂缓列表再应用（快捷筛选始终作用于未暂缓列表） */
+function toggleStarChip() {
+  applyStageChipState(
+    toggleQuickChipState(
+      { activeStage: activeStage.value, quickChip: quickChip.value },
+      'starred',
+    ),
+  );
+}
+
+/** 快捷筛选「到期需跟进」：已暂缓视图下先回到未暂缓列表再应用（后端 followDue 强制 archived=false） */
+function toggleDueChip() {
+  applyStageChipState(
+    toggleQuickChipState(
+      { activeStage: activeStage.value, quickChip: quickChip.value },
+      'due',
+    ),
+  );
 }
 
 function clearExtraFilters() {
@@ -1048,6 +1115,67 @@ function buildExportQuery(): CrmCustomerPageReqVO {
   };
 }
 
+/** 当前列表查询（筛选 + 已暂缓 / 阶段 + 分页）的稳定 key */
+function currentTableQueryKey(): string {
+  return stableQueryKey(
+    buildPageQuery({
+      archived: activeStage.value === 'archived',
+      stage: typeof activeStage.value === 'number' ? activeStage.value : undefined,
+      pageNo: tablePage.value,
+      pageSize: tablePageSize.value,
+    }),
+  );
+}
+
+/** 当前统计查询（仅筛选，不含阶段 / 已暂缓 / 分页）的稳定 key */
+function currentStatsQueryKey(): string {
+  return stableQueryKey(buildStatsQuery());
+}
+
+/** 列表加载失败且当前条件与上次成功加载不同：页面上的旧结果不属于当前筛选 */
+const tableStale = computed(
+  () =>
+    tableError.value &&
+    isFilterStale(lastTableSuccessKey.value, currentTableQueryKey()),
+);
+
+/** 统计加载失败且当前筛选与上次成功加载不同：阶段计数 / 金额仍是上次筛选的 */
+const statsStale = computed(
+  () =>
+    statsError.value &&
+    isFilterStale(lastStatsSuccessKey.value, currentStatsQueryKey()),
+);
+
+/** 列表页内错误提示：筛选变化失败时说明旧数据；首屏失败时给出重试入口 */
+const tableErrorHint = computed(() => {
+  if (!tableError.value) return '';
+  if (tableStale.value) return '筛选已变化但加载失败，当前显示上次结果。';
+  if (lastTableSuccessKey.value === null) return '客户列表加载失败，请稍后重试。';
+  return '';
+});
+
+/** 统计错误横幅文案：区分「旧统计」与「完全没有统计」 */
+const statsErrorHint = computed(() => {
+  if (!statsError.value) return '';
+  if (statsStale.value) {
+    return '客户统计加载失败，阶段计数与金额仍是上次筛选的结果，可能不准确。';
+  }
+  if (stats.value) return '客户统计加载失败，阶段计数与金额可能不是最新。';
+  return '客户统计加载失败，阶段计数与金额暂不可用。';
+});
+
+/** 列表空态文案：加载失败时不能宣称「没有符合条件的客户」 */
+const tableEmptyText = computed(() => {
+  if (tableError.value) return '客户列表加载失败，请点击重试';
+  if (quickChip.value === 'due') {
+    return '当前没有到期需跟进的客户（点击任意客户行的「设跟进提醒」即可预约提醒日期）';
+  }
+  if (quickChip.value === 'starred') {
+    return '当前没有星标客户（点击客户名称旁的 ☆ 星星即可添加重点关注）';
+  }
+  return '没有符合当前筛选条件的客户';
+});
+
 // ===== 背调 / 触达进度：只对当前页 / 已加载卡片请求，按 200 一批，结果合并 =====
 const outreachMap = ref<Record<number, OutreachCustomerProgress>>({});
 
@@ -1100,17 +1228,17 @@ async function loadTablePage() {
   const seq = ++tableSeq;
   const requestedPage = tablePage.value;
   const requestedSize = tablePageSize.value;
+  const query = buildPageQuery({
+    archived: activeStage.value === 'archived',
+    stage: typeof activeStage.value === 'number' ? activeStage.value : undefined,
+    pageNo: requestedPage,
+    pageSize: requestedSize,
+  });
+  const queryKey = stableQueryKey(query);
   tableLoading.value = true;
+  tableError.value = false;
   try {
-    const res: any = await getCustomerPage(
-      buildPageQuery({
-        archived: activeStage.value === 'archived',
-        stage:
-          typeof activeStage.value === 'number' ? activeStage.value : undefined,
-        pageNo: requestedPage,
-        pageSize: requestedSize,
-      }),
-    );
+    const res: any = await getCustomerPage(query);
     if (seq !== tableSeq) return;
     const list: any[] = Array.isArray(res?.list) ? res.list : [];
     const total = Number(res?.total ?? list.length) || 0;
@@ -1123,6 +1251,8 @@ async function loadTablePage() {
       tablePage.value = 1;
       tablePageSize.value = requestedSize;
       selectedIds.value = [];
+      // 空结果同样是一次成功加载：记录条件，后续失败时才能判断旧结果是否过期
+      lastTableSuccessKey.value = queryKey;
       return;
     }
     // 删除 / 阶段推进 / 批量放公海后最后一页可能被清空：自动回退到最后一个有数据的页码
@@ -1141,6 +1271,7 @@ async function loadTablePage() {
     tableLoadedSize.value = requestedSize;
     tablePage.value = requestedPage;
     tablePageSize.value = requestedSize;
+    lastTableSuccessKey.value = queryKey;
     // reload 后丢掉不在当前页的勾选：批量操作只作用于当前页看得见的客户
     const validIds = new Set(list.map((c: any) => c.id));
     selectedIds.value = selectedIds.value.filter((id) => validIds.has(id));
@@ -1148,10 +1279,11 @@ async function loadTablePage() {
     prefetchRowMeta(list.map((c: any) => c.id));
   } catch {
     if (seq !== tableSeq) return;
+    tableError.value = true;
     // 翻页失败：保留上一页数据并回退分页器，避免停在未加载成功的页码
     tablePage.value = tableLoadedPage.value;
     tablePageSize.value = tableLoadedSize.value;
-    message.error('客户列表加载失败，已保留上一页数据，请稍后重试');
+    message.error('客户列表加载失败，已保留上次加载的数据，请稍后重试');
   } finally {
     if (seq === tableSeq) tableLoading.value = false;
   }
@@ -1189,11 +1321,14 @@ async function loadKanbanColumn(
     }
     col.total = total;
     col.pageNo = pageNo;
+    col.failedAppend = null;
     if (options.skipMeta !== true) prefetchRowMeta(list.map((c: any) => c.id));
   } catch {
     if (kanbanSeqs[stage] !== seq) return;
     // 失败保留已加载卡片与当前页码；加载更多失败后再次点击仍从同一页重试
     col.error = true;
+    // 记录失败的是「加载更多」还是首屏 / 刷新：重试时据此决定继续追加还是从第 1 页重取
+    col.failedAppend = options.append === true;
     message.error(`「${getStageMeta(stage).label}」列加载失败，请稍后重试`);
   } finally {
     if (kanbanSeqs[stage] === seq) col.loading = false;
@@ -1217,16 +1352,35 @@ function loadMoreKanban(stage: number) {
   void loadKanbanColumn(stage, { append: true });
 }
 
+/**
+ * 看板列失败重试：追加失败继续 append=true（重取 col.pageNo + 1），
+ * 首屏 / 刷新失败才 append=false（从第 1 页重取）。
+ * loadKanbanColumn 失败时不会改 col.pageNo / col.rows，重试成功后才会更新。
+ */
+function retryKanbanColumn(stage: number) {
+  const col = kanbanState[stage];
+  if (!col) return;
+  const append = resolveKanbanRetryAppend({
+    failedAppend: col.failedAppend,
+    loadedRows: col.rows.length,
+    pageNo: col.pageNo,
+  });
+  void loadKanbanColumn(stage, { append });
+}
+
 // ===== 顶部统计：/crm/customer/pipeline-stats =====
 async function loadStats() {
   if (isSalesmind.value) return;
   const seq = ++statsSeq;
+  const query = buildStatsQuery();
+  const queryKey = stableQueryKey(query);
   statsLoading.value = true;
   statsError.value = false;
   try {
-    const res = await getCustomerPipelineStats(buildStatsQuery());
+    const res = await getCustomerPipelineStats(query);
     if (seq !== statsSeq) return;
     stats.value = res ?? null;
+    lastStatsSuccessKey.value = queryKey;
     // 范围权限回退：当前范围不再可用时回到「我的客户」
     syncScopeByPermission();
   } catch {
@@ -1247,6 +1401,15 @@ async function loadPipeline() {
     loadStats(),
     isKanbanActive.value ? loadKanbanColumns() : loadTablePage(),
   ]);
+}
+
+/**
+ * 页内「重试」：若仍在展示上一次筛选的旧结果，先把页码回到第 1 页再重取，
+ * 否则新筛选的请求会落到上一次成功加载的旧页码上。
+ */
+function retryCurrentFilter() {
+  if (tableStale.value && tablePage.value !== 1) tablePage.value = 1;
+  void loadPipeline();
 }
 
 /**
@@ -1347,15 +1510,35 @@ async function loadTriageBadge() {
   }
 }
 
+let taxonomySeq = 0;
+
 async function loadTaxonomyAndUsers() {
+  const seq = ++taxonomySeq;
   const [tList, nList, uList] = await Promise.all([
-    getTagList().catch(() => []),
-    getCustomerNatureList().catch(() => []),
+    getTagList().catch(() => null),
+    getCustomerNatureList().catch(() => null),
     getSimpleUserList().catch(() => []),
     refreshDemandProducts(),
   ]);
-  tags.value = tList || [];
-  natures.value = nList || [];
+  // 只采用最后一次请求的结果，避免并发刷新时旧快照覆盖新数据
+  if (seq !== taxonomySeq) return;
+  // 拉取失败时保留上一次的标签/性质，避免把页面上的名称误清空（并错误重置筛选）
+  if (Array.isArray(tList)) {
+    tags.value = tList;
+    // 当前筛选引用的标签已被删除时重置筛选，避免空结果且筛选条显示 #id；watch 会自动重载列表
+    if (filterTagId.value && !tList.some((t) => t.id === filterTagId.value)) {
+      filterTagId.value = undefined;
+    }
+  }
+  if (Array.isArray(nList)) {
+    natures.value = nList;
+    if (
+      filterNatureId.value &&
+      !nList.some((n) => n.id === filterNatureId.value)
+    ) {
+      filterNatureId.value = undefined;
+    }
+  }
   simpleUsers.value = (uList as any[]) || [];
 }
 
@@ -1688,9 +1871,9 @@ async function handleCreateCustomer() {
     return;
   }
   // 服务端全库查重（不再依赖前端已加载的列表）：返回最多 3 条可能重复的既有客户
-  let duplicates: any[] = [];
+  let duplicates: CrmCustomerDuplicateHit[] = [];
   try {
-    const res: any = await checkCustomerDuplicate({
+    const res = await checkCustomerDuplicate({
       name: name || undefined,
       companyName: company || undefined,
       email: email || undefined,
@@ -1701,13 +1884,10 @@ async function handleCreateCustomer() {
     // 查重服务异常不阻断建档：明确提示用户自行确认未重复
     message.warning('查重服务暂不可用，已跳过重复校验；保存前请确认未重复建档');
   }
-  if (duplicates.length > 0) {
-    const names = duplicates
-      .map((c: any) => `「${c?.name || c?.companyName || `#${c?.id ?? '?'}`}」`)
-      .join('、');
-    message.error(
-      `客户列表里已有${names}，与本次填写的姓名、公司、邮箱或号码重复，请勿重复建档`,
-    );
+  // 任一命中为脱敏（当前账号无查看权限）时不列出任何姓名；公司名不再单独触发重复
+  const duplicateNotice = buildDuplicateNotice(duplicates);
+  if (duplicateNotice) {
+    message.error(duplicateNotice);
     return;
   }
   await doCreateCustomer();
@@ -1955,7 +2135,16 @@ async function handleDoImport() {
     importOpen.value = false;
     importFile.value = undefined;
     importFileList.value = [];
-    await Promise.all([loadPipeline(), refreshDemandProducts(true)]);
+    // 回到「全部 / 未暂缓」的第 1 页并清空勾选，避免停留在旧阶段、已暂缓或第 N 页看不到新导入客户
+    tablePage.value = 1;
+    activeStage.value = null;
+    selectedIds.value = [];
+    // 列表/看板、需求产品、标签与客户性质一起刷新：导入时自动创建的标签/性质立刻有名称可显示
+    await Promise.all([
+      loadPipeline(),
+      refreshDemandProducts(true),
+      loadTaxonomyAndUsers(),
+    ]);
     importResultOpen.value = true;
   } finally {
     importing.value = false;
@@ -2223,7 +2412,8 @@ watch(
     else if (q.tab === 'settings' && isAdminRole.value) settingsOpen.value = true;
     else if (q.tab === 'agenda') {
       mainTab.value = 'pipeline';
-      quickChip.value = 'due';
+      // 必须离开已暂缓视图：followDue 与 archived 互斥，否则列表恒为空
+      applyStageChipState(agendaChipState());
     }
     if (q.customerId && Number(q.customerId) > 0) {
       inspectCustomer(Number(q.customerId));
@@ -2628,7 +2818,7 @@ onBeforeUnmount(() => {
       >
         <span class="inline-flex items-center gap-1.5">
           <IconifyIcon icon="lucide:alert-triangle" class="size-3.5 shrink-0" />
-          <span>客户统计加载失败，阶段计数与金额暂不可用。</span>
+          <span>{{ statsErrorHint }}</span>
         </span>
         <button
           type="button"
@@ -2660,7 +2850,7 @@ onBeforeUnmount(() => {
               type="button"
               class="wb-chip"
               :class="{ 'wb-chip--amber': quickChip === 'starred' }"
-              @click="quickChip = quickChip === 'starred' ? 'all' : 'starred'"
+              @click="toggleStarChip"
             >
               <IconifyIcon icon="lucide:star" class="size-3.5 text-[#FF9500]" />
               <span>星标重点</span>
@@ -2673,7 +2863,7 @@ onBeforeUnmount(() => {
               type="button"
               class="wb-chip"
               :class="{ 'wb-chip--red': quickChip === 'due' }"
-              @click="quickChip = quickChip === 'due' ? 'all' : 'due'"
+              @click="toggleDueChip"
             >
               <IconifyIcon icon="lucide:calendar-clock" class="size-3.5 text-[#D70015]" />
               <span>到期需跟进</span>
@@ -2971,7 +3161,7 @@ onBeforeUnmount(() => {
 
       <!-- 新手零客户引导态 -->
       <div
-        v-if="!loading && !hasAnyCustomer && !keyword"
+        v-if="!loading && !hasAnyCustomer && !keyword && !statsError"
         class="wb-onboarding"
       >
         <div class="wb-ob-head">
@@ -3049,6 +3239,14 @@ onBeforeUnmount(() => {
             :image="Empty.PRESENTED_IMAGE_SIMPLE"
             :description="kanbanEmptyText"
           />
+          <button
+            v-if="kanbanAnyError || statsError"
+            type="button"
+            class="wb-ghost-btn !h-8"
+            @click="retryCurrentFilter"
+          >
+            重试
+          </button>
           <button
             v-if="hasActiveFilter"
             type="button"
@@ -3224,11 +3422,16 @@ onBeforeUnmount(() => {
 
                 <!-- 彩色业务标签 -->
                 <div
-                  v-if="Array.isArray(card.tagIds) && card.tagIds.length"
+                  v-if="
+                    Array.isArray(card.tagIds) &&
+                    card.tagIds.some((tid: number) => Boolean(tagNameById(tid)))
+                  "
                   class="mt-1.5 flex flex-wrap gap-1"
                 >
                   <span
-                    v-for="tid in card.tagIds.slice(0, 3)"
+                    v-for="tid in card.tagIds
+                      .filter((tid: number) => Boolean(tagNameById(tid)))
+                      .slice(0, 3)"
                     :key="tid"
                     class="rounded-full px-2 py-0.5 text-[10px] font-semibold"
                     :style="{
@@ -3236,7 +3439,7 @@ onBeforeUnmount(() => {
                       background: `${tagColorById(tid)}15`,
                     }"
                   >
-                    {{ tagNameById(tid) || `#${tid}` }}
+                    {{ tagNameById(tid) }}
                   </span>
                 </div>
 
@@ -3416,7 +3619,7 @@ onBeforeUnmount(() => {
                 <button
                   type="button"
                   class="wb-ghost-btn !h-7 !text-[11.5px]"
-                  @click="loadKanbanColumn(col.value)"
+                  @click="retryKanbanColumn(col.value)"
                 >
                   加载失败，点击重试
                 </button>
@@ -3444,6 +3647,24 @@ onBeforeUnmount(() => {
 
       <!-- ========== 视图 2：清爽列表视图 ========== -->
       <div v-else class="wb-table-wrap">
+        <!-- 列表加载失败：筛选变化后保留旧结果时必须说明当前展示的是上次筛选的数据 -->
+        <div
+          v-if="tableErrorHint"
+          class="mb-2 flex items-center justify-between gap-2 rounded-xl border border-[#FF9500]/30 bg-[#FFF8EB] px-3 py-1.5 text-[12px] text-[#9A4400]"
+        >
+          <span class="inline-flex items-center gap-1.5">
+            <IconifyIcon icon="lucide:alert-triangle" class="size-3.5 shrink-0" />
+            <span>{{ tableErrorHint }}</span>
+          </span>
+          <button
+            type="button"
+            class="shrink-0 cursor-pointer border-none bg-transparent p-0 text-[12px] font-semibold text-[#0071E3] hover:underline"
+            @click="retryCurrentFilter"
+          >
+            点此重试
+          </button>
+        </div>
+
         <div v-if="selectedIds.length > 0" class="wb-batch-bar">
           <span class="text-[12.5px] font-semibold text-[#1D1D1F]">
             已勾选 <b class="text-[#0071E3]">{{ selectedIds.length }}</b> 位客户
@@ -3529,13 +3750,7 @@ onBeforeUnmount(() => {
             <template #emptyText>
               <Empty
                 :image="Empty.PRESENTED_IMAGE_SIMPLE"
-                :description="
-                  quickChip === 'due'
-                    ? '当前没有到期需跟进的客户（点击任意客户行的「设跟进提醒」即可预约提醒日期）'
-                    : quickChip === 'starred'
-                      ? '当前没有星标客户（点击客户名称旁的 ☆ 星星即可添加重点关注）'
-                      : '没有符合当前筛选条件的客户'
-                "
+                :description="tableEmptyText"
               />
             </template>
 
@@ -4321,7 +4536,7 @@ onBeforeUnmount(() => {
               ① 下载标准导入模板
             </div>
             <p class="mt-0.5 text-[12px] leading-relaxed text-[#6E6E73]">
-              内置 20 个标准字段（含需求产品、负责人姓名自动匹配、跟进情况、表单来源与下拉字典）。
+              内置 22 个标准字段（含客户标签、客户性质），同时包含需求产品、负责人姓名自动匹配、跟进情况、表单来源与下拉字典。
             </p>
           </div>
           <button
@@ -4354,6 +4569,18 @@ onBeforeUnmount(() => {
             按「客户名称 / 联系电话 / 客户邮箱」任一重复即判定为重复客户，<b>禁止导入、不覆盖已有客户资料</b>，其余正常客户继续导入。<br />
             · 名称/邮箱忽略首尾空格与英文大小写；联系电话统一国际区号并去掉空格、括号、连接符后匹配<br />
             · 空白字段不参与查重；查重范围覆盖公司全部客户（含其他业务员名下与公海），同一份文件内也会查重
+          </div>
+          <div class="rounded-lg border border-[#0071E3]/15 bg-[#F5F9FF] px-3 py-2 text-[12px] leading-relaxed text-[#48484A]">
+            <b class="text-[#1D1D1F]">客户标签 / 客户性质说明：</b>
+            <div class="mt-1">
+              · <b>客户标签：</b>多选，多个标签用逗号或顿号分隔（如 高意向、VIP）；未创建的标签会自动新增，并同步到「询盘分流、标签与公海规则 → 客户标签」。
+            </div>
+            <div class="mt-0.5">
+              · <b>客户性质：</b>单选；未创建的性质会自动新增，并同步到对应「客户性质」选项卡。
+            </div>
+            <div class="mt-0.5">
+              · 两者独立读取/存储/展示，同名互不影响；哪个字段没填就保持为空，列表显示「—」。
+            </div>
           </div>
         </div>
       </div>

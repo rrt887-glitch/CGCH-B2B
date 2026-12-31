@@ -1655,32 +1655,42 @@ const scriptCategories = ref<QuickReplyApi.Category[]>([]);
 const scriptTotalCount = ref(0);
 const scriptUncatCount = ref(0);
 const quickList = ref<QuickReplyApi.Item[]>([]);
+/** 话术列表加载失败时的错误态：保留上次结果并允许重试，不伪装成「暂无匹配话术」 */
+const quickError = ref('');
 const pendingAttachments = ref<PendingComposeAttachment[]>([]);
 const attachmentErrors = ref<Record<string, string>>({});
 
+/**
+ * 当前分类筛选值是否仍有对应选项：
+ * 分类被删 / 分类接口失败 / 「未分类」没有数据时回退到「全部」，避免 Select 回显原始数字 ID 或 uncategorized。
+ */
+function ensureScriptCatFilterVisible() {
+  if (scriptCatFilter.value === 'all') return;
+  const available =
+    scriptCatFilter.value === 'uncategorized'
+      ? scriptUncatCount.value > 0
+      : scriptCategories.value.some((c) => c.id === scriptCatFilter.value);
+  if (!available) scriptCatFilter.value = 'all';
+}
+
+let scriptCatSeq = 0;
 async function loadScriptCategories() {
+  const seq = ++scriptCatSeq;
   try {
     const res = await getQuickReplyCategories();
+    // 仅最后一次请求可写分类/计数/筛选回退，避免慢响应覆盖新结果
+    if (seq !== scriptCatSeq) return;
     scriptCategories.value = res?.categories ?? [];
     scriptTotalCount.value = res?.totalCount ?? 0;
     scriptUncatCount.value = res?.uncategorizedCount ?? 0;
     // 分类在设置页/他人操作中被删，或「未分类」已无数据 → 回退到全部分类，
     // 避免选择框显示原始数字/uncategorized 而列表为空
-    if (
-      typeof scriptCatFilter.value === 'number' &&
-      !scriptCategories.value.some((c) => c.id === scriptCatFilter.value)
-    ) {
-      scriptCatFilter.value = 'all';
-    } else if (
-      scriptCatFilter.value === 'uncategorized' &&
-      scriptUncatCount.value === 0
-    ) {
-      scriptCatFilter.value = 'all';
-    }
+    ensureScriptCatFilterVisible();
   } catch {
-    scriptCategories.value = [];
-    scriptTotalCount.value = 0;
-    scriptUncatCount.value = 0;
+    if (seq !== scriptCatSeq) return;
+    // 分类接口失败：保留上一次成功加载的分类/计数（若有），避免清空后 Select 回显数字 ID；
+    // 若当前筛选值不在保留的列表里（或从未加载成功），回退到「全部」且不触发额外请求
+    ensureScriptCatFilterVisible();
   }
 }
 
@@ -1690,6 +1700,7 @@ async function loadQuick() {
   clearTimeout(quickSearchTimer);
   const seq = ++quickReqSeq;
   quickLoading.value = true;
+  quickError.value = '';
   try {
     const query: QuickReplyApi.ListQuery = {
       keyword: quickKeyword.value.trim() || undefined,
@@ -1700,10 +1711,16 @@ async function loadQuick() {
       query.categoryId = scriptCatFilter.value;
     }
     const res = await getQuickReplies(query);
-    if (seq === quickReqSeq) quickList.value = res;
+    if (seq === quickReqSeq) {
+      quickList.value = res;
+      quickError.value = '';
+    }
   } catch {
     if (seq === quickReqSeq) {
-      quickList.value = [];
+      // 保留上次成功结果并展示明确错误态（含重试入口）；不要把加载失败当成空结果
+      quickError.value = quickList.value.length
+        ? '话术加载失败，以下为上次结果，请重试'
+        : '话术加载失败，请稍后重试';
       message.error('话术加载失败，请稍后重试');
     }
   } finally {
@@ -1726,10 +1743,13 @@ watch(inspectorTab, (tab) => {
   }
 });
 watch(scriptCatFilter, () => {
+  quickError.value = '';
   void loadQuick();
 });
 // 输入即搜（250ms 防抖）：回车/放大镜/点 X 走 @search 立即触发；普通输入与键盘退格清空也会自动筛选
 watch(quickKeyword, () => {
+  // 用户输入/清空时立即清掉旧错误态，再防抖发起新请求
+  quickError.value = '';
   clearTimeout(quickSearchTimer);
   quickSearchTimer = setTimeout(() => void loadQuick(), 250);
 });
@@ -2973,11 +2993,15 @@ const COUNTRY_CODES = [
   { value: '+57', label: '+57 哥伦比亚' },
   { value: '+51', label: '+51 秘鲁' },
 ];
+/** 已停用的号码不参与发起新会话（列表过滤 / 自动选择都只考虑 enabled !== false 的账号） */
+const isNewChatAccountEnabled = (x: ChannelWaApi.Account) => x.enabled !== false;
 const newAccountOptions = computed(() =>
-  waAccounts.value.map((x) => ({
-    value: x.id,
-    label: `${x.displayPhone || x.name || x.phoneNumberId}${x.authType === 'evolution' ? '（扫码）' : ''}`,
-  })),
+  waAccounts.value
+    .filter(isNewChatAccountEnabled)
+    .map((x) => ({
+      value: x.id,
+      label: `${x.displayPhone || x.name || x.phoneNumberId}${x.authType === 'evolution' ? '（扫码）' : ''}`,
+    })),
 );
 /** 当前所选发送号码是否为官方 Cloud API 账号：官方无法做发送前注册状态预检，只做格式校验 */
 const newAccountIsOfficial = computed(() => {
@@ -3003,21 +3027,25 @@ let newChatReqSeq = 0;
 
 /** 选一个可用的 WhatsApp 发送号码：优先当前已连接的扫码号 → 首个已连接扫码号 → 当前 WhatsApp 号 → 首个 WhatsApp 号 */
 function pickWhatsAppAccountForNewChat(): number | undefined {
+  const enabledWa = waAccounts.value.filter(isNewChatAccountEnabled);
   const currentAcc = accounts.value.find((x) => x.id === accountId.value);
   if (
     currentAcc &&
     isWa(currentAcc) &&
+    isNewChatAccountEnabled(currentAcc) &&
     currentAcc.authType === 'evolution' &&
     currentAcc.connState === 'open'
   ) {
     return currentAcc.id;
   }
-  const connectedScan = waAccounts.value.find(
+  const connectedScan = enabledWa.find(
     (x) => x.authType === 'evolution' && x.connState === 'open',
   );
   if (connectedScan) return connectedScan.id;
-  if (currentAcc && isWa(currentAcc)) return currentAcc.id;
-  return waAccounts.value[0]?.id;
+  if (currentAcc && isWa(currentAcc) && isNewChatAccountEnabled(currentAcc)) {
+    return currentAcc.id;
+  }
+  return enabledWa[0]?.id;
 }
 
 /** 新建会话弹窗：实时格式校验（空号码不报错；非空时实时显示格式错误或清除错误） */
@@ -3059,11 +3087,20 @@ function openNewChat(prefill?: {
   country?: string;
   phone?: string;
 }) {
+  if (!waAccounts.value.some(isNewChatAccountEnabled)) {
+    message.warning('请先启用或绑定可用的 WhatsApp 号码');
+    return;
+  }
   newChatReqSeq++;
   const selected = accounts.value.find((x) => x.id === accountId.value);
+  const prefilled = accounts.value.find(
+    (x) => x.id === prefill?.accountId && isWa(x) && isNewChatAccountEnabled(x),
+  );
   newForm.accountId =
-    prefill?.accountId ??
-    (selected && isWa(selected) ? selected.id : pickWhatsAppAccountForNewChat());
+    prefilled?.id ??
+    (selected && isWa(selected) && isNewChatAccountEnabled(selected)
+      ? selected.id
+      : pickWhatsAppAccountForNewChat());
   if (prefill?.country) newCountry.value = prefill.country;
   if (!newCountry.value) newCountry.value = '+86';
   newPhone.value = prefill?.phone ?? '';
@@ -3110,8 +3147,8 @@ async function handleCustomerQuickContact(targetCustId: number) {
     );
     return;
   }
-  if (!waAccounts.value.length) {
-    message.warning('请先绑定可用的 WhatsApp 号码');
+  if (!waAccounts.value.some(isNewChatAccountEnabled)) {
+    message.warning('请先启用或绑定可用的 WhatsApp 号码');
     return;
   }
   const preferred = newCountry.value || '+86';
@@ -3125,8 +3162,15 @@ async function handleCustomerQuickContact(targetCustId: number) {
   message.info('已从客户资料填入号码，请确认后点击「确认」发起会话');
 }
 
-/** 新建 / 命中已有会话后：刷新列表并打开；按编号兜底查询，找不到时提示一次 */
-async function openConversationAfterCreate(id: number, fallbackTip?: string) {
+/** 会话已创建 / 已存在但本次无法打开时的明确提示（弹窗已关闭，不能静默失败） */
+const CONVERSATION_OPEN_UNCONFIRMED_MESSAGE =
+  '会话已创建/已存在，但当前无法打开，可能由其他同事负责或列表刷新失败，请稍后重试';
+
+/**
+ * 新建 / 命中已有会话后：刷新列表并打开；按编号兜底查询。
+ * 返回是否成功打开；找不到时由调用方给出一次明确 warning（不再静默失败）。
+ */
+async function openConversationAfterCreate(id: number) {
   await loadConversations(true);
   let conv = conversations.value.find((x) => x.id === id);
   if (!conv) {
@@ -3138,12 +3182,12 @@ async function openConversationAfterCreate(id: number, fallbackTip?: string) {
     await openConversation(conv);
     return true;
   }
-  if (fallbackTip) message.success(fallbackTip);
   return false;
 }
 
 /**
- * 名片发起私聊：先做与新建会话一致的格式校验；扫码账号先校验是否已注册（existing 直接打开），
+ * 名片发起私聊：先做与新建会话一致的格式校验；扫码账号先校验是否已注册，
+ * 已有会话（existing）也继续走 create 兜底（后端复用原会话并恢复归档 / 补齐空会话时间），
  * 未注册 / 无法验证用 warning 精确提示一次并拦截；官方账号跳过校验直接创建。
  */
 async function startChatFromContact(payload: { digits: string; name: string }) {
@@ -3154,7 +3198,7 @@ async function startChatFromContact(payload: { digits: string; name: string }) {
     (currentAcc && isWa(currentAcc) ? currentAcc.id : undefined) ??
     pickWhatsAppAccountForNewChat();
   if (!accId) {
-    message.warning('请先绑定可用的 WhatsApp 号码');
+    message.warning('请先启用或绑定可用的 WhatsApp 号码');
     return;
   }
   const raw = String(payload.digits || '').replaceAll(/\D/g, '');
@@ -3164,21 +3208,18 @@ async function startChatFromContact(payload: { digits: string; name: string }) {
     message.warning(check.error || '名片中的号码格式不正确，请复制后手动发起会话');
     return;
   }
-  let conversationId: number | undefined;
   if (isScanAccount(accId)) {
     let verify: ChannelWaApi.NumberVerifyResult;
     try {
       verify = await verifyWaNumber(accId, check.e164, {
         showErrorMessage: false,
       });
-    } catch {
-      // 校验请求异常 / 超时 / 403：按暂时无法验证处理，不能误判为未注册
-      message.warning(WA_VERIFY_UNAVAILABLE_MESSAGE);
+    } catch (e: any) {
+      // 校验请求异常 / 超时 / 403 / 停用账号等：优先展示后端中文业务文案，取不到再按暂时无法验证处理，不能误判为未注册
+      message.warning(apiErrorText(e, WA_VERIFY_UNAVAILABLE_MESSAGE));
       return;
     }
-    if (verify.status === 'existing' && verify.existingConversationId) {
-      conversationId = verify.existingConversationId;
-    } else if (verify.status === 'unregistered') {
+    if (verify.status === 'unregistered') {
       message.warning(WA_NOT_REGISTERED_MESSAGE);
       return;
     } else if (verify.status === 'unknown') {
@@ -3194,15 +3235,12 @@ async function startChatFromContact(payload: { digits: string; name: string }) {
     }
   }
   try {
-    if (conversationId == null) {
-      conversationId = await createWaConversation(accId, check.digits, {
-        showErrorMessage: false,
-      });
-    }
-    await openConversationAfterCreate(
-      conversationId,
-      `已创建与「${payload.name}」的会话`,
-    );
+    // existing 也走 create：后端不会重复创建，但会复用原会话并把归档恢复到收件箱、补齐空会话 lastMessageTime
+    const conversationId = await createWaConversation(accId, check.digits, {
+      showErrorMessage: false,
+    });
+    const opened = await openConversationAfterCreate(conversationId);
+    if (!opened) message.warning(CONVERSATION_OPEN_UNCONFIRMED_MESSAGE);
   } catch (e: any) {
     // 已关闭全局错误提示：这里按后端友好文案只提示一次
     message.error(apiErrorText(e, '创建会话失败，请稍后重试'));
@@ -3260,7 +3298,8 @@ async function focusNewConversation(id: number, sentAccountId?: number) {
     );
   }
   if (!conv) {
-    message.success('会话已创建，但列表刷新稍慢，请稍后在列表顶部查看');
+    // 会话已创建/已存在但打不开（如当前用户无权查看、列表刷新失败）：明确 warning，不能静默或假装成功
+    message.warning(CONVERSATION_OPEN_UNCONFIRMED_MESSAGE);
     return;
   }
   conversations.value = [conv, ...conversations.value.filter((x) => x.id !== id)];
@@ -3287,28 +3326,25 @@ async function confirmNewChat() {
   newSending.value = true;
   try {
     let conversationId: number | undefined;
+    let wasExisting = false;
     if (scan) {
       let verify: ChannelWaApi.NumberVerifyResult;
       try {
         verify = await verifyWaNumber(accountId, check.e164, {
           showErrorMessage: false,
         });
-      } catch {
+      } catch (e: any) {
         if (seq !== newChatReqSeq || !newOpen.value) return;
-        // 校验请求异常 / 超时 / 403：按暂时无法验证处理，绝不误判为未注册
-        newPhoneError.value = WA_VERIFY_UNAVAILABLE_MESSAGE;
+        // 校验请求异常 / 超时 / 403 / 停用账号等：优先后端中文业务文案，取不到再按暂时无法验证处理，绝不误判为未注册
+        newPhoneError.value = apiErrorText(e, WA_VERIFY_UNAVAILABLE_MESSAGE);
         return;
       }
       // 输入 / 账号已变化或弹窗已关闭：丢弃旧响应
       if (seq !== newChatReqSeq || !newOpen.value) return;
       if (verify.status === 'existing') {
-        // 已有会话：直接刷新并打开，不创建（不改动用户的列表筛选）
-        if (verify.existingConversationId != null) {
-          newOpen.value = false;
-          await openConversationAfterCreate(verify.existingConversationId);
-          return;
-        }
-        // 极端情况没有返回会话编号：走 create 兜底（后端发现已有会话会直接复用）
+        // 已有会话也继续走 create：后端复用原会话，并把归档恢复到收件箱、补齐空会话 lastMessageTime；
+        // 不能直接拿 existingConversationId 打开，否则归档会话发消息后可能在收件箱里找不到
+        wasExisting = true;
       } else if (verify.status === 'unregistered') {
         newPhoneError.value = WA_NOT_REGISTERED_MESSAGE;
         return;
@@ -3322,21 +3358,27 @@ async function confirmNewChat() {
         return;
       }
     }
-    if (conversationId == null) {
-      try {
-        conversationId = await createWaConversation(accountId, check.digits, {
-          showErrorMessage: false,
-        });
-      } catch (error: any) {
-        if (seq !== newChatReqSeq || !newOpen.value) return;
-        // 创建 / 兜底校验失败：行内提示一次（后端已返回友好文案），不再弹第二条 toast
-        newPhoneError.value = apiErrorText(error, '创建会话失败，请稍后重试');
-        return;
-      }
+    // 无论 verify 为 registered / unsupported / existing，都调用 create 兜底：
+    // 已有会话不会重复创建，但会恢复归档 / 补齐空会话时间；已关闭全局错误提示，失败只在行内提示一次
+    try {
+      conversationId = await createWaConversation(accountId, check.digits, {
+        showErrorMessage: false,
+      });
+    } catch (error: any) {
+      if (seq !== newChatReqSeq || !newOpen.value) return;
+      // 创建 / 兜底校验失败：行内提示一次（后端已返回友好文案），不再弹第二条 toast
+      newPhoneError.value = apiErrorText(error, '创建会话失败，请稍后重试');
+      return;
     }
-    if (seq !== newChatReqSeq || !newOpen.value) return;
+    if (conversationId == null || seq !== newChatReqSeq || !newOpen.value) return;
     newOpen.value = false;
-    await focusNewConversation(conversationId, accountId);
+    if (wasExisting) {
+      // 已有会话沿用原路径：刷新并打开，不改动用户当前的列表筛选；打不开时给出一次明确 warning
+      const opened = await openConversationAfterCreate(conversationId);
+      if (!opened) message.warning(CONVERSATION_OPEN_UNCONFIRMED_MESSAGE);
+    } else {
+      await focusNewConversation(conversationId, accountId);
+    }
   } finally {
     newSending.value = false;
   }
@@ -5144,6 +5186,9 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                             size="small"
                             class="w-32 shrink-0"
                             :options="scriptCatOptions"
+                            :get-popup-container="
+                              (trigger: any) => trigger?.parentNode
+                            "
                           />
                           <InputSearch
                             v-model:value="quickKeyword"
@@ -5156,8 +5201,26 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                         </div>
                         <Spin :spinning="quickLoading">
                           <div class="mt-2.5 flex max-h-80 flex-col gap-2 overflow-auto pr-0.5">
+                            <div
+                              v-if="quickError && !quickLoading"
+                              class="flex items-center justify-between gap-2 rounded-lg bg-[#FFF2F0] px-2.5 py-2 text-[12px] leading-[18px] text-[#CF1322]"
+                              role="alert"
+                            >
+                              <span>{{ quickError }}</span>
+                              <button
+                                type="button"
+                                class="shrink-0 cursor-pointer border-0 bg-transparent p-0 text-[12px] font-semibold text-[#0071E3] hover:underline"
+                                @click="loadQuick"
+                              >
+                                重试
+                              </button>
+                            </div>
                             <Empty
-                              v-if="!quickLoading && quickList.length === 0"
+                              v-if="
+                                !quickLoading &&
+                                !quickError &&
+                                quickList.length === 0
+                              "
                               :image="Empty.PRESENTED_IMAGE_SIMPLE"
                               description="暂无匹配话术，可在「设置 → 话术库」添加"
                             />
@@ -5515,8 +5578,22 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
 
           <Spin :spinning="quickLoading" wrapper-class-name="flex-1 min-h-0">
             <div class="flex flex-col gap-2.5">
+              <div
+                v-if="quickError && !quickLoading"
+                class="flex items-center justify-between gap-2 rounded-lg bg-[#FFF2F0] px-2.5 py-2 text-[12px] leading-[18px] text-[#CF1322]"
+                role="alert"
+              >
+                <span>{{ quickError }}</span>
+                <button
+                  type="button"
+                  class="shrink-0 cursor-pointer border-0 bg-transparent p-0 text-[12px] font-semibold text-[#0071E3] hover:underline"
+                  @click="loadQuick"
+                >
+                  重试
+                </button>
+              </div>
               <Empty
-                v-if="!quickLoading && quickList.length === 0"
+                v-if="!quickLoading && !quickError && quickList.length === 0"
                 :image="Empty.PRESENTED_IMAGE_SIMPLE"
                 description="暂无匹配话术"
               >
@@ -6318,6 +6395,10 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
     title="发起新对话"
     ok-text="确认"
     :confirm-loading="newSending"
+    :closable="!newSending"
+    :keyboard="!newSending"
+    :mask-closable="!newSending"
+    :cancel-button-props="{ disabled: newSending }"
     :width="560"
     wrap-class-name="ap-modal-sheet"
     @ok="confirmNewChat"
@@ -6328,6 +6409,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
         <Select
           v-model:value="newForm.accountId"
           :options="newAccountOptions"
+          :disabled="newSending"
           class="w-full"
           aria-label="发送号码"
           placeholder="选择发送号码"
@@ -6340,6 +6422,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
           :filter-option="filterCountry"
           show-search
           class="nc-code"
+          :disabled="newSending"
           aria-label="区号"
           placeholder="区号"
         />
@@ -6351,6 +6434,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
           aria-label="电话号码"
           placeholder="请输入电话号码"
           allow-clear
+          :disabled="newSending"
           @update:value="newPhoneError = ''"
           @press-enter="confirmNewChat"
         />

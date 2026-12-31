@@ -50,6 +50,7 @@ public interface ErrorCodeConstants {
     ErrorCode WA_PHONE_VERIFY_UNAVAILABLE = new ErrorCode(1_030_002_021, "暂时无法验证该号码，请稍后重试");
     ErrorCode WA_SEND_FAILED = new ErrorCode(1_030_002_022, "发送失败，请稍后重试或检查号码是否已注册 WhatsApp");
     ErrorCode MESSAGE_SEND_FAILED = new ErrorCode(1_030_002_023, "发送失败，请稍后重试");
+    ErrorCode WA_ACCOUNT_DISABLED = new ErrorCode(1_030_002_024, "该号码已停用，请启用后再操作");
     ErrorCode META_PLATFORM_INVALID = new ErrorCode(1_030_002_012, "不支持的平台：{}");
     ErrorCode META_TEMPLATE_UNSUPPORTED = new ErrorCode(1_030_002_013, "{} 不支持模板消息，只能在客户来信后 24 小时内回复");
     ErrorCode META_NEW_CONVERSATION_UNSUPPORTED = new ErrorCode(1_030_002_014, "{} 不能主动发起会话，请等待客户先发消息");

@@ -422,8 +422,11 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
         CrmCustomerPipelineStatsRespVO.ScopeOptions options = new CrmCustomerPipelineStatsRespVO.ScopeOptions();
         boolean admin = cn.iocoder.yudao.module.crm.util.CrmPermissionUtils.isCrmAdmin();
         options.setAll(admin);
-        boolean sub = admin;
-        if (!sub && userId != null) {
+        // 「下属团队」按钮是否展示取决于实际是否有下属：管理员也可能没有下属（或下属为空），
+        // 不能因为管理员身份就直接置为 true，否则点击 sceneType=3 只会得到空列表。
+        // 因此包括管理员在内的所有用户都实际查询一次下属列表；异常按无下属处理。
+        boolean sub = false;
+        if (userId != null) {
             try {
                 List<AdminUserRespDTO> subordinates = adminUserApi.getUserListBySubordinate(userId);
                 sub = CollUtil.isNotEmpty(subordinates);
@@ -440,9 +443,30 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
         if (reqVO == null) {
             return Collections.emptyList();
         }
-        // 与 /page 相同的可见范围（权限 + 非公海；sceneType 不传），管理员看全公司、普通成员仅看自己
-        return customerMapper.selectJoinList(CrmCustomerDO.class,
-                CrmCustomerQueryBuilder.buildDuplicateQuery(reqVO, userId));
+        // 与保存时 validateNoDuplicateCustomer 完全复用同一套查重判定（租户全库，含公海与其他同事负责的客户）：
+        // 1) 名称：findDuplicateCustomerByName（同名且双方公司都填写但不同时不算重复，公司名不单独判重）；
+        // 2) 联系电话：findDuplicateCustomerByContact（去 00 前缀、兼容国码/本地号、手机/座机/WhatsApp 交叉）；
+        // 3) 邮箱：findDuplicateCustomerByContact（忽略大小写与首尾/零宽空白）。
+        // 请求 VO 目前只有 whatsapp，没有 mobile/telephone，因此预检的电话口径只按 whatsapp。
+        // userId 仅用于接口兼容：预检结果可能包含其他同事/公海客户，由 Controller 统一脱敏后再返回前端。
+        Long excludeId = reqVO.getExcludeId();
+        // 按 name -> whatsapp -> email 顺序合并（与保存时校验顺序一致），按客户编号去重，最多 3 条
+        // 传入 excludeId 让 finder 在命中编辑中的客户自己时继续找下一个命中，避免「排除自己后漏报其他重复客户」
+        Map<Long, CrmCustomerDO> hits = new LinkedHashMap<>();
+        addDuplicateHit(hits, findDuplicateCustomerByNameExcluding(excludeId, reqVO.getName(), reqVO.getCompanyName()), excludeId);
+        addDuplicateHit(hits, findDuplicateCustomerByContactExcluding(excludeId, null, reqVO.getWhatsapp()), excludeId);
+        addDuplicateHit(hits, findDuplicateCustomerByContactExcluding(excludeId, reqVO.getEmail()), excludeId);
+        return hits.values().stream().limit(3).toList();
+    }
+
+    /**
+     * 合并保存口径的查重命中：空结果忽略、排除当前编辑客户自身、按客户编号去重（保持首次命中顺序）。
+     */
+    private static void addDuplicateHit(Map<Long, CrmCustomerDO> hits, CrmCustomerDO hit, Long excludeId) {
+        if (hit == null || hit.getId() == null || Objects.equals(hit.getId(), excludeId)) {
+            return;
+        }
+        hits.putIfAbsent(hit.getId(), hit);
     }
 
     @Override
@@ -618,7 +642,12 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
             throw new ServiceException(400, "另一个客户导入正在进行，请等它结束后再试");
         }
         try {
-            return doImportCustomerList(importCustomers, importReqVO);
+            CrmCustomerImportRespVO result = doImportCustomerList(importCustomers, importReqVO);
+            // 留一条导入汇总日志，便于后续核对（系统未保存原始 Excel 与逐行成败明细）
+            log.info("[importCustomerList][租户({}) 导入完成 total={} success={} duplicate={} formatError={}]",
+                    tenantId, result.getTotalCount(), result.getSuccessCount(),
+                    result.getDuplicateCount(), result.getFormatErrorCount());
+            return result;
         } finally {
             try {
                 stringRedisTemplate.delete(lockKey);
@@ -750,6 +779,13 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
             if (importCustomer.getWebsite() != null) {
                 importCustomer.setWebsite(StrUtil.trim(importCustomer.getWebsite()));
             }
+            // 客户标签 / 客户性质是独立字段：这里只做各自的值清洗，绝不互相回填或串用
+            if (importCustomer.getTagNames() != null) {
+                importCustomer.setTagNames(stripInvisible(importCustomer.getTagNames()));
+            }
+            if (importCustomer.getNatureName() != null) {
+                importCustomer.setNatureName(stripInvisible(importCustomer.getNatureName()));
+            }
             // 统一按数据库列宽截断（Excel 单元格可达 32767 字符；避免写库报 Data truncation）
             importCustomer.setName(StrUtil.subPre(StrUtil.nullToEmpty(importCustomer.getName()), 255));
             if (importCustomer.getCompanyName() != null) {
@@ -782,9 +818,13 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
                         importCustomer.getEmail());
                 importCustomer.setName(StrUtil.trim(fallbackName));
             }
-            // 1) 格式校验
+            // 1) 格式校验（标签/性质先各自解析成规范值：标签多选按逗号/顿号拆分，性质单选且不静默丢值）
+            List<String> importTagNames = new ArrayList<>();
+            String importNatureName = null;
             try {
                 validateCustomerForCreate(importCustomer);
+                importTagNames = parseImportTagNames(importCustomer.getTagNames());
+                importNatureName = parseImportNatureName(importCustomer.getNatureName());
             } catch (ServiceException ex) {
                 formatErrorCount++;
                 recordImportFailure(respVO, importCustomer, rowNo, false, ex.getMessage(), null, null, null);
@@ -896,16 +936,19 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
                         customer.setDemandProduct(demandProductService.formatDisplayNames(prodIds));
                     }
                 }
-                // Excel 导入「客户标签」：按逗号分隔，已有自动匹配，未创建自动新增（全员共享）
-                if (StrUtil.isNotBlank(importCustomer.getTagNames())) {
-                    List<Long> resolvedTagIds = resolveOrCreateTagIds(importCustomer.getTagNames(), importTagByName);
+                // 显式从空开始：标签、性质分别独立解析，任何一侧为空都不会被另一侧补填
+                customer.setTagIds(null);
+                customer.setNatureId(null);
+                // Excel 导入「客户标签」：逗号/顿号分隔多选，已有自动匹配，未创建自动新增（全员共享）
+                if (CollUtil.isNotEmpty(importTagNames)) {
+                    List<Long> resolvedTagIds = resolveOrCreateTagIds(importTagNames, importTagByName);
                     if (CollUtil.isNotEmpty(resolvedTagIds)) {
                         customer.setTagIds(resolvedTagIds);
                     }
                 }
                 // Excel 导入「客户性质」：单选，已有自动匹配，未创建自动新增（全员共享）
-                if (StrUtil.isNotBlank(importCustomer.getNatureName())) {
-                    Long resolvedNatureId = resolveOrCreateNatureId(importCustomer.getNatureName(), importNatureByName);
+                if (StrUtil.isNotBlank(importNatureName)) {
+                    Long resolvedNatureId = resolveOrCreateNatureId(importNatureName, importNatureByName);
                     if (resolvedNatureId != null) {
                         customer.setNatureId(resolvedNatureId);
                     }
@@ -1170,6 +1213,15 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
 
     @Override
     public CrmCustomerDO findDuplicateCustomerByContact(String email, String... phones) {
+        return findDuplicateCustomerByContactExcluding(null, email, phones);
+    }
+
+    /**
+     * 查重预检复用保存同一套判定：在 {@link #findDuplicateCustomerByContact(String, String...)} 基础上
+     * 额外排除 excludeId（编辑当前客户时排除自己），若最新命中正是自己则继续找下一个命中。
+     * excludeId 为空时行为与公开方法完全一致。
+     */
+    private CrmCustomerDO findDuplicateCustomerByContactExcluding(Long excludeId, String email, String... phones) {
         String emailKey = normalizeEmailKey(email);
         List<String> phoneKeys = extractPhoneKeys(phones);
         if (emailKey == null && phoneKeys.isEmpty()) {
@@ -1177,8 +1229,10 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
         }
         // 1. 先按邮箱精确命中（MySQL 默认大小写不敏感，再做二次标准化校验，过滤首尾/零宽空白差异）
         if (emailKey != null) {
-            List<CrmCustomerDO> emailCandidates = customerMapper.selectList(new LambdaQueryWrapperX<CrmCustomerDO>()
-                    .like(CrmCustomerDO::getEmail, emailKey)
+            LambdaQueryWrapperX<CrmCustomerDO> emailQuery = new LambdaQueryWrapperX<>();
+            emailQuery.like(CrmCustomerDO::getEmail, emailKey);
+            emailQuery.neIfPresent(CrmCustomerDO::getId, excludeId);
+            List<CrmCustomerDO> emailCandidates = customerMapper.selectList(emailQuery
                     .orderByDesc(CrmCustomerDO::getId)
                     .last("LIMIT 50"));
             for (CrmCustomerDO c : emailCandidates) {
@@ -1209,6 +1263,7 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
                         first = false;
                     }
                 });
+                q.neIfPresent(CrmCustomerDO::getId, excludeId);
                 List<CrmCustomerDO> phoneCandidates = customerMapper.selectList(q
                         .orderByDesc(CrmCustomerDO::getId).last("LIMIT 200"));
                 Set<String> targetKeys = new HashSet<>(phoneKeys);
@@ -1226,13 +1281,24 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
 
     @Override
     public CrmCustomerDO findDuplicateCustomerByName(String name, String companyName) {
+        return findDuplicateCustomerByNameExcluding(null, name, companyName);
+    }
+
+    /**
+     * 查重预检复用保存同一套判定：在 {@link #findDuplicateCustomerByName(String, String)} 基础上
+     * 额外排除 excludeId（编辑当前客户时排除自己），若最新命中正是自己则继续找下一个命中。
+     * excludeId 为空时行为与公开方法完全一致。
+     */
+    private CrmCustomerDO findDuplicateCustomerByNameExcluding(Long excludeId, String name, String companyName) {
         String nameKey = normalizeNameKey(name);
         if (nameKey == null) {
             return null;
         }
-        List<CrmCustomerDO> nameCandidates = customerMapper.selectList(new LambdaQueryWrapperX<CrmCustomerDO>()
-                .select(CrmCustomerDO::getId, CrmCustomerDO::getName, CrmCustomerDO::getCompanyName)
-                .like(CrmCustomerDO::getName, StrUtil.trim(name))
+        LambdaQueryWrapperX<CrmCustomerDO> nameQuery = new LambdaQueryWrapperX<>();
+        nameQuery.select(CrmCustomerDO::getId, CrmCustomerDO::getName, CrmCustomerDO::getCompanyName);
+        nameQuery.like(CrmCustomerDO::getName, StrUtil.trim(name));
+        nameQuery.neIfPresent(CrmCustomerDO::getId, excludeId);
+        List<CrmCustomerDO> nameCandidates = customerMapper.selectList(nameQuery
                 .orderByDesc(CrmCustomerDO::getId)
                 .last("LIMIT 50"));
         for (CrmCustomerDO exist : nameCandidates) {
@@ -1598,15 +1664,81 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
             "#0071E3", "#34C759", "#FF9500", "#AF52DE", "#5856D6", "#0D9488", "#FF2D55", "#FF3B30"
     };
 
-    /** Excel 导入「客户标签」解析：逗号/中文逗号分隔，已有匹配，未创建自动新增 */
-    private List<Long> resolveOrCreateTagIds(String raw, Map<String, Long> byName) {
+    /** 导入兜底保护：单行客户最多 50 个标签，避免 tag_ids varchar(2000) 被超长拼接 */
+    static final int IMPORT_MAX_TAGS_PER_CUSTOMER = 50;
+    static final int IMPORT_TAG_NAME_MAX_LENGTH = 100;
+    static final int IMPORT_NATURE_NAME_MAX_LENGTH = 100;
+    /** 客户标签多值分隔符：英文/中文逗号、顿号、英文/中文分号、换行（Excel 单元格内换行） */
+    private static final java.util.regex.Pattern IMPORT_VALUE_SEPARATOR =
+            java.util.regex.Pattern.compile("[,，、;；\\r\\n]+");
+
+    /**
+     * 解析 Excel「客户标签」：多选，支持英文逗号 / 中文逗号 / 顿号 / 分号分隔。
+     * 忽略空段与大小写重复，保留首次出现顺序；单个名称截断到 100 字符；超过 50 个直接报格式错误（不静默截断）。
+     */
+    static List<String> parseImportTagNames(String raw) {
         if (StrUtil.isBlank(raw)) {
-            return List.of();
+            return new ArrayList<>();
         }
-        String[] parts = raw.split("[,，]+");
+        String cleaned = stripInvisible(raw);
+        if (StrUtil.isBlank(cleaned)) {
+            return new ArrayList<>();
+        }
+        LinkedHashMap<String, String> uniqueNames = new LinkedHashMap<>();
+        for (String part : IMPORT_VALUE_SEPARATOR.split(cleaned)) {
+            String name = StrUtil.subPre(StrUtil.trim(stripInvisible(part)), IMPORT_TAG_NAME_MAX_LENGTH);
+            if (StrUtil.isBlank(name)) {
+                continue;
+            }
+            uniqueNames.putIfAbsent(name.toLowerCase(Locale.ROOT), name);
+        }
+        if (uniqueNames.size() > IMPORT_MAX_TAGS_PER_CUSTOMER) {
+            throw new ServiceException(400, "客户标签每行最多 " + IMPORT_MAX_TAGS_PER_CUSTOMER
+                    + " 个，请精简后重新导入");
+        }
+        return new ArrayList<>(uniqueNames.values());
+    }
+
+    /**
+     * 解析 Excel「客户性质」：单选。若填写了多个值（逗号/顿号/分号分隔出多个非空值）则拒绝该行，
+     * 不静默丢掉后面的值、不把组合串当成一个性质；名称中的斜杠（如「分销商/批发商」）视为名称本身。
+     */
+    static String parseImportNatureName(String raw) {
+        if (StrUtil.isBlank(raw)) {
+            return null;
+        }
+        String cleaned = stripInvisible(raw);
+        if (StrUtil.isBlank(cleaned)) {
+            return null;
+        }
+        List<String> names = new ArrayList<>();
+        for (String part : IMPORT_VALUE_SEPARATOR.split(cleaned)) {
+            String name = StrUtil.trim(stripInvisible(part));
+            if (StrUtil.isNotBlank(name)) {
+                names.add(name);
+            }
+        }
+        if (names.isEmpty()) {
+            return null;
+        }
+        if (names.size() > 1) {
+            throw new ServiceException(400, "客户性质为单选，只能填写一个客户性质");
+        }
+        return StrUtil.subPre(names.get(0), IMPORT_NATURE_NAME_MAX_LENGTH);
+    }
+
+    /**
+     * 将已解析的标签名称匹配到已有标签，未创建的自动新增（同一企业、同一字段同名只建一次）。
+     * 与客户性质使用完全独立的表与内存索引，允许同名但互不影响。
+     */
+    List<Long> resolveOrCreateTagIds(List<String> names, Map<String, Long> byName) {
+        if (CollUtil.isEmpty(names)) {
+            return new ArrayList<>();
+        }
         List<Long> ids = new ArrayList<>();
-        for (String p : parts) {
-            String name = StrUtil.maxLength(StrUtil.trim(p), 100);
+        for (String rawName : names) {
+            String name = StrUtil.subPre(StrUtil.trim(stripInvisible(StrUtil.nullToEmpty(rawName))),
+                    IMPORT_TAG_NAME_MAX_LENGTH);
             if (StrUtil.isBlank(name)) {
                 continue;
             }
@@ -1622,18 +1754,22 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
                                 .build();
                 crmTagMapper.insert(created);
                 id = created.getId();
+                if (id == null) {
+                    continue;
+                }
                 byName.put(key, id);
             }
-            if (id != null && !ids.contains(id)) {
+            if (!ids.contains(id)) {
                 ids.add(id);
             }
         }
         return ids;
     }
 
-    /** Excel 导入「客户性质」解析：单选，已有匹配，未创建自动新增 */
-    private Long resolveOrCreateNatureId(String raw, Map<String, Long> byName) {
-        String name = StrUtil.maxLength(StrUtil.trim(raw), 100);
+    /** Excel 导入「客户性质」匹配/新增：单选，与标签完全独立 */
+    Long resolveOrCreateNatureId(String rawName, Map<String, Long> byName) {
+        String name = StrUtil.subPre(StrUtil.trim(stripInvisible(StrUtil.nullToEmpty(rawName))),
+                IMPORT_NATURE_NAME_MAX_LENGTH);
         if (StrUtil.isBlank(name)) {
             return null;
         }
@@ -1649,7 +1785,9 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
                         .sort(0)
                         .build();
         crmCustomerNatureMapper.insert(created);
-        byName.put(key, created.getId());
+        if (created.getId() != null) {
+            byName.put(key, created.getId());
+        }
         return created.getId();
     }
 

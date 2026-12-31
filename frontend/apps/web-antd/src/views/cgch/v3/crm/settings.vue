@@ -47,6 +47,12 @@ import DemandProductSelect, {
   resolveDemandProductNames,
   sharedDemandProducts,
 } from '#/views/cgch/v3/crm/components/DemandProductSelect.vue';
+import {
+  hasTagSeparator,
+  splitTagInput,
+  TAG_INPUT_MAX_LENGTH,
+  TAG_NAME_MAX_LENGTH,
+} from '#/views/cgch/v3/crm/components/tag-input';
 
 const PoolConfig = defineAsyncComponent(
   () => import('#/views/crm/customer/poolConfig/index.vue'),
@@ -292,9 +298,15 @@ async function loadNatures() {
 }
 
 async function handleQuickAddNature() {
-  const name = newNatureName.value.trim();
+  const raw = newNatureName.value;
+  const name = raw.trim();
   if (!name) {
     message.warning('请输入客户性质名称');
+    return;
+  }
+  // 客户性质为单选：一次只允许一个名称（后端同样会拒绝）
+  if (hasTagSeparator(raw)) {
+    message.warning('客户性质为单选，请只填写一个名称');
     return;
   }
   if (natures.value.some((n) => n.name.trim().toLowerCase() === name.toLowerCase())) {
@@ -343,30 +355,81 @@ async function loadTags() {
 }
 
 async function handleQuickAdd(nameInput?: string, colorInput?: string) {
-  const name = (nameInput ?? newName.value).trim();
+  if (creating.value) return;
+  const raw = (nameInput ?? newName.value).trim();
   const color = colorInput ?? newColor.value;
-  if (!name) {
+  if (!raw) {
     message.warning('请输入标签名称');
     return;
   }
-  if (tags.value.some((t) => t.name.trim().toLowerCase() === name.toLowerCase())) {
-    message.info(`标签「${name}」已存在`);
+  // 一次可输入多个标签（英文/中文逗号、顿号、中英文分号、换行符分隔），每个都是独立标签
+  const names = splitTagInput(raw);
+  if (names.length === 0) {
+    message.warning('请输入标签名称');
+    return;
+  }
+  // 已存在的标签（大小写不敏感）直接跳过，只创建缺失的
+  const existing: string[] = [];
+  const toCreate = names.filter((name) => {
+    const exists = tags.value.some(
+      (t) => t.name.trim().toLowerCase() === name.toLowerCase(),
+    );
+    if (exists) existing.push(name);
+    return !exists;
+  });
+  if (toCreate.length === 0) {
+    if (!nameInput) newName.value = '';
+    message.info(
+      existing.length === 1 && names.length === 1
+        ? `标签「${existing[0]}」已存在`
+        : `已存在 ${existing.length} 个标签，已跳过`,
+    );
     return;
   }
   creating.value = true;
+  const created: string[] = [];
+  let failedName = '';
+  let failedIndex = -1;
   try {
-    await createTreeNode('tag', {
-      name,
-      color,
-      parentId: 0,
-      sort: 0,
-    });
-    if (!nameInput) newName.value = '';
-    message.success(`已添加标签「${name}」`);
-    await loadTags();
-    emit('tags-changed');
+    for (const [index, name] of toCreate.entries()) {
+      try {
+        await createTreeNode('tag', {
+          name,
+          color,
+          parentId: 0,
+          sort: 0,
+        });
+        created.push(name);
+      } catch {
+        // 某个创建失败即停止后续创建，已成功的保留；输入框回填失败及未创建的，便于重试
+        failedName = name;
+        failedIndex = index;
+        break;
+      }
+    }
   } finally {
     creating.value = false;
+  }
+  if (failedName) {
+    const remaining = toCreate.length - failedIndex - 1;
+    if (!nameInput) newName.value = toCreate.slice(failedIndex).join('、');
+    const createdText = created.length > 0 ? `已创建 ${created.length} 个标签，` : '';
+    const restText = remaining > 0 ? `，其余 ${remaining} 个未创建` : '';
+    message.warning(`${createdText}创建标签「${failedName}」失败${restText}`);
+  } else {
+    if (!nameInput) newName.value = '';
+    const existingText =
+      existing.length > 0 ? `（${existing.length} 个已存在已跳过）` : '';
+    message.success(
+      `已添加 ${created.length} 个标签${
+        created.length === 1 ? `「${created[0]}」` : ''
+      }${existingText}`,
+    );
+  }
+  // 全部处理完统一刷新一次列表并通知父级
+  if (created.length > 0) {
+    await loadTags();
+    emit('tags-changed');
   }
 }
 
@@ -380,8 +443,18 @@ function openEdit(t: CgchCrmApi.TreeNode) {
 
 async function handleSaveEdit() {
   if (!editForm.id) return;
-  if (!editForm.name.trim()) {
+  const name = editForm.name.trim();
+  if (!name) {
     message.warning(editForm.kind === 'nature' ? '请输入客户性质名称' : '请输入标签名称');
+    return;
+  }
+  // 标签 / 客户性质都必须是单个名称：编辑时不允许把分隔符写进名称
+  if (hasTagSeparator(editForm.name)) {
+    message.warning(
+      editForm.kind === 'nature'
+        ? '客户性质为单选，请只填写一个名称'
+        : '标签名称不能包含逗号或顿号，多个标签请分别创建',
+    );
     return;
   }
   editSaving.value = true;
@@ -389,7 +462,7 @@ async function handleSaveEdit() {
     if (editForm.kind === 'nature') {
       await updateCustomerNature({
         id: editForm.id,
-        name: editForm.name.trim(),
+        name,
         color: editForm.color,
         sort: 0,
       });
@@ -400,7 +473,7 @@ async function handleSaveEdit() {
     } else {
       await updateTreeNode('tag', {
         id: editForm.id,
-        name: editForm.name.trim(),
+        name,
         color: editForm.color,
         parentId: 0,
         sort: 0,
@@ -745,8 +818,8 @@ onMounted(() => {
         </div>
         <Input
           v-model:value="newName"
-          :maxlength="24"
-          placeholder="输入新标签名称，按回车即创建…"
+          :maxlength="TAG_INPUT_MAX_LENGTH"
+          placeholder="输入新标签名称，多个标签用逗号或顿号分隔可一次创建，回车确认…"
           class="flex-1"
           @press-enter="() => handleQuickAdd()"
         />
@@ -760,6 +833,9 @@ onMounted(() => {
           <span>添加标签</span>
         </button>
       </div>
+      <p class="mt-1.5 mb-0 text-[11.5px] leading-relaxed text-[#86868B]">
+        多个标签用逗号或顿号分隔可一次创建；单个标签名称不能包含逗号或顿号。
+      </p>
 
       <Spin :spinning="tagLoading">
         <div v-if="tags.length === 0 && !tagLoading" class="set-empty">
@@ -841,7 +917,7 @@ onMounted(() => {
         <Input
           v-model:value="newNatureName"
           :maxlength="24"
-          placeholder="输入新客户性质名称，按回车即创建…"
+          placeholder="输入新客户性质名称（单选），按回车即创建…"
           class="flex-1"
           @press-enter="handleQuickAddNature"
         />
@@ -855,6 +931,9 @@ onMounted(() => {
           <span>添加性质</span>
         </button>
       </div>
+      <p class="mt-1.5 mb-0 text-[11.5px] leading-relaxed text-[#86868B]">
+        客户性质为单选，每个性质只能填写一个名称；需要多个名称请分别创建。
+      </p>
 
       <Spin :spinning="natureLoading">
         <div v-if="natures.length === 0 && !natureLoading" class="set-empty">
@@ -920,7 +999,10 @@ onMounted(() => {
           <div class="mb-1 text-[12px] font-semibold text-[#3A3A3C]">
             {{ editForm.kind === 'nature' ? '客户性质名称' : '标签名称' }}
           </div>
-          <Input v-model:value="editForm.name" :maxlength="24" />
+          <Input
+            v-model:value="editForm.name"
+            :maxlength="editForm.kind === 'nature' ? 24 : TAG_NAME_MAX_LENGTH"
+          />
         </div>
         <div>
           <div class="mb-1.5 text-[12px] font-semibold text-[#3A3A3C]">显示色彩</div>

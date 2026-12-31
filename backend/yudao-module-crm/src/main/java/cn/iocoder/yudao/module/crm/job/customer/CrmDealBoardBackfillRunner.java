@@ -25,7 +25,9 @@ import java.util.Objects;
  * <ul>
  *     <li>只扫描 remark LIKE '%[商务黑板]%' 的客户，跨租户（TenantUtils.executeIgnore），按 id 游标分批；</li>
  *     <li>异步 daemon 线程执行，不阻塞启动；失败只记日志，下次启动自动重试（幂等）；</li>
- *     <li>逐行比较，只更新确实有差异的行，避免每次启动全量写库。</li>
+ *     <li>逐行比较，只更新确实有差异的行，避免每次启动全量写库；</li>
+ *     <li>回写使用 {@code WHERE id = ? AND remark <=> 读取时快照} 的条件更新：若读取后用户在线改了 remark
+ *         （并已同步新派生列），条件更新命中 0 行则跳过，绝不用旧快照覆盖新值。</li>
  * </ul>
  */
 @Slf4j
@@ -53,6 +55,7 @@ public class CrmDealBoardBackfillRunner implements ApplicationRunner {
                 long cursor = 0L;
                 int scanned = 0;
                 int updated = 0;
+                int skipped = 0;
                 while (true) {
                     final long lastId = cursor;
                     List<CrmCustomerDO> rows = customerMapper.selectList(new LambdaQueryWrapperX<CrmCustomerDO>()
@@ -76,15 +79,21 @@ public class CrmDealBoardBackfillRunner implements ApplicationRunner {
                             continue;
                         }
                         // 显式回写全部 5 列（含 null / false），不清空、不依赖 updateById 的 null 忽略
-                        customerMapper.syncDealBoardColumns(row.getId(), row.getRemark());
-                        updated++;
+                        // 仅当 remark 仍等于读取时的快照才写入：期间被在线编辑改写时命中 0 行（或目标值已一致），
+                        // 跳过不覆盖；绝不能降级为无条件 syncDealBoardColumns
+                        int affected = customerMapper.syncDealBoardColumnsIfRemark(row.getId(), row.getRemark());
+                        if (affected > 0) {
+                            updated++;
+                        } else {
+                            skipped++;
+                        }
                     }
                     if (rows.size() < BATCH_SIZE) {
                         break;
                     }
                 }
-                log.info("[CrmDealBoardBackfill] 完成 scanned={} updated={} cost={}ms",
-                        scanned, updated, System.currentTimeMillis() - startedAt);
+                log.info("[CrmDealBoardBackfill] 完成 scanned={} updated={} skipped={} cost={}ms",
+                        scanned, updated, skipped, System.currentTimeMillis() - startedAt);
             });
         } catch (Throwable ex) {
             log.error("[CrmDealBoardBackfill] 回填失败（不影响启动；修复后重启会继续，已是幂等）", ex);

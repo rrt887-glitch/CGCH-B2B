@@ -71,11 +71,13 @@ public interface CrmCustomerService {
     CrmCustomerPipelineStatsRespVO getPipelineStats(CrmCustomerPageReqVO reqVO, Long userId);
 
     /**
-     * 客户查重提示：在当前登录用户可见范围（与 /page 相同权限、非公海、sceneType 不传）内匹配，
-     * 最多返回 3 条，只做提示不阻断保存。
+     * 客户查重提示：与新建/导入保存时的查重口径一致（当前租户全库，含公海与其他同事负责的客户），
+     * 复用 {@link #findDuplicateCustomerByName(String, String)} 与
+     * {@link #findDuplicateCustomerByContact(String, String...)} 的判定，最多返回 3 条，只做提示不阻断保存。
+     * 无权限查看的命中由 Controller 统一脱敏，本方法返回的 DO 仅供内部使用。
      *
      * @param reqVO  查重条件
-     * @param userId 当前登录用户编号
+     * @param userId 当前登录用户编号（接口兼容保留；脱敏在 Controller 按当前登录人处理）
      * @return 命中的客户列表（最多 3 条）
      */
     List<CrmCustomerDO> checkDuplicateCustomers(CrmCustomerDuplicateCheckReqVO reqVO, Long userId);

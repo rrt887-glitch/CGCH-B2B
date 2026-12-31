@@ -10,15 +10,18 @@ import cn.iocoder.yudao.module.crm.dal.dataobject.customer.CrmCustomerDO;
 import cn.iocoder.yudao.module.crm.dal.mysql.customer.CrmCustomerMapper;
 import cn.iocoder.yudao.module.system.api.user.AdminUserApi;
 import cn.iocoder.yudao.module.system.api.user.dto.AdminUserRespDTO;
+import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import jakarta.annotation.Resource;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -87,10 +90,6 @@ class CrmCustomerQuerySqlTest extends BaseDbUnitTest {
 
     private static List<String> names(PageResult<CrmCustomerDO> page) {
         return page.getList().stream().map(CrmCustomerDO::getName).toList();
-    }
-
-    private static List<String> namesOf(List<CrmCustomerDO> list) {
-        return list.stream().map(CrmCustomerDO::getName).toList();
     }
 
     @Test
@@ -264,80 +263,138 @@ class CrmCustomerQuerySqlTest extends BaseDbUnitTest {
     }
 
     @Test
-    void 查重提示_邮箱忽略大小写_电话数字_名称公司精确_最多3条并排除自己() {
+    void 查重提示复用保存口径_租户全库_合并去重_公司规则_00前缀() {
         LocalDateTime base = LocalDateTime.of(2026, 3, 1, 10, 0);
-        Long a = insertRow("DupA", 1L, 1, false, false, null, null, null, null, "x", base);
+        // A：其他同事负责（owner=2），同名同公司；邮箱存小写（H2 LIKE 区分大小写，生产 MySQL 不区分）
+        Long a = insertRow("John Smith", 2L, 1, false, false, null, null, null, null, "x", base);
         customerMapper.update(null, new LambdaUpdateWrapper<CrmCustomerDO>().eq(CrmCustomerDO::getId, a)
-                .set(CrmCustomerDO::getEmail, "John@Acme.com")
                 .set(CrmCustomerDO::getCompanyName, "Acme LLC")
-                .set(CrmCustomerDO::getTelephone, "+1 (415) 555-0100"));
-        Long b = insertRow("DupB", 1L, 1, false, false, null, null, null, null, "x", base.plusMinutes(1));
-        customerMapper.update(null, new LambdaUpdateWrapper<CrmCustomerDO>().eq(CrmCustomerDO::getId, b)
-                .set(CrmCustomerDO::getEmail, "other@example.com")
-                .set(CrmCustomerDO::getTelephone, "1-415-555-0100"));
-        Long c = insertRow("DupC", 1L, 1, false, false, null, null, null, null, "x", base.plusMinutes(2));
-        customerMapper.update(null, new LambdaUpdateWrapper<CrmCustomerDO>().eq(CrmCustomerDO::getId, c)
-                .set(CrmCustomerDO::getTelephone, "14155550100"));
-        Long d = insertRow("DupD", 1L, 1, false, false, null, null, null, null, "x", base.plusMinutes(3));
-        customerMapper.update(null, new LambdaUpdateWrapper<CrmCustomerDO>().eq(CrmCustomerDO::getId, d)
-                .set(CrmCustomerDO::getTelephone, "+1 415 555 0100"));
-        Long otherOwner = insertRow("OtherOwnerDup", 2L, 1, false, false, null, null, null, null, "x", base.plusMinutes(4));
-        customerMapper.update(null, new LambdaUpdateWrapper<CrmCustomerDO>().eq(CrmCustomerDO::getId, otherOwner)
                 .set(CrmCustomerDO::getEmail, "john@acme.com")
-                .set(CrmCustomerDO::getTelephone, "14155550100"));
+                .set(CrmCustomerDO::getWhatsapp, "+86 138 0013 8000"));
+        // B：公海客户（owner=null），带 00 国际前缀的同号
+        Long b = insertRow("Pool Buyer", null, 1, false, false, null, null, null, null, "x", base.plusMinutes(1));
+        customerMapper.update(null, new LambdaUpdateWrapper<CrmCustomerDO>().eq(CrmCustomerDO::getId, b)
+                .set(CrmCustomerDO::getCompanyName, "Beta Trading")
+                .set(CrmCustomerDO::getWhatsapp, "0086 138 0013 8000"));
+        // D：与 A 同名但公司不同（且电话/邮箱不同）→ 不应按名称判重
+        Long d = insertRow("John Smith", 1L, 1, false, false, null, null, null, null, "x", base.plusMinutes(2));
+        customerMapper.update(null, new LambdaUpdateWrapper<CrmCustomerDO>().eq(CrmCustomerDO::getId, d)
+                .set(CrmCustomerDO::getCompanyName, "Other Co")
+                .set(CrmCustomerDO::getEmail, "other@example.com")
+                .set(CrmCustomerDO::getWhatsapp, "19900001111"));
+        // E：同名且公司为空，与请求公司 Acme LLC 不算「双方都填写且不同」→ 名称应命中 E（最新 id 优先）
+        Long e = insertRow("John Smith", 1L, 1, false, false, null, null, null, null, "x", base.plusMinutes(3));
+        customerMapper.update(null, new LambdaUpdateWrapper<CrmCustomerDO>().eq(CrmCustomerDO::getId, e)
+                .set(CrmCustomerDO::getWhatsapp, "18800002222"));
+        // F/G：同名但公司都填写且不同 → 按名称不判重（F 公司 Acme LLC，G 公司 Other Co；G 的 id 更大）
+        Long f = insertRow("Alice Wong", 2L, 1, false, false, null, null, null, null, "x", base.plusMinutes(4));
+        customerMapper.update(null, new LambdaUpdateWrapper<CrmCustomerDO>().eq(CrmCustomerDO::getId, f)
+                .set(CrmCustomerDO::getCompanyName, "Acme LLC"));
+        Long g = insertRow("Alice Wong", 1L, 1, false, false, null, null, null, null, "x", base.plusMinutes(5));
+        customerMapper.update(null, new LambdaUpdateWrapper<CrmCustomerDO>().eq(CrmCustomerDO::getId, g)
+                .set(CrmCustomerDO::getCompanyName, "Other Co"));
 
-        // 1) 邮箱忽略大小写精确：只命中 DupA，且不命中其他负责人
-        CrmCustomerDuplicateCheckReqVO emailReq = new CrmCustomerDuplicateCheckReqVO();
-        emailReq.setEmail("  john@acme.com ");
-        List<CrmCustomerDO> emailHits = customerMapper.selectJoinList(CrmCustomerDO.class,
-                CrmCustomerQueryBuilder.buildDuplicateQuery(emailReq, 1L));
-        assertEquals(1, emailHits.size());
-        assertEquals(List.of("DupA"), namesOf(emailHits));
-        assertEquals("John@Acme.com", emailHits.get(0).getEmail());
+        // 直接构造 Service（查重只依赖 customerMapper）：用 H2 验证与保存完全一致的 finder 判定
+        CrmCustomerServiceImpl service = new CrmCustomerServiceImpl();
+        ReflectionTestUtils.setField(service, "customerMapper", customerMapper);
 
-        // 2) whatsapp 去非数字后与电话字段数字匹配：DupA/B/C/D 共 4 条 → 最多 3 条（按更新时间倒序）
-        CrmCustomerDuplicateCheckReqVO waReq = new CrmCustomerDuplicateCheckReqVO();
-        waReq.setWhatsapp("+1 (415) 555-0100");
-        List<CrmCustomerDO> waHits = customerMapper.selectJoinList(CrmCustomerDO.class,
-                CrmCustomerQueryBuilder.buildDuplicateQuery(waReq, 1L));
-        assertEquals(List.of("DupD", "DupC", "DupB"), namesOf(waHits));
+        // 1) 复用保存查重：名称命中 E（同为公司空不算不同公司）、whatsapp 本地 11 位命中公海 B（兼容 00 前缀的 A/B）、
+        //    邮箱忽略大小写命中 A；三类命中合并去重后按 name -> whatsapp -> email 顺序返回 [E, B, A]
+        CrmCustomerDuplicateCheckReqVO req = new CrmCustomerDuplicateCheckReqVO();
+        req.setName("John Smith");
+        req.setCompanyName("Acme LLC");
+        req.setWhatsapp("13800138000");
+        req.setEmail(" JOHN@ACME.COM ");
+        List<CrmCustomerDO> hits = service.checkDuplicateCustomers(req, 1L);
+        assertEquals(List.of(e, b, a), hits.stream().map(CrmCustomerDO::getId).toList(),
+                "名称/电话/邮箱三类命中合并去重，含公海与其他同事负责的客户");
+        // 预检不按当前登录人（1L）过滤：公海 B（owner=null）与其他同事 A（owner=2）都在结果中，脱敏交由 Controller
+        assertNull(hits.stream().filter(h -> h.getId().equals(b)).findFirst().orElseThrow().getOwnerUserId());
+        assertEquals(2L, hits.stream().filter(h -> h.getId().equals(a)).findFirst().orElseThrow().getOwnerUserId());
 
-        // 3) excludeId 排除当前客户
-        waReq.setExcludeId(d);
-        List<CrmCustomerDO> waHitsExcluded = customerMapper.selectJoinList(CrmCustomerDO.class,
-                CrmCustomerQueryBuilder.buildDuplicateQuery(waReq, 1L));
-        assertEquals(List.of("DupC", "DupB", "DupA"), namesOf(waHitsExcluded));
+        // 2) excludeId 排除当前编辑客户：名称 finder 跳过被排除的 E 后继续命中 A（不会因排除自己而漏报其他同名重复），
+        //    电话命中 B、邮箱命中 A，去重后按 name -> whatsapp -> email 顺序为 [A, B]
+        req.setExcludeId(e);
+        assertEquals(List.of(a, b), service.checkDuplicateCustomers(req, 1L).stream()
+                .map(CrmCustomerDO::getId).toList());
 
-        // 3.1) 多个条件同时传（email apply + whatsapp apply 同一条 SQL）：A/B/C/D 都命中，仍最多 3 条
-        CrmCustomerDuplicateCheckReqVO combinedReq = new CrmCustomerDuplicateCheckReqVO();
-        combinedReq.setEmail("john@acme.com");
-        combinedReq.setWhatsapp("+14155550100");
-        combinedReq.setCompanyName("Acme LLC");
-        assertEquals(List.of("DupD", "DupC", "DupB"), namesOf(customerMapper.selectJoinList(CrmCustomerDO.class,
-                CrmCustomerQueryBuilder.buildDuplicateQuery(combinedReq, 1L))));
+        // 3) 同名但公司都填写且不同（Alice Wong：G 公司 Other Co、F 公司 Acme LLC；请求公司 Gamma）→ 不按名称判重
+        CrmCustomerDuplicateCheckReqVO diffCompany = new CrmCustomerDuplicateCheckReqVO();
+        diffCompany.setName("Alice Wong");
+        diffCompany.setCompanyName("Gamma Ltd");
+        assertTrue(service.checkDuplicateCustomers(diffCompany, 1L).isEmpty());
+        // 而请求公司为 F 的 Acme LLC 时命中 F（G 因公司不同被跳过）
+        diffCompany.setCompanyName("Acme LLC");
+        assertEquals(List.of(f), service.checkDuplicateCustomers(diffCompany, 1L).stream()
+                .map(CrmCustomerDO::getId).toList());
+        // 同名且请求公司为空时，公司不同也不按名称判重：命中最新 G（保存口径：一方公司为空不算「都填写且不同」）
+        CrmCustomerDuplicateCheckReqVO blankCompany = new CrmCustomerDuplicateCheckReqVO();
+        blankCompany.setName("Alice Wong");
+        assertEquals(List.of(g), service.checkDuplicateCustomers(blankCompany, 1L).stream()
+                .map(CrmCustomerDO::getId).toList());
 
-        // 4) name 精确（不是模糊）
-        CrmCustomerDuplicateCheckReqVO nameReq = new CrmCustomerDuplicateCheckReqVO();
-        nameReq.setName("DupA");
-        assertEquals(List.of("DupA"), namesOf(customerMapper.selectJoinList(CrmCustomerDO.class,
-                CrmCustomerQueryBuilder.buildDuplicateQuery(nameReq, 1L))));
-        nameReq.setName("Dup");
-        assertTrue(customerMapper.selectJoinList(CrmCustomerDO.class,
-                CrmCustomerQueryBuilder.buildDuplicateQuery(nameReq, 1L)).isEmpty());
+        // 4) 仅公司名相同不单独判重（保存口径不使用 companyName 单独命中）
+        CrmCustomerDuplicateCheckReqVO companyOnly = new CrmCustomerDuplicateCheckReqVO();
+        companyOnly.setCompanyName("Acme LLC");
+        assertTrue(service.checkDuplicateCustomers(companyOnly, 1L).isEmpty());
 
-        // 5) companyName 精确
-        CrmCustomerDuplicateCheckReqVO companyReq = new CrmCustomerDuplicateCheckReqVO();
-        companyReq.setCompanyName("Acme LLC");
-        assertEquals(List.of("DupA"), namesOf(customerMapper.selectJoinList(CrmCustomerDO.class,
-                CrmCustomerQueryBuilder.buildDuplicateQuery(companyReq, 1L))));
-        companyReq.setCompanyName("Acme");
-        assertTrue(customerMapper.selectJoinList(CrmCustomerDO.class,
-                CrmCustomerQueryBuilder.buildDuplicateQuery(companyReq, 1L)).isEmpty());
+        // 5) 带 +86 的号码可与存 00 前缀/带国码号码匹配（保存同一 extractPhoneKeys 判定），返回最新命中 B
+        CrmCustomerDuplicateCheckReqVO intl = new CrmCustomerDuplicateCheckReqVO();
+        intl.setWhatsapp("+86 138-0013-8000");
+        assertEquals(List.of(b), service.checkDuplicateCustomers(intl, 1L).stream()
+                .map(CrmCustomerDO::getId).toList());
 
-        // 6) 空条件返回空结果，不会退化成查全部
-        CrmCustomerDuplicateCheckReqVO blankReq = new CrmCustomerDuplicateCheckReqVO();
-        assertTrue(customerMapper.selectJoinList(CrmCustomerDO.class,
-                CrmCustomerQueryBuilder.buildDuplicateQuery(blankReq, 1L)).isEmpty());
+        // 6) 空条件不查全库
+        assertTrue(service.checkDuplicateCustomers(new CrmCustomerDuplicateCheckReqVO(), 1L).isEmpty());
+        assertTrue(service.checkDuplicateCustomers(null, 1L).isEmpty());
+    }
+
+    @Test
+    void 派生列条件回写_remark已变时跳过不覆盖在线编辑的新值() {
+        String oldRemark = "[商务黑板] 预估:USD 100 | 归档:暂缓(价格高)";
+        String newRemark = "[商务黑板] 预估:EUR 200 | 归档:1 | 免提醒:2026-12-31";
+        Long id = insertRow("Race", 1L, 2, false, false, null, null, null, null, oldRemark,
+                LocalDateTime.of(2026, 1, 5, 10, 0));
+        // 模拟用户在线编辑：remark 已被 updateById 改成新值，派生列也已按新值同步
+        customerMapper.update(null, new LambdaUpdateWrapper<CrmCustomerDO>().eq(CrmCustomerDO::getId, id)
+                .set(CrmCustomerDO::getRemark, newRemark));
+        customerMapper.syncDealBoardColumns(id, newRemark);
+
+        // 回填仍持有旧的 remark 快照：条件更新必须 0 行，不得把派生列改回旧值
+        assertEquals(0, customerMapper.syncDealBoardColumnsIfRemark(id, oldRemark));
+        CrmCustomerDO afterStale = customerMapper.selectById(id);
+        assertEquals(newRemark, afterStale.getRemark());
+        assertTrue(Boolean.TRUE.equals(afterStale.getArchived()));
+        assertNull(afterStale.getArchivedReason());
+        assertEquals(LocalDate.of(2026, 12, 31), afterStale.getRemindClearedDate());
+        assertEquals(new BigDecimal("200.00"), afterStale.getDealAmount());
+        assertEquals("EUR", afterStale.getDealCurrency());
+
+        // remark 未变时正常回写全部 5 列（含 null / false 重置），且不改写 update_time
+        Long id2 = insertRow("Backfill", 1L, 2, false, false, null, null, null, null, oldRemark,
+                LocalDateTime.of(2026, 1, 6, 10, 0));
+        assertEquals(1, customerMapper.syncDealBoardColumnsIfRemark(id2, oldRemark));
+        CrmCustomerDO afterSync = customerMapper.selectById(id2);
+        assertTrue(Boolean.TRUE.equals(afterSync.getArchived()));
+        assertEquals("价格高", afterSync.getArchivedReason());
+        assertNull(afterSync.getRemindClearedDate());
+        assertEquals(new BigDecimal("100.00"), afterSync.getDealAmount());
+        assertEquals("USD", afterSync.getDealCurrency());
+        assertEquals(LocalDateTime.of(2026, 1, 6, 10, 0), afterSync.getUpdateTime());
+
+        // 已不存在的客户：0 行，不报错
+        assertEquals(0, customerMapper.syncDealBoardColumnsIfRemark(999999L, oldRemark));
+        assertEquals(0, customerMapper.syncDealBoardColumnsIfRemark(null, oldRemark));
+    }
+
+    @Test
+    void 部分列查询能按类型处理器回读标签编号列表() {
+        // 删除标签时只 select id/tag_ids 后按类型处理器回读 List<Long>；H2 验证该映射不会丢
+        CrmCustomerDO row = new CrmCustomerDO().setName("TagRow").setTagIds(new ArrayList<>(List.of(11L, 12L)));
+        customerMapper.insert(row);
+        CrmCustomerDO loaded = customerMapper.selectOne(new QueryWrapper<CrmCustomerDO>()
+                .select("id", "tag_ids").eq("id", row.getId()));
+        assertEquals(List.of(11L, 12L), loaded.getTagIds());
     }
 
 }
