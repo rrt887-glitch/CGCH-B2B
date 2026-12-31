@@ -117,12 +117,6 @@ async function saveName() {
   if (v && v !== cfg.value.agentName) await persistCfg({ agentName: v });
 }
 
-function modeText(m?: string) {
-  if (m === 'auto') return '自动回复';
-  if (m === 'draft') return '只起草';
-  return '已关闭';
-}
-
 let dutyTimer: ReturnType<typeof setTimeout> | undefined;
 function onDutyInput(v: string) {
   cfg.value.extraInstructions = v;
@@ -246,18 +240,6 @@ onMounted(async () => {
         </div>
       </div>
 
-      <div class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#F5F9FF] px-3.5 py-2.5 text-[12px] text-[#3A3A3C]">
-        <span>
-          接下来到<b>第 2 步</b>上传产品目录、规格书与价格政策，AI 即可严格依据真实资料接待买家
-        </span>
-        <button
-          type="button"
-          class="st-mini-btn st-mini-btn--ghost shrink-0"
-          @click="router.replace({ query: { tab: 'knowledge' } })"
-        >
-          <span>去第 2 步喂资料 ›</span>
-        </button>
-      </div>
     </section>
 
     <!-- 卡片 2：对外身份与选填补充 -->
@@ -345,21 +327,11 @@ onMounted(async () => {
 
     <!-- 卡片 3：4 个核心大白话能力开关（全局接待模式开关统一收口至第 3 步） -->
     <section class="st-card">
-      <div class="st-card__head flex flex-wrap items-center justify-between gap-2">
+      <div class="st-card__head">
         <div>
           <b>核心能力开关（开启即生效）</b>
           <small>决定 AI 接待时具备哪些业务能力；各渠道「关闭 / 只起草 / 自动回复」总开关统一在第 3 步集中管理</small>
         </div>
-        <button
-          type="button"
-          class="st-mini-btn st-mini-btn--ghost shrink-0"
-          @click="router.replace({ query: { tab: 'safety' } })"
-        >
-          <span>
-            当前接待：社媒 {{ modeText(sharedReadiness.waMode) }} · 邮件
-            {{ modeText(sharedReadiness.mailMode) }} · 去第 3 步调整 ›
-          </span>
-        </button>
       </div>
 
       <div class="st-switches">
