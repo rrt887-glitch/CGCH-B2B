@@ -36,6 +36,22 @@ describe('消息回执错误的前端脱敏映射', () => {
     );
   });
 
+  it('非 WhatsApp 渠道不套用未注册 / 24 小时模板文案', () => {
+    expect(
+      friendlySendError('超过 24 小时窗口关闭', 'messenger'),
+    ).toBe(WA_RECEIPT_FAILED_MESSAGE);
+    expect(
+      friendlySendError('Recipient is not a WhatsApp user', 'instagram'),
+    ).toBe(WA_RECEIPT_FAILED_MESSAGE);
+    expect(friendlySendError('Re-engagement message (131047)', 'web')).toBe(
+      WA_RECEIPT_FAILED_MESSAGE,
+    );
+    // 显式 WhatsApp 时仍保持原有专属文案
+    expect(friendlySendError('Re-engagement message (131047)', 'whatsapp')).toBe(
+      WA_WINDOW_CLOSED_MESSAGE,
+    );
+  });
+
   it('其他原始详情、空值一律显示通用失败文案，不显示原始 code/details', () => {
     expect(
       friendlySendError('{"code":131000,"details":"Something internal"}'),

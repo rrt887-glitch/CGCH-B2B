@@ -175,6 +175,9 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
         updateReqVO.setCreateTime(null);   // 更新不修改创建时间
         // 1. 校验存在
         CrmCustomerDO oldCustomer = validateCustomerExists(updateReqVO.getId());
+        // 1.1 编辑保存同样校验重复：仅当姓名/公司、电话、邮箱确实发生变化时才按对应字段查重（并排除自己），
+        //     避免只改备注/标签等被历史重复数据误伤；新建时的重复校验逻辑保持不变。
+        validateNoDuplicateOnUpdate(updateReqVO, oldCustomer);
 
         // 2. 更新客户
         boolean clearNature = updateReqVO.getNatureId() != null && updateReqVO.getNatureId() <= 0;
@@ -1295,7 +1298,9 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
             return null;
         }
         LambdaQueryWrapperX<CrmCustomerDO> nameQuery = new LambdaQueryWrapperX<>();
-        nameQuery.select(CrmCustomerDO::getId, CrmCustomerDO::getName, CrmCustomerDO::getCompanyName);
+        // 必须带 ownerUserId：查重预检据此判断是否可向当前登录人展示真实字段（否则同名命中会被误当公海客户而泄露姓名）
+        nameQuery.select(CrmCustomerDO::getId, CrmCustomerDO::getName, CrmCustomerDO::getCompanyName,
+                CrmCustomerDO::getOwnerUserId);
         nameQuery.like(CrmCustomerDO::getName, StrUtil.trim(name));
         nameQuery.neIfPresent(CrmCustomerDO::getId, excludeId);
         List<CrmCustomerDO> nameCandidates = customerMapper.selectList(nameQuery
@@ -1330,6 +1335,58 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
         if (!hitFields.isEmpty()) {
             throw new ServiceException(400, "该客户已存在（" + existingDuplicateReason(hitFields) + "），请勿重复创建");
         }
+    }
+
+    /**
+     * 编辑客户时的重复校验（P2）：只检查本次实际发生变化的字段，并排除当前客户自己。
+     * <ul>
+     *     <li>姓名/公司变化：复用 {@link #findDuplicateCustomerByNameExcluding}（同名不同公司不算）；</li>
+     *     <li>任一电话字段变化：复用 {@link #findDuplicateCustomerByContactExcluding}（统一号码归一/交叉匹配）；</li>
+     *     <li>邮箱变化：复用 {@link #findDuplicateCustomerByContactExcluding}（忽略大小写与空白）。</li>
+     * </ul>
+     * 只改备注/标签/阶段等非查重字段时直接跳过，不会因历史残留重复数据阻断正常编辑。
+     */
+    private void validateNoDuplicateOnUpdate(CrmCustomerSaveReqVO updateReqVO, CrmCustomerDO oldCustomer) {
+        String newName = updateReqVO.getName() != null ? updateReqVO.getName() : oldCustomer.getName();
+        String newCompany = updateReqVO.getCompanyName() != null ? updateReqVO.getCompanyName() : oldCustomer.getCompanyName();
+        String newEmail = updateReqVO.getEmail() != null ? updateReqVO.getEmail() : oldCustomer.getEmail();
+        String newWhatsapp = updateReqVO.getWhatsapp() != null ? updateReqVO.getWhatsapp() : oldCustomer.getWhatsapp();
+        String newMobile = updateReqVO.getMobile() != null ? updateReqVO.getMobile() : oldCustomer.getMobile();
+        String newTelephone = updateReqVO.getTelephone() != null ? updateReqVO.getTelephone() : oldCustomer.getTelephone();
+
+        boolean nameChanged = !Objects.equals(normalizeNameKey(newName), normalizeNameKey(oldCustomer.getName()))
+                || !Objects.equals(normalizeCompanyKey(newCompany), normalizeCompanyKey(oldCustomer.getCompanyName()));
+        boolean phoneChanged = !Objects.equals(
+                new HashSet<>(extractPhoneKeys(newWhatsapp, newMobile, newTelephone)),
+                new HashSet<>(extractPhoneKeys(oldCustomer.getWhatsapp(), oldCustomer.getMobile(), oldCustomer.getTelephone())));
+        boolean emailChanged = !Objects.equals(normalizeEmailKey(newEmail), normalizeEmailKey(oldCustomer.getEmail()));
+        if (!nameChanged && !phoneChanged && !emailChanged) {
+            return;
+        }
+
+        List<String> hitFields = new ArrayList<>();
+        if (nameChanged && normalizeNameKey(newName) != null
+                && findDuplicateCustomerByNameExcluding(oldCustomer.getId(), newName, newCompany) != null) {
+            hitFields.add("客户名称");
+        }
+        if (phoneChanged && !extractPhoneKeys(newWhatsapp, newMobile, newTelephone).isEmpty()
+                && findDuplicateCustomerByContactExcluding(oldCustomer.getId(), null,
+                        newWhatsapp, newMobile, newTelephone) != null) {
+            hitFields.add("联系电话");
+        }
+        if (emailChanged && normalizeEmailKey(newEmail) != null
+                && findDuplicateCustomerByContactExcluding(oldCustomer.getId(), newEmail) != null) {
+            hitFields.add("客户邮箱");
+        }
+        if (!hitFields.isEmpty()) {
+            throw new ServiceException(400, "该客户已存在（" + existingDuplicateReason(hitFields) + "），请勿重复保存");
+        }
+    }
+
+    /** 公司名比较用的归一化 key：去不可见字符、trim、忽略大小写与连续空白；空白视为 null */
+    private static String normalizeCompanyKey(String raw) {
+        String s = stripInvisible(StrUtil.nullToEmpty(raw)).replaceAll("\\s+", " ").trim();
+        return s.isEmpty() ? null : s.toLowerCase(Locale.ROOT);
     }
 
     /** 判断原客户名称是否仅为占位名（空、未命名客户、或纯号码/@lid），这类情况导入有真实姓名时应自动补全 */

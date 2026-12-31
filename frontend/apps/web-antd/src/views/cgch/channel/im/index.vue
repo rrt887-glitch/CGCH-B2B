@@ -4673,7 +4673,10 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                       v-if="it.m.direction === 2 && it.m.status"
                       :title="
                         it.m.errorMessage
-                          ? friendlySendError(it.m.errorMessage)
+                          ? friendlySendError(
+                              it.m.errorMessage,
+                              current?.platform,
+                            )
                           : STATUS_ICON[it.m.status]?.label
                       "
                     >

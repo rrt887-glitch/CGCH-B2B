@@ -2,10 +2,12 @@ package cn.iocoder.yudao.module.crm.service.customer;
 
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.common.biz.system.permission.PermissionCommonApi;
+import cn.iocoder.yudao.framework.common.exception.ServiceException;
 import cn.iocoder.yudao.framework.mybatis.core.query.MPJLambdaWrapperX;
 import cn.iocoder.yudao.framework.test.core.ut.BaseDbUnitTest;
 import cn.iocoder.yudao.module.crm.controller.admin.customer.vo.customer.CrmCustomerDuplicateCheckReqVO;
 import cn.iocoder.yudao.module.crm.controller.admin.customer.vo.customer.CrmCustomerPageReqVO;
+import cn.iocoder.yudao.module.crm.controller.admin.customer.vo.customer.CrmCustomerSaveReqVO;
 import cn.iocoder.yudao.module.crm.dal.dataobject.customer.CrmCustomerDO;
 import cn.iocoder.yudao.module.crm.dal.mysql.customer.CrmCustomerMapper;
 import cn.iocoder.yudao.module.system.api.user.AdminUserApi;
@@ -27,6 +29,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.when;
 
@@ -308,6 +311,8 @@ class CrmCustomerQuerySqlTest extends BaseDbUnitTest {
         List<CrmCustomerDO> hits = service.checkDuplicateCustomers(req, 1L);
         assertEquals(List.of(e, b, a), hits.stream().map(CrmCustomerDO::getId).toList(),
                 "名称/电话/邮箱三类命中合并去重，含公海与其他同事负责的客户");
+        // 名称命中只 select 了部分列，也必须带回 ownerUserId，供 Controller 判断是否脱敏（不能误当公海客户）
+        assertEquals(1L, hits.stream().filter(h -> h.getId().equals(e)).findFirst().orElseThrow().getOwnerUserId());
         // 预检不按当前登录人（1L）过滤：公海 B（owner=null）与其他同事 A（owner=2）都在结果中，脱敏交由 Controller
         assertNull(hits.stream().filter(h -> h.getId().equals(b)).findFirst().orElseThrow().getOwnerUserId());
         assertEquals(2L, hits.stream().filter(h -> h.getId().equals(a)).findFirst().orElseThrow().getOwnerUserId());
@@ -395,6 +400,56 @@ class CrmCustomerQuerySqlTest extends BaseDbUnitTest {
         CrmCustomerDO loaded = customerMapper.selectOne(new QueryWrapper<CrmCustomerDO>()
                 .select("id", "tag_ids").eq("id", row.getId()));
         assertEquals(List.of(11L, 12L), loaded.getTagIds());
+    }
+
+    @Test
+    void 编辑改成重复联系方式应拒绝_只改备注不被历史重复阻断() {
+        Long a = insertRow("Edit A", 1L, 1, false, false, null, null, null, null, "x",
+                LocalDateTime.of(2026, 2, 1, 10, 0));
+        Long b = insertRow("Edit B", 2L, 1, false, false, null, null, null, null, "x",
+                LocalDateTime.of(2026, 2, 1, 10, 1));
+        customerMapper.update(null, new LambdaUpdateWrapper<CrmCustomerDO>().eq(CrmCustomerDO::getId, a)
+                .set(CrmCustomerDO::getEmail, "a@example.com"));
+        customerMapper.update(null, new LambdaUpdateWrapper<CrmCustomerDO>().eq(CrmCustomerDO::getId, b)
+                .set(CrmCustomerDO::getEmail, "b@example.com"));
+        CrmCustomerServiceImpl service = new CrmCustomerServiceImpl();
+        ReflectionTestUtils.setField(service, "customerMapper", customerMapper);
+
+        // 只改备注：联系方式未变，直接跳过查重
+        CrmCustomerSaveReqVO remark = new CrmCustomerSaveReqVO();
+        remark.setId(a);
+        remark.setName("Edit A");
+        remark.setRemark("only remark");
+        service.updateCustomer(remark);
+        assertEquals("only remark", customerMapper.selectById(a).getRemark());
+
+        // 把 A 的邮箱改成 B 的（忽略大小写）：应拒绝保存
+        CrmCustomerSaveReqVO dup = new CrmCustomerSaveReqVO();
+        dup.setId(a);
+        dup.setName("Edit A");
+        dup.setEmail("B@EXAMPLE.COM");
+        ServiceException ex = assertThrows(ServiceException.class, () -> service.updateCustomer(dup));
+        assertEquals(400, ex.getCode());
+        assertTrue(ex.getMessage().contains("客户邮箱"));
+        assertEquals("a@example.com", customerMapper.selectById(a).getEmail());
+
+        // 历史已重复的客户只改备注仍可保存（只检查本次变化的字段）
+        customerMapper.update(null, new LambdaUpdateWrapper<CrmCustomerDO>().eq(CrmCustomerDO::getId, a)
+                .set(CrmCustomerDO::getEmail, "b@example.com"));
+        CrmCustomerSaveReqVO remark2 = new CrmCustomerSaveReqVO();
+        remark2.setId(a);
+        remark2.setName("Edit A");
+        remark2.setRemark("legacy duplicate remark");
+        service.updateCustomer(remark2);
+        assertEquals("legacy duplicate remark", customerMapper.selectById(a).getRemark());
+
+        // 改成唯一邮箱后正常保存
+        CrmCustomerSaveReqVO unique = new CrmCustomerSaveReqVO();
+        unique.setId(a);
+        unique.setName("Edit A");
+        unique.setEmail("a2@example.com");
+        service.updateCustomer(unique);
+        assertEquals("a2@example.com", customerMapper.selectById(a).getEmail());
     }
 
 }
