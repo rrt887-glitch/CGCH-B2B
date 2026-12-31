@@ -27,15 +27,19 @@ import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.event.EventListener;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 import static cn.iocoder.yudao.module.channel.enums.ErrorCodeConstants.AI_LLM_FAIL;
@@ -49,6 +53,10 @@ import static cn.iocoder.yudao.module.channel.enums.ErrorCodeConstants.AI_LLM_FA
 public class ChannelSocialApiService {
 
     private static final String STATE_KEY = "cgch:socialapi:state:";
+    /** 授权回调「绑定进行中」标记：防止回调处理期间（账号还没落库）空品牌清理误删正在绑定的品牌 */
+    private static final String BINDING_KEY = "cgch:socialapi:binding:";
+    /** 空品牌清理宽限期（分钟）：授权链接 state 有效期 30 分钟，超过该时长仍 0 账号的品牌视为已放弃 */
+    private static final long EMPTY_BRAND_GRACE_MINUTES = 40;
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final java.net.http.HttpClient MEDIA_HTTP = java.net.http.HttpClient.newBuilder()
             .connectTimeout(java.time.Duration.ofSeconds(5))
@@ -162,6 +170,227 @@ public class ChannelSocialApiService {
 
     // ==================== 连接 ====================
 
+    // ==================== 空品牌回收（套餐按 Brand 数量计名额，0 账号的空品牌不应一直占名额） ====================
+
+    /** 正在走授权/绑定的租户（Redis 里还有未过期的 state 或绑定标记），清理空品牌时必须跳过 */
+    private Set<Long> activeOAuthTenants() {
+        try {
+            Set<Long> tenants = new HashSet<>();
+            Set<String> stateKeys = stringRedisTemplate.keys(STATE_KEY + "*");
+            if (stateKeys != null) {
+                for (String key : stateKeys) {
+                    String value = stringRedisTemplate.opsForValue().get(key);
+                    if (StrUtil.isBlank(value)) {
+                        continue;
+                    }
+                    String[] parts = value.split(":");
+                    if (parts.length > 0 && StrUtil.isNotBlank(parts[0])) {
+                        try {
+                            tenants.add(Long.valueOf(parts[0].trim()));
+                        } catch (NumberFormatException ignored) {
+                        }
+                    }
+                }
+            }
+            Set<String> bindingKeys = stringRedisTemplate.keys(BINDING_KEY + "*");
+            if (bindingKeys != null) {
+                for (String key : bindingKeys) {
+                    try {
+                        tenants.add(Long.valueOf(key.substring(BINDING_KEY.length())));
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+            }
+            return tenants;
+        } catch (Exception e) {
+            log.warn("[activeOAuthTenants][读取进行中的授权失败，本轮跳过空品牌清理：{}]", e.getMessage());
+            return null;
+        }
+    }
+
+    /** 远端品牌是否没有任何绑定账号（优先用列表里的 accounts_count，缺失时再查一次账号列表） */
+    private boolean isEmptyRemoteBrand(String brandId, JsonNode brandNode) {
+        JsonNode count = brandNode.path("accounts_count");
+        if (count.isNumber()) {
+            return count.asInt() <= 0;
+        }
+        try {
+            JsonNode accs = SocialApiClient.listAccounts(props, brandId);
+            JsonNode arr = accs.isArray() ? accs : accs.path("data");
+            return !arr.isArray() || arr.size() == 0;
+        } catch (Exception e) {
+            log.warn("[isEmptyRemoteBrand][品牌 {} 查询账号失败，按非空保留：{}]", brandId, e.getMessage());
+            return false;
+        }
+    }
+
+    /** 品牌是否还在宽限期内（刚点「连接」建的品牌要留出完成授权的时间） */
+    private boolean isRecentBrand(JsonNode brandNode) {
+        String createdAt = StrUtil.trim(brandNode.path("created_at").asText(""));
+        if (StrUtil.isBlank(createdAt)) {
+            return true; // 没有创建时间时保守跳过，避免误删
+        }
+        try {
+            return Instant.parse(createdAt).isAfter(Instant.now().minusSeconds(EMPTY_BRAND_GRACE_MINUTES * 60));
+        } catch (Exception e) {
+            return true;
+        }
+    }
+
+    /**
+     * 清理没有绑定任何账号的空品牌，释放 SocialAPI 套餐的品牌名额（套餐按品牌数量计，不按账号数量）。
+     * 触发时机：启动后、每小时定时、解绑最后一个 SocialAPI 账号后。
+     * 保护规则：仍在授权/绑定流程中的租户、刚创建未过宽限期的品牌、本地或远端还有账号的品牌都不删。
+     * @return 本轮删除的空品牌数量
+     */
+    public int cleanupEmptyBrands() {
+        if (!props.ready()) {
+            return 0;
+        }
+        Set<Long> activeTenants = activeOAuthTenants();
+        if (activeTenants == null) {
+            return 0; // Redis 异常时保守跳过，避免误删正在授权的品牌
+        }
+        JsonNode data;
+        try {
+            data = SocialApiClient.listBrands(props).path("data");
+        } catch (Exception e) {
+            log.warn("[cleanupEmptyBrands][拉取 SocialAPI 品牌失败：{}]", e.getMessage());
+            return 0;
+        }
+        if (!data.isArray()) {
+            return 0;
+        }
+        List<ChannelSocialApiBrandDO> localBrands = TenantUtils.executeIgnore(() -> brandMapper.selectList());
+        Map<String, ChannelSocialApiBrandDO> localByBrandId = new HashMap<>();
+        if (localBrands != null) {
+            for (ChannelSocialApiBrandDO local : localBrands) {
+                if (local != null && StrUtil.isNotBlank(local.getBrandId())) {
+                    localByBrandId.put(local.getBrandId(), local);
+                }
+            }
+        }
+        List<ChannelWaAccountDO> localAccounts = TenantUtils.executeIgnore(() -> accountMapper.selectList());
+        Set<Long> tenantsWithLocalAccounts = new HashSet<>();
+        if (localAccounts != null) {
+            for (ChannelWaAccountDO a : localAccounts) {
+                if (a != null && a.isSocialApi() && a.getTenantId() != null) {
+                    tenantsWithLocalAccounts.add(a.getTenantId());
+                }
+            }
+        }
+        Set<String> remoteIds = new HashSet<>();
+        int deleted = 0;
+        for (JsonNode b : data) {
+            String brandId = StrUtil.trim(b.path("id").asText(""));
+            if (StrUtil.isBlank(brandId)) {
+                continue;
+            }
+            remoteIds.add(brandId);
+            ChannelSocialApiBrandDO local = localByBrandId.get(brandId);
+            Long tenantId = local == null ? null : local.getTenantId();
+            if (tenantId != null && (activeTenants.contains(tenantId) || tenantsWithLocalAccounts.contains(tenantId))) {
+                continue; // 正在授权/绑定，或本地还有绑定账号
+            }
+            if (!isEmptyRemoteBrand(brandId, b) || isRecentBrand(b)) {
+                continue;
+            }
+            try {
+                SocialApiClient.deleteBrand(props, brandId);
+                if (local != null) {
+                    TenantUtils.executeIgnore(() -> brandMapper.clearBrandMapping(local.getTenantId()));
+                }
+                deleted++;
+                log.info("[cleanupEmptyBrands][删除空品牌 {}（{}，{}），释放 SocialAPI 品牌名额]",
+                        brandId, b.path("name").asText(""), tenantId == null ? "未映射本地租户" : "租户 " + tenantId);
+            } catch (Exception e) {
+                log.warn("[cleanupEmptyBrands][删除空品牌 {} 失败：{}]", brandId, e.getMessage());
+            }
+        }
+        // 远端已不存在但本地仍保留映射的，顺手清掉本地映射（下次连接会自动重建）
+        if (localBrands != null) {
+            for (ChannelSocialApiBrandDO local : localBrands) {
+                if (local == null || StrUtil.isBlank(local.getBrandId()) || remoteIds.contains(local.getBrandId())) {
+                    continue;
+                }
+                try {
+                    TenantUtils.executeIgnore(() -> brandMapper.clearBrandMapping(local.getTenantId()));
+                    log.info("[cleanupEmptyBrands][清理失效的本地品牌映射 tenant={} brand={}]",
+                            local.getTenantId(), local.getBrandId());
+                } catch (Exception e) {
+                    log.warn("[cleanupEmptyBrands][清理本地品牌映射 tenant={} 失败：{}]", local.getTenantId(), e.getMessage());
+                }
+            }
+        }
+        if (deleted > 0) {
+            log.info("[cleanupEmptyBrands][本轮共删除 {} 个空品牌，释放品牌名额]", deleted);
+        }
+        return deleted;
+    }
+
+    /** 解绑/删除一个 SocialAPI 账号后调用：若当前租户已没有任何绑定账号，立即删除空品牌，不再占用套餐名额 */
+    public boolean cleanupEmptyBrandForCurrentTenant() {
+        if (!props.ready()) {
+            return false;
+        }
+        try {
+            ChannelSocialApiBrandDO brand = brandMapper.selectCurrent();
+            if (brand == null || StrUtil.isBlank(brand.getBrandId())) {
+                return false;
+            }
+            Long tenantId = TenantContextHolder.getTenantId();
+            Set<Long> active = activeOAuthTenants();
+            if (active == null || (tenantId != null && active.contains(tenantId))) {
+                return false;
+            }
+            List<ChannelWaAccountDO> locals = accountMapper.selectList();
+            if (locals != null && locals.stream().anyMatch(a -> a != null && a.isSocialApi())) {
+                return false;
+            }
+            JsonNode accs = SocialApiClient.listAccounts(props, brand.getBrandId());
+            JsonNode arr = accs.isArray() ? accs : accs.path("data");
+            if (arr.isArray() && arr.size() > 0) {
+                return false;
+            }
+            SocialApiClient.deleteBrand(props, brand.getBrandId());
+            brandMapper.clearBrandMapping(brand.getTenantId());
+            log.info("[cleanupEmptyBrandForCurrentTenant][租户 {} 已无 SocialAPI 绑定账号，释放空品牌 {}]",
+                    tenantId, brand.getBrandId());
+            return true;
+        } catch (Exception e) {
+            log.warn("[cleanupEmptyBrandForCurrentTenant][清理空品牌失败（不影响解绑）：{}]", e.getMessage());
+            return false;
+        }
+    }
+
+    /** 启动后异步清理没有绑定账号的空品牌（释放品牌名额） */
+    @EventListener(ApplicationReadyEvent.class)
+    public void cleanupEmptyBrandsOnStartup() {
+        if (!props.ready()) {
+            return;
+        }
+        java.util.concurrent.CompletableFuture.runAsync(() -> {
+            try {
+                cleanupEmptyBrands();
+            } catch (Exception e) {
+                log.warn("[cleanupEmptyBrandsOnStartup][清理空品牌失败：{}]", e.getMessage());
+            }
+        });
+    }
+
+    /** 每小时清理一次空品牌：授权未完成或解绑后留下的空品牌不应一直占用套餐品牌名额 */
+    @Scheduled(cron = "${cgch.socialapi.empty-brand-cleanup-cron:0 23 * * * ?}")
+    public void cleanupEmptyBrandsScheduled() {
+        if (!props.ready()) {
+            return;
+        }
+        try {
+            cleanupEmptyBrands();
+        } catch (Exception e) {
+            log.warn("[cleanupEmptyBrandsScheduled][清理空品牌失败：{}]", e.getMessage());
+        }
+    }
+
     /** 第 1 步：给当前租户建 brand（没有的话），返回授权地址 */
     public Map<String, Object> startConnect(Long userId, String platform) {
         if (!props.ready()) {
@@ -170,12 +399,13 @@ public class ChannelSocialApiService {
                     "还没有配置 SocialAPI（cgch.socialapi.api-key）");
         }
         Long tenantId = TenantContextHolder.getRequiredTenantId();
-        String brandId = ensureBrand(tenantId);
         String targetPlatform = StrUtil.blankToDefault(platform, "facebook");
-        // 重新绑定前自动清理 SocialAPI 侧残留的孤儿账号（本地已解绑但远端仍为 Connected 的账号），避免重绑冲突
-        cleanupOrphanedRemoteAccounts(brandId, targetPlatform);
+        // 先登记「授权进行中」再建品牌：防止空品牌清理把刚建好、正准备授权的品牌删掉
         String state = IdUtil.fastSimpleUUID();
         stringRedisTemplate.opsForValue().set(STATE_KEY + state, tenantId + ":" + userId, 30, TimeUnit.MINUTES);
+        String brandId = ensureBrand(tenantId);
+        // 重新绑定前自动清理 SocialAPI 侧残留的孤儿账号（本地已解绑但远端仍为 Connected 的账号），避免重绑冲突
+        cleanupOrphanedRemoteAccounts(brandId, targetPlatform);
         String base = StrUtil.removeSuffix(StrUtil.blankToDefault(props.getPublicBase(), ""), "/");
         if (StrUtil.isBlank(base)) {
             throw ServiceExceptionUtil.exception(
@@ -268,6 +498,8 @@ public class ChannelSocialApiService {
         String[] parts = saved.split(":");
         Long tenantId = Long.valueOf(parts[0]);
         Long userId = Long.valueOf(parts[1]);
+        // 登记「绑定进行中」：防止回调处理期间（账号还没落库）空品牌清理把品牌删掉
+        stringRedisTemplate.opsForValue().set(BINDING_KEY + tenantId, "1", 5, TimeUnit.MINUTES);
         String resolvedAccountId = accountId;
         if ("selection_required".equals(status)) {
             JsonNode pending = SocialApiClient.pending(props, connectionId);
@@ -363,7 +595,7 @@ public class ChannelSocialApiService {
                 try {
                     SocialApiClient.deleteBrand(props, brandId);
                     // 该表主键是 tenant_id（一个租户一行），没有 id 字段
-                    brandMapper.deleteById(brand.getTenantId());
+                    brandMapper.clearBrandMapping(brand.getTenantId());
                     brandDeleted = true;
                     log.info("[releaseTenantResources][租户 {} 已释放 SocialAPI 品牌 {} 及 {} 个账号]",
                             tenantId, brandId, releasedAccounts);

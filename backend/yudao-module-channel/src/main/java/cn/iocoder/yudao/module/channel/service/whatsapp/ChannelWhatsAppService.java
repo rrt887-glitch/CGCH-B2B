@@ -227,6 +227,10 @@ public class ChannelWhatsAppService {
         accountMapper.deleteById(id);
         conversationMapper.delete(new LambdaQueryWrapperX<ChannelWaConversationDO>().eq(ChannelWaConversationDO::getAccountId, id));
         messageMapper.delete(new LambdaQueryWrapperX<ChannelWaMessageDO>().eq(ChannelWaMessageDO::getAccountId, id));
+        if (del.isSocialApi()) {
+            // 解绑/删除最后一个 SocialAPI 账号后立即删除空品牌，避免继续占用 SocialAPI 套餐的品牌名额
+            socialApiService.cleanupEmptyBrandForCurrentTenant();
+        }
     }
 
     /** 删除账号及其会话、消息（不校验归属，供 Meta 数据删除回调使用） */
