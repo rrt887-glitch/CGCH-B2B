@@ -1402,6 +1402,15 @@ public class ChannelAiService {
             return (remaining != null && ChannelAiDraftDO.REASON_MANUAL.equals(remaining.getReason()))
                     ? remaining : null;
         }
+        // 会话未开启「AI 托管」：不再保留/展示该会话的自动草稿（手动点击「AI 起草」的草稿不在此列，由前端在点击当次展示）
+        if (ChannelAiDraftDO.CHANNEL_WHATSAPP.equals(channel)
+                && !ChannelAiDraftDO.REASON_MANUAL.equals(draft.getReason())) {
+            ChannelWaConversationDO conv = whatsAppService.getConversationInternal(refId);
+            if (conv != null && !conv.allowsAiReply()) {
+                channelAiDraftMapper.discardPendingAutoDraftsForRef(channel, refId);
+                return null;
+            }
+        }
         return draft;
     }
 

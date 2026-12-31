@@ -513,7 +513,7 @@ async function openConversation(c: ChannelWaApi.Conversation) {
     if (seq !== openSeq) return;
     current.value = freshConv;
     // 已经点过「使用」/「AI 起草」把草稿放进输入框时，不再把同一条待发送草稿重新弹成卡片
-    aiDraft.value = freshDraft && freshDraft.id !== usedDraftId.value ? freshDraft : undefined;
+    showPendingDraft(freshDraft);
     await scrollBottom();
   } catch {
     if (seq === openSeq) {
@@ -591,7 +591,7 @@ async function refreshCurrent() {
     ]);
     if (seq !== openSeq || current.value?.id !== targetId) return;
     current.value = freshConv;
-    aiDraft.value = freshDraft && freshDraft.id !== usedDraftId.value ? freshDraft : undefined;
+    showPendingDraft(freshDraft);
     if (grew && nearBottom) await scrollBottom();
   } catch {
     // 静默失败：下一轮轮询/推送会重试
@@ -665,7 +665,7 @@ onActivated(() => {
     void getPendingDraft('whatsapp', cid, { showErrorMessage: false })
       .then((d) => {
         if (current.value?.id === cid) {
-          aiDraft.value = d && d.id !== usedDraftId.value ? d : undefined;
+          showPendingDraft(d);
         }
       })
       .catch(() => {});
@@ -1205,6 +1205,12 @@ async function toggleConversationAi(on: boolean) {
     if (current.value?.id === c.id) current.value.aiEnabled = on;
     const row = conversations.value.find((x) => x.id === c.id);
     if (row) row.aiEnabled = on;
+    // 关闭本会话 AI 托管：立即收起自动生成的草稿卡片（手动点击「AI 起草」产生的卡片除外）
+    if (!on && aiDraft.value && !aiDraftManual.value) {
+      const pending = aiDraft.value;
+      aiDraft.value = undefined;
+      void closeDraft(pending.id, false, { showErrorMessage: false }).catch(() => {});
+    }
     message.success(
       on
         ? '已开启：AI 会按「AI 接待设置」处理此会话'
@@ -1274,6 +1280,12 @@ async function toggleBatchAi(on: boolean) {
     }
     if (current.value) {
       current.value.aiEnabled = on;
+    }
+    // 一键关闭 AI 托管：立即收起自动生成的草稿卡片（手动点击「AI 起草」产生的卡片除外）
+    if (!on && aiDraft.value && !aiDraftManual.value) {
+      const pending = aiDraft.value;
+      aiDraft.value = undefined;
+      void closeDraft(pending.id, false, { showErrorMessage: false }).catch(() => {});
     }
     message.success(
       on
@@ -1931,10 +1943,40 @@ const AI_POLISH_OPTIONS: { desc: string; label: string; scene: AiPolishScene }[]
   { scene: 'follow_quote', label: '💬 报价后破冰追单', desc: '不施压确认报价条款与排期切入点' },
 ];
 const aiDraft = ref<ChannelAiApi.Draft>();
+/** 当前卡片是否由本次手动点击「AI 起草」产生（手动草稿只在点击当次展示） */
+const aiDraftManual = ref(false);
 const aiLoading = ref(false);
 const aiMenuOpen = ref(false);
 const usedDraftId = ref<number>();
 const originalAiDraftText = ref('');
+/**
+ * 展示轮询/切换会话取回的待处理草稿：
+ * - 自动草稿：仅当渠道接待开启（后端判断）且当前 WhatsApp 会话开启「AI 托管」时展示；
+ * - 手动草稿（manual）：只在用户点击「AI 起草」当次展示；刷新/轮询带回来的旧手动草稿直接放弃清理，
+ *   避免关闭 AI 接待后旧草稿仍反复弹卡片（看起来像“关闭了还在起草”）。
+ */
+function showPendingDraft(d?: ChannelAiApi.Draft | null) {
+  if (d && d.reason === 'manual') {
+    const shownManually = aiDraftManual.value && aiDraft.value?.id === d.id;
+    if (!shownManually && d.id !== usedDraftId.value) {
+      void closeDraft(d.id, false, { showErrorMessage: false }).catch(() => {});
+    }
+    if (!shownManually) {
+      aiDraftManual.value = false;
+      aiDraft.value = undefined;
+    }
+    return;
+  }
+  const hosted = !isWa(current.value) || Boolean(current.value?.aiEnabled);
+  if (d && d.id !== usedDraftId.value && hosted) {
+    if (!aiDraftManual.value || aiDraft.value?.id !== d.id) {
+      aiDraftManual.value = false;
+      aiDraft.value = d;
+    }
+    return;
+  }
+  if (!aiDraftManual.value) aiDraft.value = undefined;
+}
 const editLearnCandidate = ref<{
   customerQuestion: string;
   editedSent: string;
@@ -2006,6 +2048,7 @@ watch(
       void closeDraft(staleDraftId, false, { showErrorMessage: false }).catch(() => {});
     }
     aiDraft.value = undefined;
+    aiDraftManual.value = false;
     const draft = id ? drafts[id] : undefined;
     text.value = draft?.text ?? '';
     noteText.value = draft?.note ?? '';
@@ -2037,12 +2080,14 @@ async function aiCompose() {
     const d = await draftWhatsApp(current.value.id);
     if (d.reason === 'handoff') {
       aiDraft.value = d;
+      aiDraftManual.value = true;
       message.warning('AI 判断这个会话需要人工处理');
       return;
     }
     text.value = d.content;
     usedDraftId.value = d.id;
     originalAiDraftText.value = (d.content || '').trim();
+    aiDraftManual.value = false;
     aiDraft.value = undefined;
   } catch (e) {
     refreshTenantAiHealth(true);
@@ -2171,6 +2216,7 @@ function useDraft() {
   text.value = aiDraft.value.content;
   usedDraftId.value = aiDraft.value.id;
   originalAiDraftText.value = (aiDraft.value.content || '').trim();
+  aiDraftManual.value = false;
   aiDraft.value = undefined;
 }
 async function sendDraftNow() {
@@ -2183,6 +2229,7 @@ async function sendDraftNow() {
       text: draft.content.trim(),
     });
     await closeDraft(draft.id, true);
+    aiDraftManual.value = false;
     aiDraft.value = undefined;
     await refreshCurrent();
     loadConversations(true);
@@ -2193,6 +2240,7 @@ async function sendDraftNow() {
 async function discardDraft() {
   if (!aiDraft.value) return;
   await closeDraft(aiDraft.value.id, false);
+  aiDraftManual.value = false;
   aiDraft.value = undefined;
 }
 

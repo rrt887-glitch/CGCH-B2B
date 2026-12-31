@@ -270,6 +270,8 @@ watch([accountId, view], () => {
     message.info('这封邮件的回复已暂存，重新打开可以接着写');
   }
   current.value = undefined;
+  aiDraft.value = undefined;
+  aiDraftManual.value = false;
   loadList();
 });
 
@@ -303,14 +305,17 @@ async function open(item: ChannelMailApi.Message) {
     thread.value = history;
     syncMailUrl(detail.id);
     item.readStatus = true;
-    if (!sameMail) restoreReply(detail.id);
+    if (!sameMail) {
+      restoreReply(detail.id);
+      aiDraftManual.value = false;
+    }
     // 已经填过内容（或已经采用过草稿）就不再弹 AI 草稿卡片，避免重复
     const draft =
       detail.direction === 1 && !replyText.value.trim()
         ? ((await getPendingDraft('mail', detail.id, { showErrorMessage: false }).catch(() => null)) ?? undefined)
         : undefined;
     if (seq !== mailOpenSeq) return;
-    aiDraft.value = draft;
+    showPendingMailDraft(draft);
   } finally {
     if (seq === mailOpenSeq) {
       detailLoading.value = false;
@@ -430,6 +435,8 @@ const MAIL_POLISH_OPTIONS: { desc: string; label: string; scene: AiPolishScene }
   { scene: 'follow_quote', label: '💬 报价后破冰追单', desc: '不催促施压，确认条款并给排期切入点' },
 ];
 const aiDraft = ref<ChannelAiApi.Draft>();
+/** 当前卡片是否由本次手动点击「AI 起草」产生（手动草稿只在点击当次展示） */
+const aiDraftManual = ref(false);
 const aiLoading = ref(false);
 const replyAiMenuOpen = ref(false);
 const composeAiMenuOpen = ref(false);
@@ -443,6 +450,33 @@ const mailLearnCandidate = ref<{
 }>();
 const mailLearningFaq = ref(false);
 
+/**
+ * 展示打开邮件/切回页面时取回的待处理草稿：只自动展示 AI 自动生成的草稿；
+ * 手动点击「AI 起草」产生的 manual 草稿只在点击当次展示，旧的手动待处理草稿直接放弃清理，
+ * 避免关闭 AI 接待后旧草稿仍反复弹卡片。
+ */
+function showPendingMailDraft(d?: ChannelAiApi.Draft | null) {
+  if (d && d.reason === 'manual') {
+    const shownManually = aiDraftManual.value && aiDraft.value?.id === d.id;
+    if (!shownManually && d.id !== usedDraftId.value) {
+      void closeDraft(d.id, false, { showErrorMessage: false }).catch(() => {});
+    }
+    if (!shownManually) {
+      aiDraftManual.value = false;
+      aiDraft.value = undefined;
+    }
+    return;
+  }
+  if (d && d.id !== usedDraftId.value) {
+    if (!aiDraftManual.value || aiDraft.value?.id !== d.id) {
+      aiDraftManual.value = false;
+      aiDraft.value = d;
+    }
+    return;
+  }
+  if (!aiDraftManual.value) aiDraft.value = undefined;
+}
+
 async function aiCompose() {
   if (!current.value) return;
   replyAiMenuOpen.value = false;
@@ -451,12 +485,14 @@ async function aiCompose() {
     const d = await draftMail(current.value.id);
     if (d.reason === 'handoff') {
       aiDraft.value = d;
+      aiDraftManual.value = true;
       message.warning('AI 判断这封邮件需要人工处理');
       return;
     }
     replyText.value = d.content;
     usedDraftId.value = d.id;
     originalReplyAiDraft.value = (d.content || '').trim();
+    aiDraftManual.value = false;
     aiDraft.value = undefined;
   } catch (e) {
     refreshTenantAiHealth(true);
@@ -544,11 +580,13 @@ function useDraft() {
   replyText.value = aiDraft.value.content;
   usedDraftId.value = aiDraft.value.id;
   originalReplyAiDraft.value = (aiDraft.value.content || '').trim();
+  aiDraftManual.value = false;
   aiDraft.value = undefined;
 }
 async function discardDraft() {
   if (!aiDraft.value) return;
   await closeDraft(aiDraft.value.id, false);
+  aiDraftManual.value = false;
   aiDraft.value = undefined;
 }
 
@@ -1097,8 +1135,12 @@ onActivated(() => {
       .then((d) => {
         if (current.value?.id === cid) {
           // 与 open() 保持一致：输入框里已有内容（含已经采用过的 AI 草稿）时不再重新弹卡片
-          aiDraft.value =
-            d && d.id !== usedDraftId.value && !replyText.value.trim() ? d : undefined;
+          if (replyText.value.trim()) {
+            aiDraftManual.value = false;
+            aiDraft.value = undefined;
+          } else {
+            showPendingMailDraft(d);
+          }
         }
       })
       .catch(() => {});
