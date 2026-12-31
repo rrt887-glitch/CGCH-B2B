@@ -258,12 +258,20 @@ CREATE TABLE `crm_customer` (
   `ai_hosted` bit(1) NULL DEFAULT b'0' COMMENT '是否由 AI 数字员工托管接待',
   `starred` bit(1) NULL DEFAULT b'0' COMMENT '是否特别关注',
   `stage` int NULL DEFAULT 1 COMMENT '客户阶段，字典 crm_customer_stage：1 新询盘、2 报价、3 样品、4 谈判、5 成交、6 复购',
+  `archived` tinyint(1) NOT NULL DEFAULT 0 COMMENT '是否已暂缓归档（由 remark 商务黑板派生）',
+  `archived_reason` varchar(255) NULL COMMENT '暂缓原因（由 remark 商务黑板派生）',
+  `remind_cleared_date` date NULL COMMENT '同日已免提醒日期（由 remark 商务黑板派生）',
+  `deal_amount` decimal(18,2) NULL COMMENT '预估成交金额（由 remark 商务黑板派生）',
+  `deal_currency` varchar(8) NULL COMMENT '预估成交币种 USD/EUR/GBP/CNY（由 remark 商务黑板派生）',
   `creator` varchar(64) NULL DEFAULT '' COMMENT '创建者',
   `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   `updater` varchar(64) NULL DEFAULT '' COMMENT '更新者',
   `update_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   `deleted` bit(1) NOT NULL DEFAULT b'0' COMMENT '是否删除',
   `tenant_id` bigint NOT NULL DEFAULT 0 COMMENT '租户编号',
+  KEY `idx_customer_archived_stage` (`tenant_id`, `deleted`, `archived`, `stage`),
+  KEY `idx_customer_archived_update` (`tenant_id`, `deleted`, `archived`, `update_time`),
+  KEY `idx_customer_archived_next` (`tenant_id`, `deleted`, `archived`, `contact_next_time`),
   PRIMARY KEY (`id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = 'CRM 客户 DO';
 
