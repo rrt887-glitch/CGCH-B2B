@@ -30,8 +30,10 @@ import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import cn.iocoder.yudao.module.channel.service.event.ChannelInboundEvent;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -91,6 +93,9 @@ public class ChannelWhatsAppService {
     private ApplicationEventPublisher eventPublisher;
     @Resource
     private cn.iocoder.yudao.module.channel.framework.oauth.ChannelOAuthProperties channelOAuthProperties;
+
+    @Resource
+    private StringRedisTemplate stringRedisTemplate;
 
     @Resource
     @org.springframework.context.annotation.Lazy
@@ -1096,12 +1101,15 @@ public class ChannelWhatsAppService {
             if (!a.isWhatsApp()) {
                 throw exception(META_NEW_CONVERSATION_UNSUPPORTED, platformLabel(a));
             }
-            String to = digits(req.getTo());
+            String to = normalizeNewChatDigits(req.getTo());
             if (to.length() < 8 || to.length() > 15) {
                 throw exception(WA_PHONE_INVALID);
             }
             conv = conversationMapper.selectByAccountIdAndWaId(a.getId(), to);
             if (conv == null) {
+                // 新号码首次发送：必须先通过注册状态预检（未注册 / 无法验证不建空会话、不发送）；
+                // 已有会话的发送不做预检，由发送回执兜底。
+                requireRegisteredForNewChat(a, to);
                 conv = ChannelWaConversationDO.builder().accountId(a.getId()).platform(platformOf(a))
                         .waId(to).customerId(findCustomerId(to)).unreadCount(0).build();
                 conv = insertConversationOrGet(conv);
@@ -1139,7 +1147,8 @@ public class ChannelWhatsAppService {
         } catch (WaGraphClient.WaApiException
                 | cn.iocoder.yudao.module.channel.service.socialapi.SocialApiClient.SocialApiException
                 | IllegalStateException e) {
-            throw exception(WA_API_FAIL, e.getMessage());
+            // 统一脱敏映射：窗口关闭 / 号码未注册 / 其他发送失败，原始底层信息只记日志
+            throw friendlySendFailure(a, conv, e);
         }
         LocalDateTime now = LocalDateTime.now();
         ChannelWaMessageDO msg = ChannelWaMessageDO.builder()
@@ -1439,7 +1448,8 @@ public class ChannelWhatsAppService {
         } catch (WaGraphClient.WaApiException
                 | cn.iocoder.yudao.module.channel.service.socialapi.SocialApiClient.SocialApiException
                 | IllegalStateException e) {
-            throw exception(WA_API_FAIL, e.getMessage());
+            // 统一脱敏映射：窗口关闭 / 号码未注册 / 其他发送失败，原始底层信息只记日志
+            throw friendlySendFailure(a, conv, e);
         }
         LocalDateTime now = LocalDateTime.now();
         ChannelWaMessageDO msg = ChannelWaMessageDO.builder()
@@ -1844,6 +1854,9 @@ public class ChannelWhatsAppService {
         }
         ChannelWaConversationDO conv = conversationMapper.selectByAccountIdAndWaId(a.getId(), digits);
         if (conv == null) {
+            // 只有确实要新建会话时才做注册状态预检（已有会话直接返回，不因号码后来失效而拦住历史会话）；
+            // 与 verify 接口共用缓存，刚校验完紧接着创建不会重复调用 Evolution。校验在插入会话之前。
+            requireRegisteredForNewChat(a, digits);
             conv = ChannelWaConversationDO.builder().accountId(a.getId()).platform(platformOf(a))
                     .waId(digits).customerId(findCustomerId(digits)).unreadCount(0)
                     // 空会话按创建时间排在列表顶部；发出首条消息后会被真实消息时间覆盖
@@ -1877,6 +1890,190 @@ public class ChannelWhatsAppService {
             d = d.substring(2);
         }
         return d;
+    }
+
+    // ==================== 号码注册状态校验（WhatsApp） ====================
+
+    /** 校验结果状态：已注册 */
+    public static final String NUMBER_STATUS_REGISTERED = "registered";
+    /** 校验结果状态：未注册 */
+    public static final String NUMBER_STATUS_UNREGISTERED = "unregistered";
+    /** 校验结果状态：暂时无法验证（超时 / 5xx / 401 / 404 / 畸形 / 未启用 / 账号离线） */
+    public static final String NUMBER_STATUS_UNKNOWN = "unknown";
+    /** 校验结果状态：官方 Cloud API 不支持发送前预检 */
+    public static final String NUMBER_STATUS_UNSUPPORTED = "unsupported";
+    /** 校验结果状态：已有会话（直接打开，不再新建） */
+    public static final String NUMBER_STATUS_EXISTING = "existing";
+
+    /** 号码校验缓存：同一租户 + 发送账号 + 号码维度；verify 接口与 createConversation / send 兜底共用 */
+    private static final String NUMBER_CHECK_KEY_PREFIX = "cgch:wa:number-check:";
+    private static final Duration NUMBER_CHECK_REGISTERED_TTL = Duration.ofSeconds(600);
+    private static final Duration NUMBER_CHECK_UNREGISTERED_TTL = Duration.ofSeconds(300);
+
+    /** 号码注册状态校验的内部结果；existingConversationId 仅 status=existing 时非空 */
+    public record NumberCheck(String status, String reason, Long existingConversationId) {
+    }
+
+    /**
+     * 校验客户号码是否已注册 WhatsApp（新建会话 / 首次发送前的预检接口）。
+     * <ul>
+     *   <li>先查同账号同号码的已有会话：有则直接返回 existing，不调用 Evolution，也不因号码后来失效而拦住打开历史会话；</li>
+     *   <li>官方 Cloud API 无法查询收件人注册状态 → unsupported（CLOUD_NO_PRECHECK），交给发送回执兜底；</li>
+     *   <li>仅扫码接入（Evolution）的号码调用 Evolution 查询：true → registered、false → unregistered、null/异常 → unknown；</li>
+     *   <li>registered 缓存 10 分钟、unregistered 缓存 5 分钟；unknown / unsupported / existing 不缓存；</li>
+     *   <li>任何异常都按 unknown 返回，绝不误判为未注册；第三方原始 message / code 只记日志，不返回前端。</li>
+     * </ul>
+     */
+    public ChannelWaNumberVerifyRespVO verifyNumber(Long userId, Long accountId, String phone) {
+        ChannelWaAccountDO a = validateAccount(userId, accountId);
+        if (!a.isWhatsApp()) {
+            throw exception(WA_NEW_CHAT_ONLY_WHATSAPP);
+        }
+        String digits = normalizeNewChatDigits(phone);
+        if (digits.length() < 8 || digits.length() > 15) {
+            throw exception(WA_PHONE_INVALID);
+        }
+        NumberCheck result = checkWaNumber(a, digits);
+        return ChannelWaNumberVerifyRespVO.builder()
+                .status(result.status())
+                .normalizedPhone("+" + digits)
+                .accountId(a.getId())
+                .existingConversationId(result.existingConversationId())
+                .reason(result.reason())
+                .build();
+    }
+
+    /**
+     * 号码注册状态校验（verify 接口、createConversation、send 新号码分支共用）。
+     *
+     * @param a      已通过 validateAccount 校验并确认是 WhatsApp 的账号
+     * @param digits 已规整的纯数字国际号码（8~15 位）
+     */
+    private NumberCheck checkWaNumber(ChannelWaAccountDO a, String digits) {
+        ChannelWaConversationDO existing = conversationMapper.selectByAccountIdAndWaId(a.getId(), digits);
+        if (existing != null) {
+            return new NumberCheck(NUMBER_STATUS_EXISTING, null, existing.getId());
+        }
+        if (!a.isEvolution()) {
+            // 官方 Cloud API 不提供收件人注册状态查询：不调用 Evolution，由发送回执兜底，避免把官方号码误判为未注册
+            return new NumberCheck(NUMBER_STATUS_UNSUPPORTED, "CLOUD_NO_PRECHECK", null);
+        }
+        if (!evolutionService.enabled()) {
+            return new NumberCheck(NUMBER_STATUS_UNKNOWN, "SERVICE_DISABLED", null);
+        }
+        if (!ChannelWaAccountDO.CONN_OPEN.equals(a.getConnState())) {
+            return new NumberCheck(NUMBER_STATUS_UNKNOWN, "ACCOUNT_OFFLINE", null);
+        }
+        String cached = cachedNumberStatus(a, digits);
+        if (cached != null) {
+            return new NumberCheck(cached, null, null);
+        }
+        try {
+            Boolean exists = evolutionService.checkNumber(a, digits);
+            if (Boolean.TRUE.equals(exists)) {
+                cacheNumberStatus(a, digits, NUMBER_STATUS_REGISTERED, NUMBER_CHECK_REGISTERED_TTL);
+                return new NumberCheck(NUMBER_STATUS_REGISTERED, null, null);
+            }
+            if (Boolean.FALSE.equals(exists)) {
+                cacheNumberStatus(a, digits, NUMBER_STATUS_UNREGISTERED, NUMBER_CHECK_UNREGISTERED_TTL);
+                return new NumberCheck(NUMBER_STATUS_UNREGISTERED, null, null);
+            }
+            log.warn("[checkWaNumber][账号 {} 号码 {} 查询未返回明确的 exists，按无法验证处理]",
+                    a.getId(), maskPhone(digits));
+        } catch (Exception e) {
+            log.warn("[checkWaNumber][账号 {} 号码 {} 校验异常，按无法验证处理] {}",
+                    a.getId(), maskPhone(digits), e.getMessage());
+        }
+        return new NumberCheck(NUMBER_STATUS_UNKNOWN, "PROVIDER_ERROR", null);
+    }
+
+    private static String numberCheckKey(ChannelWaAccountDO a, String digits) {
+        return NUMBER_CHECK_KEY_PREFIX + a.getTenantId() + ":" + a.getId() + ":" + digits;
+    }
+
+    /** 读号码校验缓存：只认 registered / unregistered；Redis 异常时当作未命中（不影响主流程） */
+    private String cachedNumberStatus(ChannelWaAccountDO a, String digits) {
+        try {
+            String v = stringRedisTemplate.opsForValue().get(numberCheckKey(a, digits));
+            return NUMBER_STATUS_REGISTERED.equals(v) || NUMBER_STATUS_UNREGISTERED.equals(v) ? v : null;
+        } catch (Exception e) {
+            log.debug("[checkWaNumber][读取号码校验缓存失败，改为实时查询] {}", e.getMessage());
+            return null;
+        }
+    }
+
+    private void cacheNumberStatus(ChannelWaAccountDO a, String digits, String status, Duration ttl) {
+        try {
+            stringRedisTemplate.opsForValue().set(numberCheckKey(a, digits), status, ttl);
+        } catch (Exception e) {
+            log.debug("[checkWaNumber][写入号码校验缓存失败，忽略] {}", e.getMessage());
+        }
+    }
+
+    /** 日志里的号码脱敏：保留前 2 位与后 4 位，例如 +86******5407 */
+    static String maskPhone(String raw) {
+        String d = digits(raw);
+        if (d.length() <= 6) {
+            return "****";
+        }
+        return "+" + d.substring(0, 2) + "******" + d.substring(d.length() - 4);
+    }
+
+    /** 发送在新建会话前遇到未注册 / 无法验证时，转成对应错误码（不插入空会话、不发送） */
+    private void requireRegisteredForNewChat(ChannelWaAccountDO a, String digits) {
+        if (!a.isEvolution()) {
+            return; // 官方账号无法预检，交给发送回执兜底
+        }
+        NumberCheck check = checkWaNumber(a, digits);
+        if (NUMBER_STATUS_UNREGISTERED.equals(check.status())) {
+            throw exception(WA_PHONE_NOT_REGISTERED);
+        }
+        if (NUMBER_STATUS_UNKNOWN.equals(check.status())) {
+            throw exception(WA_PHONE_VERIFY_UNAVAILABLE);
+        }
+    }
+
+    /**
+     * 发送失败统一映射：原始异常只写日志，不把第三方 message / code 暴露给用户。
+     * 窗口关闭类保持 WA_WINDOW_CLOSED（文案仍含「24 小时」「模板」，触达服务据此识别）；
+     * 高置信未注册类 → WA_PHONE_NOT_REGISTERED；其他 → WA_SEND_FAILED 固定友好文案。
+     */
+    private RuntimeException friendlySendFailure(ChannelWaAccountDO a, ChannelWaConversationDO conv, Exception e) {
+        String raw = StrUtil.nullToEmpty(e.getMessage());
+        String lower = raw.toLowerCase(Locale.ROOT);
+        log.warn("[send][账号 {} 会话 {} 号码 {} 发送失败] {}",
+                a == null ? null : a.getId(), conv == null ? null : conv.getId(),
+                maskPhone(conv == null ? "" : conv.getWaId()), raw);
+        if (isWindowClosedSendError(lower)) {
+            return exception(WA_WINDOW_CLOSED);
+        }
+        boolean wa = a != null && a.isWhatsApp();
+        if (wa && isUnregisteredSendError(lower)) {
+            return exception(WA_PHONE_NOT_REGISTERED);
+        }
+        // 非 WhatsApp（Messenger / Instagram 等）不要出现 WhatsApp 措辞
+        return exception(wa ? WA_SEND_FAILED : MESSAGE_SEND_FAILED);
+    }
+
+    static boolean isWindowClosedSendError(String lower) {
+        return lower.contains("131047") || lower.contains("24 小时") || lower.contains("24小时")
+                || lower.contains("window") || lower.contains("re-engagement") || lower.contains("reengagement");
+    }
+
+    /** 「号码未注册」只按高置信特征判断；实例 / 会话不存在等配置问题不能当成未注册 */
+    static boolean isUnregisteredSendError(String lower) {
+        if (lower.contains("not a whatsapp user") || lower.contains("not on whatsapp") || lower.contains("131026")) {
+            return true;
+        }
+        if (lower.contains("not exist")) {
+            if (lower.contains("instance") || lower.contains("session")) {
+                return false;
+            }
+            return lower.contains("number") || lower.contains("whatsapp") || lower.contains("contact")
+                    || lower.contains("jid") || lower.contains("recipient") || lower.contains("phone")
+                    || lower.contains("user") || lower.contains("chat");
+        }
+        return false;
     }
 
     public Long createGroup(Long userId,

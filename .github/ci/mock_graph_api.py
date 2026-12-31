@@ -15,7 +15,7 @@
 - POST /{ver}/me/messages                  Messenger / Instagram 发消息（JSON 或带附件的 multipart）
 - GET  /_fbsent、/_subs                     查看 Messenger 发送记录与主页订阅
 - /yt/...、/tt/...                         模拟 YouTube Data API 与 TikTok Accounts API；POST /_yt/add、/_tt/add 加评论，GET /_social 看回复
-- /evo/...                                  模拟 Evolution API（建实例、二维码 / 配对码、连接状态、发消息、媒体、删除），POST /_evo/state 改状态，GET /_evo 查看
+- /evo/...                                  模拟 Evolution API（建实例、二维码 / 配对码、连接状态、号码注册预检、发消息、媒体、删除），POST /_evo/state 改状态，GET /_evo 查看
 - POST /search                             模拟联网搜索（Tavily 兼容），GET /_search 查看搜索记录
 """
 import base64
@@ -166,6 +166,26 @@ class Handler(BaseHTTPRequestHandler):
             EVO_SENT.append(rec)
             return self._json(201, {'key': {'remoteJid': body.get('number', '') + '@s.whatsapp.net', 'fromMe': True, 'id': f'EVOOUT{len(EVO_SENT)}'},
                                     'status': 'PENDING', 'messageType': 'conversation'})
+        # 号码是否注册 WhatsApp：POST /chat/whatsappNumbers/{instance}，body {"numbers": ["<digits>", ...]}
+        # 默认都存在；/_evo/state 给实例设 unregistered: ["digits"] 可模拟未注册，设 waCheckFail: true 可模拟查询异常
+        if method == 'POST' and len(path) == 3 and path[:2] == ['chat', 'whatsappNumbers']:
+            n = path[2]
+            if n not in EVO:
+                return missing(n)
+            i = EVO[n]
+            if i.get('waCheckFail'):
+                return self._json(500, {'status': 500, 'error': 'Internal Server Error',
+                                        'response': {'message': ['wa number check failed']}})
+            nums = body.get('numbers')
+            if not isinstance(nums, list):
+                return self._json(400, {'status': 400, 'error': 'Bad Request',
+                                        'response': {'message': ['numbers must be an array']}})
+            unregistered = {str(x) for x in (i.get('unregistered') or [])}
+            out = []
+            for num in nums:
+                d = re.sub(r'\D', '', str(num))
+                out.append({'exists': d not in unregistered, 'jid': d + '@s.whatsapp.net', 'number': d})
+            return self._json(200, out)
         # 实例设置（早期实例忽略群聊，系统会改成接收）与群列表
         if len(path) == 3 and path[0] == 'settings' and path[1] in ('find', 'set'):
             if path[2] not in EVO:

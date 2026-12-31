@@ -5,7 +5,7 @@
  */
 import { fmtDateTime } from '#/utils/datetime';
 import type { ChannelWaApi } from '#/api/channel/whatsapp';
-import { createCustomer, getCustomerPage, updateCustomer, updateCustomerStage } from '#/api/crm/customer';
+import { createCustomer, getCustomer, getCustomerPage, updateCustomer, updateCustomerStage } from '#/api/crm/customer';
 import { getCluePage, transformClue } from '#/api/crm/clue';
 import type { AiPolishScene, ChannelAiApi } from '#/api/channel/ai';
 import {
@@ -87,10 +87,19 @@ import {
   reconnectChannelRealtimeNow,
 } from '#/utils/channel-realtime';
 import {
-  isValidNewChatPhone,
   normalizeNewChatPhone,
   pickConversationTitle,
+  splitNewChatPhone,
+  type NewChatPhoneCheck,
+  validateInternationalNewChatPhone,
+  validateNewChatPhone,
 } from './new-chat';
+import {
+  apiErrorText,
+  friendlySendError,
+  WA_NOT_REGISTERED_MESSAGE,
+  WA_VERIFY_UNAVAILABLE_MESSAGE,
+} from './send-error';
 import { friendlyMessagePreview } from './preview';
 import { followUpSummaryText } from './follow-up';
 import { conversationEmptyDescription } from './list-empty';
@@ -162,6 +171,7 @@ import {
   transferWaConversation,
   templatePreview,
   createWaConversation,
+  verifyWaNumber,
 } from '#/api/channel/whatsapp';
 
 import MessageAudio from './message-audio.vue';
@@ -678,6 +688,7 @@ onUnmounted(() => {
   viewActive.value = false;
   if (timer) clearTimeout(timer);
   if (realtimeTimer) clearTimeout(realtimeTimer);
+  if (quickSearchTimer) clearTimeout(quickSearchTimer);
   stopRealtime?.();
 });
 // ===== 买家所在国家与当地时间（每分钟自动刷新） =====
@@ -822,17 +833,7 @@ onMounted(async () => {
   if (cid) {
     await openConversation(await getWaConversation(cid));
   } else if (route.query.customerId) {
-    const targetCustId = Number(route.query.customerId);
-    const matched =
-      conversations.value.find((x) => x.customerId === targetCustId) ||
-      (
-        await getWaConversationPage({
-          pageNo: 1,
-          pageSize: 1,
-          customerId: targetCustId,
-        }).catch(() => ({ list: [] as ChannelWaApi.Conversation[] }))
-      ).list?.[0];
-    if (matched) await openConversation(matched);
+    await handleCustomerQuickContact(Number(route.query.customerId));
   }
   try {
     const imPrefill = sessionStorage.getItem('cgch_ai_im_prefill');
@@ -844,6 +845,15 @@ onMounted(async () => {
     // ignore
   }
 });
+// 会话页是 KeepAlive 的：从 CRM 客户资料「发消息 / 联系」再次带 ?customerId= 进来时 onMounted 不会重跑，
+// 监听路由参数变化；有会话直接打开，没有会话则按客户资料预填「发起新对话」弹窗走号码校验。
+watch(
+  () => route.query.customerId,
+  (raw) => {
+    const targetCustId = Number(raw);
+    if (targetCustId) void handleCustomerQuickContact(targetCustId);
+  },
+);
 onBeforeUnmount(() => {
   if (timer) clearTimeout(timer);
   if (realtimeTimer) {
@@ -1654,12 +1664,31 @@ async function loadScriptCategories() {
     scriptCategories.value = res?.categories ?? [];
     scriptTotalCount.value = res?.totalCount ?? 0;
     scriptUncatCount.value = res?.uncategorizedCount ?? 0;
+    // 分类在设置页/他人操作中被删，或「未分类」已无数据 → 回退到全部分类，
+    // 避免选择框显示原始数字/uncategorized 而列表为空
+    if (
+      typeof scriptCatFilter.value === 'number' &&
+      !scriptCategories.value.some((c) => c.id === scriptCatFilter.value)
+    ) {
+      scriptCatFilter.value = 'all';
+    } else if (
+      scriptCatFilter.value === 'uncategorized' &&
+      scriptUncatCount.value === 0
+    ) {
+      scriptCatFilter.value = 'all';
+    }
   } catch {
     scriptCategories.value = [];
+    scriptTotalCount.value = 0;
+    scriptUncatCount.value = 0;
   }
 }
 
+let quickReqSeq = 0;
+let quickSearchTimer: ReturnType<typeof setTimeout> | undefined;
 async function loadQuick() {
+  clearTimeout(quickSearchTimer);
+  const seq = ++quickReqSeq;
   quickLoading.value = true;
   try {
     const query: QuickReplyApi.ListQuery = {
@@ -1670,9 +1699,15 @@ async function loadQuick() {
     } else if (typeof scriptCatFilter.value === 'number') {
       query.categoryId = scriptCatFilter.value;
     }
-    quickList.value = await getQuickReplies(query);
+    const res = await getQuickReplies(query);
+    if (seq === quickReqSeq) quickList.value = res;
+  } catch {
+    if (seq === quickReqSeq) {
+      quickList.value = [];
+      message.error('话术加载失败，请稍后重试');
+    }
   } finally {
-    quickLoading.value = false;
+    if (seq === quickReqSeq) quickLoading.value = false;
   }
 }
 
@@ -1692,6 +1727,11 @@ watch(inspectorTab, (tab) => {
 });
 watch(scriptCatFilter, () => {
   void loadQuick();
+});
+// 输入即搜（250ms 防抖）：回车/放大镜/点 X 走 @search 立即触发；普通输入与键盘退格清空也会自动筛选
+watch(quickKeyword, () => {
+  clearTimeout(quickSearchTimer);
+  quickSearchTimer = setTimeout(() => void loadQuick(), 250);
 });
 
 const scriptCatOptions = computed(() => [
@@ -2395,18 +2435,23 @@ async function sendSingleAttachmentItem(
   caption?: string,
 ) {
   if (att.file) {
-    await sendWaMedia(conversationId, att.file, caption);
+    await sendWaMedia(conversationId, att.file, caption, {
+      showErrorMessage: false,
+    });
     return;
   }
   if (!att.url) return;
   try {
-    await sendWaStoredMedia({
-      conversationId,
-      fileUrl: att.url,
-      fileName: att.name,
-      mimeType: att.mimeType,
-      caption,
-    });
+    await sendWaStoredMedia(
+      {
+        conversationId,
+        fileUrl: att.url,
+        fileName: att.name,
+        mimeType: att.mimeType,
+        caption,
+      },
+      { showErrorMessage: false },
+    );
   } catch (err: any) {
     const status = err?.response?.status ?? err?.status;
     if (status === 404 || status === 405) {
@@ -2417,7 +2462,9 @@ async function sendSingleAttachmentItem(
       const fallbackFile = new File([blob], att.name, {
         type: att.mimeType || blob.type || 'application/octet-stream',
       });
-      await sendWaMedia(conversationId, fallbackFile, caption);
+      await sendWaMedia(conversationId, fallbackFile, caption, {
+        showErrorMessage: false,
+      });
       return;
     }
     throw err;
@@ -2555,10 +2602,13 @@ async function sendText() {
   sending.value = true;
   try {
     if (atts.length === 0) {
-      await sendWaMessage({
-        conversationId: convId,
-        text: sentBody,
-      });
+      await sendWaMessage(
+        {
+          conversationId: convId,
+          text: sentBody,
+        },
+        { showErrorMessage: false },
+      );
     } else {
       for (let i = 0; i < atts.length; i++) {
         const caption = i === 0 && sentBody ? sentBody : undefined;
@@ -2591,9 +2641,8 @@ async function sendText() {
     loadConversations(true);
   } catch (e: any) {
     // 失败时保留输入内容，用户可以直接再按一次发送重试
-    message.error(
-      '发送失败：' + (e?.msg || e?.message || '请检查网络后重试'),
-    );
+    // 已关闭全局错误提示，这里按后端返回的友好文案只提示一次（取不到用兜底）
+    message.error(apiErrorText(e, '发送失败，请稍后重试'));
   } finally {
     sending.value = false;
   }
@@ -2930,45 +2979,234 @@ const newAccountOptions = computed(() =>
     label: `${x.displayPhone || x.name || x.phoneNumberId}${x.authType === 'evolution' ? '（扫码）' : ''}`,
   })),
 );
+/** 当前所选发送号码是否为官方 Cloud API 账号：官方无法做发送前注册状态预检，只做格式校验 */
+const newAccountIsOfficial = computed(() => {
+  const acc = accounts.value.find((x) => x.id === newForm.accountId);
+  return Boolean(acc && isWa(acc) && acc.authType !== 'evolution');
+});
 const filterCountry = (input: string, option: any) =>
   (option?.label || '').toLowerCase().includes(input.toLowerCase());
 
 /** WhatsApp 群成员上限（2023 起官方上限 1024；如产品另有口径，只改这里） */
 const GROUP_MAX_MEMBERS = 1024;
 
-/** 区号 + 号码 → 纯数字（输入本身带 + / 00 国际前缀时不再重复拼区号） */
+/** 区号 + 号码 → 纯数字（输入本身带 + / 00 国际前缀时不再重复拼区号）；建群成员沿用原有拼接逻辑 */
 function phoneDigits(code: string, phone: string) {
   return normalizeNewChatPhone(code, phone);
 }
 
+/** 现有 COUNTRY_CODES 支持列表（格式校验与预填拆分都以此为准） */
+const SUPPORTED_COUNTRY_CODES = COUNTRY_CODES.map((c) => c.value);
+
+/** 让在途的号码校验 / 创建响应作废（输入、区号、发送号码变化时递增） */
+let newChatReqSeq = 0;
+
+/** 选一个可用的 WhatsApp 发送号码：优先当前已连接的扫码号 → 首个已连接扫码号 → 当前 WhatsApp 号 → 首个 WhatsApp 号 */
+function pickWhatsAppAccountForNewChat(): number | undefined {
+  const currentAcc = accounts.value.find((x) => x.id === accountId.value);
+  if (
+    currentAcc &&
+    isWa(currentAcc) &&
+    currentAcc.authType === 'evolution' &&
+    currentAcc.connState === 'open'
+  ) {
+    return currentAcc.id;
+  }
+  const connectedScan = waAccounts.value.find(
+    (x) => x.authType === 'evolution' && x.connState === 'open',
+  );
+  if (connectedScan) return connectedScan.id;
+  if (currentAcc && isWa(currentAcc)) return currentAcc.id;
+  return waAccounts.value[0]?.id;
+}
+
+/** 新建会话弹窗：实时格式校验（空号码不报错；非空时实时显示格式错误或清除错误） */
+function validateNewChatInput(showEmptyError = false): NewChatPhoneCheck {
+  const check = validateNewChatPhone(
+    newCountry.value,
+    newPhone.value,
+    SUPPORTED_COUNTRY_CODES,
+  );
+  if (check.ok) {
+    newPhoneError.value = '';
+  } else if (newPhone.value.trim() || showEmptyError) {
+    newPhoneError.value = check.error;
+  } else {
+    newPhoneError.value = '';
+  }
+  return check;
+}
+
+// 输入 / 区号变化：清掉旧的校验结果并实时校验，同时作废在途的校验与创建响应
+watch([newCountry, newPhone], () => {
+  newChatReqSeq++;
+  newPhoneError.value = '';
+  if (newPhone.value.trim()) validateNewChatInput();
+});
+// 发送号码变化：清掉旧校验状态、作废在途响应；已填号码按新账号重跑一次格式校验
+watch(
+  () => newForm.accountId,
+  () => {
+    newChatReqSeq++;
+    newPhoneError.value = '';
+    if (newPhone.value.trim()) validateNewChatInput();
+  },
+);
+
+/** 打开「发起新对话」弹窗；可预填发送号码 / 区号 / 手机号（客户资料快捷联系用） */
+function openNewChat(prefill?: {
+  accountId?: number;
+  country?: string;
+  phone?: string;
+}) {
+  newChatReqSeq++;
+  const selected = accounts.value.find((x) => x.id === accountId.value);
+  newForm.accountId =
+    prefill?.accountId ??
+    (selected && isWa(selected) ? selected.id : pickWhatsAppAccountForNewChat());
+  if (prefill?.country) newCountry.value = prefill.country;
+  if (!newCountry.value) newCountry.value = '+86';
+  newPhone.value = prefill?.phone ?? '';
+  newPhoneError.value = '';
+  newOpen.value = true;
+  // 预填值与当前值相同时 watch 不会触发，这里主动校验一次（解析不出的整串号码会立即提示用户修改）
+  if (newPhone.value.trim()) validateNewChatInput();
+}
+
+/**
+ * 客户资料快捷联系（CRM 卡片 / 抽屉「发消息 / 联系」带 ?customerId= 跳转，或直接进入会话页）：
+ * - 已有会话 → 直接打开（不校验号码、不新建、不静默发消息）；
+ * - 没有会话 → 取客户 whatsapp || mobile 预填「发起新对话」弹窗，优先选已连接的扫码账号，等用户确认后走号码校验流程；
+ * - 客户没有号码 → 提示先补充客户资料。
+ */
+async function handleCustomerQuickContact(targetCustId: number) {
+  if (!targetCustId) return;
+  const matched =
+    conversations.value.find((x) => x.customerId === targetCustId) ||
+    (
+      await getWaConversationPage({
+        pageNo: 1,
+        pageSize: 1,
+        customerId: targetCustId,
+      }).catch(() => ({ list: [] as ChannelWaApi.Conversation[] }))
+    ).list?.[0];
+  if (matched) {
+    await openConversation(matched);
+    return;
+  }
+  let rawPhone = '';
+  try {
+    const customer = await getCustomer(targetCustId);
+    // 只取客户资料里的 WhatsApp / 手机号做预填，不自动发送；没有 whatsapp 时退回 mobile 让用户确认
+    const waPhone = String(customer?.whatsapp || '').trim();
+    rawPhone = waPhone || String(customer?.mobile || '').trim();
+  } catch {
+    // 全局错误拦截器已提示一次，这里不再重复弹
+    return;
+  }
+  if (!rawPhone) {
+    message.info(
+      '该客户还没有填写 WhatsApp 号码或手机号，请先到客户资料中补充后再发起会话',
+    );
+    return;
+  }
+  if (!waAccounts.value.length) {
+    message.warning('请先绑定可用的 WhatsApp 号码');
+    return;
+  }
+  const preferred = newCountry.value || '+86';
+  const parts = splitNewChatPhone(rawPhone, SUPPORTED_COUNTRY_CODES, preferred);
+  openNewChat({
+    accountId: pickWhatsAppAccountForNewChat(),
+    // 解析不出支持区号时，区号保留当前选择、整串号码填入，让用户确认修改
+    country: parts.country || preferred,
+    phone: parts.phone || rawPhone,
+  });
+  message.info('已从客户资料填入号码，请确认后点击「确认」发起会话');
+}
+
+/** 新建 / 命中已有会话后：刷新列表并打开；按编号兜底查询，找不到时提示一次 */
+async function openConversationAfterCreate(id: number, fallbackTip?: string) {
+  await loadConversations(true);
+  let conv = conversations.value.find((x) => x.id === id);
+  if (!conv) {
+    conv = await getWaConversation(id, { showErrorMessage: false }).catch(
+      () => undefined,
+    );
+  }
+  if (conv) {
+    await openConversation(conv);
+    return true;
+  }
+  if (fallbackTip) message.success(fallbackTip);
+  return false;
+}
+
+/**
+ * 名片发起私聊：先做与新建会话一致的格式校验；扫码账号先校验是否已注册（existing 直接打开），
+ * 未注册 / 无法验证用 warning 精确提示一次并拦截；官方账号跳过校验直接创建。
+ */
 async function startChatFromContact(payload: { digits: string; name: string }) {
-  const accId = current.value?.accountId ?? waAccounts.value[0]?.id;
+  const currentAcc = accounts.value.find(
+    (x) => x.id === current.value?.accountId,
+  );
+  const accId =
+    (currentAcc && isWa(currentAcc) ? currentAcc.id : undefined) ??
+    pickWhatsAppAccountForNewChat();
   if (!accId) {
     message.warning('请先绑定可用的 WhatsApp 号码');
     return;
   }
-  const to = payload.digits.replaceAll(/\D/g, '');
-  if (to.length < 6 || to.length > 16) {
-    message.warning('名片中的号码格式不正确，请复制后手动发起会话');
+  const raw = String(payload.digits || '').replaceAll(/\D/g, '');
+  // 名片里的号码通常已含国家码；按完整国际号码校验（与新建会话同一套规则）
+  const check = validateInternationalNewChatPhone(raw, SUPPORTED_COUNTRY_CODES);
+  if (!check.ok) {
+    message.warning(check.error || '名片中的号码格式不正确，请复制后手动发起会话');
     return;
   }
-  try {
-    const id = await createWaConversation(accId, to);
-    await loadConversations(true);
-    const conv = conversations.value.find((x) => x.id === id);
-    if (conv) await openConversation(conv);
-    else message.success(`已创建与「${payload.name}」的会话`);
-  } catch {
-    // 全局错误拦截器会提示
+  let conversationId: number | undefined;
+  if (isScanAccount(accId)) {
+    let verify: ChannelWaApi.NumberVerifyResult;
+    try {
+      verify = await verifyWaNumber(accId, check.e164, {
+        showErrorMessage: false,
+      });
+    } catch {
+      // 校验请求异常 / 超时 / 403：按暂时无法验证处理，不能误判为未注册
+      message.warning(WA_VERIFY_UNAVAILABLE_MESSAGE);
+      return;
+    }
+    if (verify.status === 'existing' && verify.existingConversationId) {
+      conversationId = verify.existingConversationId;
+    } else if (verify.status === 'unregistered') {
+      message.warning(WA_NOT_REGISTERED_MESSAGE);
+      return;
+    } else if (verify.status === 'unknown') {
+      message.warning(WA_VERIFY_UNAVAILABLE_MESSAGE);
+      return;
+    } else if (
+      verify.status !== 'registered' &&
+      verify.status !== 'existing' &&
+      verify.status !== 'unsupported'
+    ) {
+      message.warning(WA_VERIFY_UNAVAILABLE_MESSAGE);
+      return;
+    }
   }
-}
-
-function openNewChat() {
-  const selected = accounts.value.find((x) => x.id === accountId.value);
-  newForm.accountId = selected && isWa(selected) ? selected.id : waAccounts.value[0]?.id;
-  newPhone.value = '';
-  newPhoneError.value = '';
-  newOpen.value = true;
+  try {
+    if (conversationId == null) {
+      conversationId = await createWaConversation(accId, check.digits, {
+        showErrorMessage: false,
+      });
+    }
+    await openConversationAfterCreate(
+      conversationId,
+      `已创建与「${payload.name}」的会话`,
+    );
+  } catch (e: any) {
+    // 已关闭全局错误提示：这里按后端友好文案只提示一次
+    message.error(apiErrorText(e, '创建会话失败，请稍后重试'));
+  }
 }
 
 /** 把焦点放到聊天输入框，用户可以直接开始打字 */
@@ -3035,37 +3273,70 @@ async function focusNewConversation(id: number, sentAccountId?: number) {
 }
 
 async function confirmNewChat() {
-  if (!newPhone.value.trim()) {
-    newPhoneError.value = '请先填写客户电话号码';
-    message.warning('请先填写客户电话号码');
-    return;
-  }
-  const to = phoneDigits(newCountry.value, newPhone.value);
-  if (!isValidNewChatPhone(to)) {
-    newPhoneError.value = '电话号码格式不正确（含国家/地区码后应为 8~15 位数字）';
-    message.warning('请填写正确的电话号码（含国家/地区码）');
-    return;
-  }
-  newPhoneError.value = '';
+  if (newSending.value) return;
   if (!newForm.accountId) {
     message.warning('请选择发送号码');
     return;
   }
-  if (newSending.value) return;
+  // 确认时再完整校验一次；不通过只做行内提示，不发请求、不再弹 toast
+  const check = validateNewChatInput(true);
+  if (!check.ok) return;
+  const accountId = newForm.accountId;
+  const scan = isScanAccount(accountId);
+  const seq = ++newChatReqSeq;
   newSending.value = true;
   try {
-    const id = await createWaConversation(newForm.accountId, to);
+    let conversationId: number | undefined;
+    if (scan) {
+      let verify: ChannelWaApi.NumberVerifyResult;
+      try {
+        verify = await verifyWaNumber(accountId, check.e164, {
+          showErrorMessage: false,
+        });
+      } catch {
+        if (seq !== newChatReqSeq || !newOpen.value) return;
+        // 校验请求异常 / 超时 / 403：按暂时无法验证处理，绝不误判为未注册
+        newPhoneError.value = WA_VERIFY_UNAVAILABLE_MESSAGE;
+        return;
+      }
+      // 输入 / 账号已变化或弹窗已关闭：丢弃旧响应
+      if (seq !== newChatReqSeq || !newOpen.value) return;
+      if (verify.status === 'existing') {
+        // 已有会话：直接刷新并打开，不创建（不改动用户的列表筛选）
+        if (verify.existingConversationId != null) {
+          newOpen.value = false;
+          await openConversationAfterCreate(verify.existingConversationId);
+          return;
+        }
+        // 极端情况没有返回会话编号：走 create 兜底（后端发现已有会话会直接复用）
+      } else if (verify.status === 'unregistered') {
+        newPhoneError.value = WA_NOT_REGISTERED_MESSAGE;
+        return;
+      } else if (verify.status === 'unknown') {
+        newPhoneError.value = WA_VERIFY_UNAVAILABLE_MESSAGE;
+        return;
+      } else if (verify.status === 'unsupported') {
+        // 官方账号不支持发送前预检：跳过校验直接创建（扫码账号理论上不会走到这里）
+      } else if (verify.status !== 'registered') {
+        newPhoneError.value = WA_VERIFY_UNAVAILABLE_MESSAGE;
+        return;
+      }
+    }
+    if (conversationId == null) {
+      try {
+        conversationId = await createWaConversation(accountId, check.digits, {
+          showErrorMessage: false,
+        });
+      } catch (error: any) {
+        if (seq !== newChatReqSeq || !newOpen.value) return;
+        // 创建 / 兜底校验失败：行内提示一次（后端已返回友好文案），不再弹第二条 toast
+        newPhoneError.value = apiErrorText(error, '创建会话失败，请稍后重试');
+        return;
+      }
+    }
+    if (seq !== newChatReqSeq || !newOpen.value) return;
     newOpen.value = false;
-    await focusNewConversation(id, newForm.accountId);
-  } catch (error: any) {
-    // 创建失败：明确提示具体原因，保留弹窗与已输入内容
-    const reason =
-      error?.response?.data?.msg ||
-      error?.msg ||
-      error?.message ||
-      '创建会话失败，请稍后重试';
-    newPhoneError.value = String(reason);
-    message.error(String(reason));
+    await focusNewConversation(conversationId, accountId);
   } finally {
     newSending.value = false;
   }
@@ -3080,6 +3351,8 @@ const tplKey = ref<string>();
 const tplParams = ref<string[]>([]);
 const newTo = ref(''); // 主动联系新号码时填写
 const newAccountId = ref<number>();
+/** 模板弹窗里新号码的格式错误（行内展示，不弹重复 toast） */
+const tplError = ref('');
 const approved = computed(() =>
   templates.value.filter((t) => t.status === 'APPROVED'),
 );
@@ -3102,8 +3375,14 @@ async function openTemplate(newChat = false, forAccount?: number) {
         : officialFirst))
     : current.value?.accountId;
   if (!acc) return;
+  // 模板入口只对官方账号显示：扫码接入的号码没有模板，可直接发普通消息
+  if (isScanAccount(acc)) {
+    message.info('扫码接入的号码不支持模板消息，请直接发送消息');
+    return;
+  }
   newAccountId.value = acc;
   newTo.value = newChat ? '' : current.value!.waId;
+  tplError.value = '';
   tplKey.value = undefined;
   tplOpen.value = true;
   tplLoading.value = true;
@@ -3141,12 +3420,25 @@ async function sendTemplate() {
     message.warning('请填写全部模板变量');
     return;
   }
+  const isNew = !current.value || newTo.value !== current.value.waId;
+  let to = newTo.value;
+  if (isNew) {
+    // 新号码与新建会话同一套格式校验：区号需在支持列表、只允许数字/空格/+/-/()、含国家码 8~15 位
+    const check = validateInternationalNewChatPhone(
+      newTo.value,
+      SUPPORTED_COUNTRY_CODES,
+    );
+    tplError.value = check.ok ? '' : check.error;
+    if (!check.ok) return;
+    to = check.digits;
+  } else {
+    tplError.value = '';
+  }
   tplSending.value = true;
   try {
-    const isNew = !current.value || newTo.value !== current.value.waId;
     const sent = await sendWaMessage({
       ...(isNew
-        ? { accountId: newAccountId.value, to: newTo.value }
+        ? { accountId: newAccountId.value, to }
         : { conversationId: current.value!.id }),
       templateName: t.name,
       templateLanguage: t.language,
@@ -4338,7 +4630,9 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                     <Tooltip
                       v-if="it.m.direction === 2 && it.m.status"
                       :title="
-                        it.m.errorMessage || STATUS_ICON[it.m.status]?.label
+                        it.m.errorMessage
+                          ? friendlySendError(it.m.errorMessage)
+                          : STATUS_ICON[it.m.status]?.label
                       "
                     >
                       <span
@@ -5044,7 +5338,7 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
                   写内部备注
                 </button>
                 <button
-                  v-if="isWa(current)"
+                  v-if="isWa(current) && !isScanAccount(current.accountId)"
                   type="button"
                   class="im-pill-action im-pill-action--primary"
                   @click="openTemplate()"
@@ -5141,11 +5435,14 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
 
             <div class="text-[11.5px] font-semibold text-[#6E6E73]">选择分类</div>
             <Select
-              v-model:open="scriptCatDropdownOpen"
+              :open="scriptCatDropdownOpen"
               v-model:value="scriptCatFilter"
               size="small"
               class="w-full"
               :options="scriptCatOptions"
+              @dropdown-visible-change="
+                (v: boolean) => (scriptCatDropdownOpen = v)
+              "
             >
               <template #option="{ value, label }">
                 <div class="group flex items-center justify-between gap-1">
@@ -6059,7 +6356,12 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
         />
       </div>
       <p v-if="newPhoneError" class="nc-error" role="alert">{{ newPhoneError }}</p>
-      <p v-else class="nc-hint">输入号码后可基于号码匹配可能的国家/地区。</p>
+      <p v-else-if="newAccountIsOfficial" class="nc-hint">
+        当前为官方 Cloud API 账号：不支持发送前核验号码是否已注册，将直接创建会话，发送结果以回执为准。
+      </p>
+      <p v-else class="nc-hint">
+        输入号码后将自动校验国家/地区区号与号码格式；扫码接入的号码在确认时还会校验是否已注册 WhatsApp。
+      </p>
     </div>
   </Modal>
 
@@ -6210,8 +6512,14 @@ const md = (t?: number | string) => fmtDateTime(t, 'MM-DD');
             <Input
               v-model:value="newTo"
               :disabled="!!current && newTo === current.waId"
+              :status="tplError ? 'error' : undefined"
+              :aria-invalid="Boolean(tplError)"
               placeholder="含国家码，例如 +14155550100"
+              @update:value="tplError = ''"
             />
+            <p v-if="tplError" class="nc-error" role="alert">
+              {{ tplError }}
+            </p>
           </div>
           <div class="ap-sheet-field">
             <label class="ap-sheet-label">消息模板</label>

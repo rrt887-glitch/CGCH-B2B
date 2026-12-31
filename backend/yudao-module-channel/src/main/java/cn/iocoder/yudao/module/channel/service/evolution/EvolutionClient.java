@@ -24,7 +24,7 @@ import javax.crypto.spec.SecretKeySpec;
 
 /**
  * Evolution API v2 接口（https://github.com/evolution-foundation/evolution-api）：建实例、取二维码 / 配对码、查连接状态、
- * 发文本 / 媒体、下载媒体、退出与删除实例。请求头 apikey 为全局 API Key。
+ * 查号码是否注册 WhatsApp、发文本 / 媒体、下载媒体、退出与删除实例。请求头 apikey 为全局 API Key。
  */
 public final class EvolutionClient {
 
@@ -72,17 +72,31 @@ public final class EvolutionClient {
     /** 错误信息形如 {"status":400,"error":"Bad Request","response":{"message":["..."]}} 或 {"error":true,"message":"..."} */
     private static String errorText(JsonNode json, int status) {
         JsonNode m = json.path("response").path("message");
-        if (m.isArray() && !m.isEmpty()) {
+        String text = firstMessage(m);
+        if (text != null) {
+            return text;
+        }
+        // 顶层 message 也可能是数组（如 [{"message":["..."]}] 或 {"message":["..."]}），取第一项更可读
+        text = firstMessage(json.path("message"));
+        if (text != null) {
+            return text;
+        }
+        return "HTTP " + status;
+    }
+
+    /** 取 message 字段（字符串或数组首项）；不是文本也不是数组时返回 null */
+    private static String firstMessage(JsonNode m) {
+        if (m == null || m.isMissingNode() || m.isNull()) {
+            return null;
+        }
+        if (m.isArray()) {
+            if (m.isEmpty()) {
+                return null;
+            }
             JsonNode first = m.path(0);
             return first.isTextual() ? first.asText() : first.toString();
         }
-        if (m.isTextual()) {
-            return m.asText();
-        }
-        if (json.path("message").isTextual()) {
-            return json.path("message").asText();
-        }
-        return "HTTP " + status;
+        return m.isTextual() ? m.asText() : null;
     }
 
     private static String enc(String s) {
@@ -240,6 +254,53 @@ public final class EvolutionClient {
     }
 
     // ==================== 消息 ====================
+
+    /**
+     * 查询号码是否注册了 WhatsApp（Evolution v2：POST /chat/whatsappNumbers/{instance}）。
+     * <p>
+     * 只有响应里明确匹配到该号码、且 exists 是布尔值时才返回 true / false；缺项、非布尔、畸形响应返回 null，
+     * 由调用方按「暂时无法验证」处理（绝不能把 null 当成未注册）。HTTP 错误 / 超时抛 {@link WaApiException}。
+     *
+     * @param digits     纯数字国际号码（含国家码）
+     * @param instance   Evolution 实例名（即渠道账号的 phoneNumberId）
+     */
+    public static Boolean checkNumber(ChannelOAuthProperties.Evolution c, String instance, String digits) {
+        ObjectNode body = JSON.createObjectNode();
+        body.putArray("numbers").add(digits);
+        JsonNode r = call(c, "POST", "/chat/whatsappNumbers/" + enc(instance), body, 10);
+        return parseNumberCheck(r, digits);
+    }
+
+    /**
+     * 解析号码注册状态查询的响应；兼容顶层数组 [{exists,jid,number,...}] 与 {numbers:[...]} 两种包装。
+     * 匹配 number 字段或 jid 中的数字部分；只有 exists 是布尔值才返回，否则 null。
+     */
+    static Boolean parseNumberCheck(JsonNode root, String phone) {
+        String target = phone == null ? "" : phone.replaceAll("\\D", "");
+        if (root == null || target.isEmpty()) {
+            return null;
+        }
+        JsonNode list = root.isArray() ? root : root.path("numbers");
+        if (!list.isArray()) {
+            return null;
+        }
+        for (JsonNode item : list) {
+            if (item == null || !item.isObject()) {
+                continue;
+            }
+            String number = digits(item.path("number").asText(""));
+            String jid = digits(item.path("jid").asText(""));
+            if (!target.equals(number) && !target.equals(jid)) {
+                continue;
+            }
+            JsonNode exists = item.path("exists");
+            if (exists.isBoolean()) {
+                return exists.asBoolean();
+            }
+            return null; // 找到了号码但 exists 不是布尔：按无法验证处理
+        }
+        return null;
+    }
 
     /** 发文本，返回消息编号 */
     public static String sendText(ChannelOAuthProperties.Evolution c, String name, String number, String text) {

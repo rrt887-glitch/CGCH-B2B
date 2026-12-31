@@ -175,6 +175,34 @@ public class CrmCustomerController {
         return success(new PageResult<>(buildCustomerDetailList(pageResult.getList()), pageResult.getTotal()));
     }
 
+    @GetMapping("/pipeline-stats")
+    @Operation(summary = "获得客户管道统计（工作台）")
+    @PreAuthorize("@ss.hasPermission('crm:customer:query')")
+    public CommonResult<CrmCustomerPipelineStatsRespVO> getPipelineStats(CrmCustomerPageReqVO reqVO) {
+        // 注意：不校验 pageNo/pageSize（统计忽略分页参数，传任意值都不影响结果）
+        return success(customerService.getPipelineStats(reqVO, getLoginUserId()));
+    }
+
+    @PostMapping("/check-duplicate")
+    @Operation(summary = "客户查重提示（不阻断保存）")
+    @PreAuthorize("@ss.hasPermission('crm:customer:query')")
+    public CommonResult<List<CrmCustomerRespVO>> checkDuplicate(@Valid @RequestBody CrmCustomerDuplicateCheckReqVO reqVO) {
+        List<CrmCustomerDO> list = customerService.checkDuplicateCustomers(reqVO, getLoginUserId());
+        if (CollUtil.isEmpty(list)) {
+            return success(java.util.Collections.emptyList());
+        }
+        java.util.Set<Long> ownerIds = list.stream().map(CrmCustomerDO::getOwnerUserId)
+                .filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toSet());
+        Map<Long, AdminUserRespDTO> userMap = ownerIds.isEmpty() ? Map.of() : adminUserApi.getUserMap(ownerIds);
+        List<CrmCustomerRespVO> result = BeanUtils.toBean(list, CrmCustomerRespVO.class, vo -> {
+            AdminUserRespDTO owner = vo.getOwnerUserId() == null ? null : userMap.get(vo.getOwnerUserId());
+            if (owner != null) {
+                vo.setOwnerUserName(owner.getNickname());
+            }
+        });
+        return success(result);
+    }
+
     public List<CrmCustomerRespVO> buildCustomerDetailList(List<CrmCustomerDO> list) {
         if (CollUtil.isEmpty(list)) {
             return java.util.Collections.emptyList();
@@ -383,7 +411,23 @@ public class CrmCustomerController {
                                     HttpServletResponse response) throws IOException {
         pageVO.setPageSize(PAGE_SIZE_NONE); // 不分页
         List<CrmCustomerDO> list = customerService.getCustomerPage(pageVO, getLoginUserId()).getList();
-        List<CrmCustomerRespVO> details = buildCustomerDetailList(list);
+        List<CrmCustomerImportExcelVO> exportRows = buildCustomerExportRows(list);
+        // 导出与导入模板严格对齐的标准 Excel（含客户标签、客户性质与字典下拉）
+        ExcelUtils.write(response, "客户列表.xlsx", "客户列表", CrmCustomerImportExcelVO.class, exportRows);
+    }
+
+    /**
+     * 导出轻量装配：只补齐导出列真正需要的字段（负责人昵称、标签名、客户性质名），
+     * 不再做全量最新跟进/最新消息/部门/公海天数等页面展示用的重查询，支撑 1 万行同步导出。
+     * 导出列/表头/顺序完全沿用 {@link CrmCustomerImportExcelVO}，未做任何增删。
+     */
+    private List<CrmCustomerImportExcelVO> buildCustomerExportRows(List<CrmCustomerDO> list) {
+        if (CollUtil.isEmpty(list)) {
+            return new java.util.ArrayList<>();
+        }
+        java.util.Set<Long> ownerIds = list.stream().map(CrmCustomerDO::getOwnerUserId)
+                .filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toSet());
+        Map<Long, AdminUserRespDTO> userMap = ownerIds.isEmpty() ? Map.of() : adminUserApi.getUserMap(ownerIds);
         Map<Long, String> tagNameMap = crmTagMapper.selectListOrdered().stream()
                 .collect(java.util.stream.Collectors.toMap(
                         cn.iocoder.yudao.module.crm.dal.dataobject.tag.CrmTagDO::getId,
@@ -392,22 +436,23 @@ public class CrmCustomerController {
                 .collect(java.util.stream.Collectors.toMap(
                         cn.iocoder.yudao.module.crm.dal.dataobject.nature.CrmCustomerNatureDO::getId,
                         cn.iocoder.yudao.module.crm.dal.dataobject.nature.CrmCustomerNatureDO::getName, (a, b) -> a));
-        List<CrmCustomerImportExcelVO> exportRows = new java.util.ArrayList<>(details.size());
-        for (CrmCustomerRespVO d : details) {
-            CrmCustomerImportExcelVO row = BeanUtils.toBean(d, CrmCustomerImportExcelVO.class);
-            if (CollUtil.isNotEmpty(d.getTagIds())) {
-                row.setTagNames(d.getTagIds().stream()
+        List<CrmCustomerImportExcelVO> exportRows = new java.util.ArrayList<>(list.size());
+        for (CrmCustomerDO customer : list) {
+            CrmCustomerImportExcelVO row = BeanUtils.toBean(customer, CrmCustomerImportExcelVO.class);
+            AdminUserRespDTO owner = customer.getOwnerUserId() == null ? null : userMap.get(customer.getOwnerUserId());
+            row.setOwnerUserName(owner == null ? null : owner.getNickname());
+            if (CollUtil.isNotEmpty(customer.getTagIds())) {
+                row.setTagNames(customer.getTagIds().stream()
                         .map(tagNameMap::get)
                         .filter(cn.hutool.core.util.StrUtil::isNotBlank)
                         .collect(java.util.stream.Collectors.joining(",")));
             }
-            if (d.getNatureId() != null) {
-                row.setNatureName(natureNameMap.get(d.getNatureId()));
+            if (customer.getNatureId() != null) {
+                row.setNatureName(natureNameMap.get(customer.getNatureId()));
             }
             exportRows.add(row);
         }
-        // 导出与导入模板严格对齐的标准 Excel（含客户标签、客户性质与字典下拉）
-        ExcelUtils.write(response, "客户列表.xlsx", "客户列表", CrmCustomerImportExcelVO.class, exportRows);
+        return exportRows;
     }
 
     @GetMapping("/get-import-template")

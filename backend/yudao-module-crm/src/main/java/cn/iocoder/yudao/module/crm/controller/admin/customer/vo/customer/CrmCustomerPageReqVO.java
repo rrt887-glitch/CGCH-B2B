@@ -106,4 +106,19 @@ public class CrmCustomerPageReqVO extends PageParam {
     @DateTimeFormat(pattern = FORMAT_YEAR_MONTH_DAY_HOUR_MINUTE_SECOND)
     private LocalDateTime[] contactLastTime;
 
+    // ========== 客户工作台（/v3/crm）列表查询扩展 ==========
+
+    @Schema(description = "关键词（跨字段模糊：客户名称/公司名称/邮箱/WhatsApp/手机/电话/需求产品/表单来源/备注，并尽量匹配负责人昵称）",
+            example = "Acme")
+    private String keyword;
+
+    @Schema(description = "是否已暂缓：true=仅已暂缓，false=仅未暂缓，不传=不过滤", example = "false")
+    private Boolean archived;
+
+    @Schema(description = "是否只看今日需跟进/已逾期：true 时仅未暂缓 + 下次联系时间 <= 今天 + 非同日已免提醒", example = "true")
+    private Boolean followDue;
+
+    @Schema(description = "排序：updateTimeDesc（默认）/ priority（跟进优先级）/ createTimeDesc", example = "priority")
+    private String sort;
+
 }

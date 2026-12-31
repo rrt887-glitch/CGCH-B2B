@@ -67,11 +67,13 @@ import { fmtDateTime } from '#/utils/datetime';
 import { getCustomerNatureList, getTagList } from '#/api/crm/cgch';
 import { getCluePage } from '#/api/crm/clue';
 import {
+  checkCustomerDuplicate,
   createCustomer,
   exportCustomer,
   exportImportFailureExcel,
   getCustomerListPref,
   getCustomerPage,
+  getCustomerPipelineStats,
   importCustomer,
   importCustomerTemplate,
   putCustomerPool,
@@ -109,7 +111,13 @@ const CustomerDrawer = defineAsyncComponent({
   delay: 120,
 });
 import type { CustomerColumnPrefs } from './table-columns';
-import type { CrmCustomerImportFailure } from '#/api/crm/customer';
+import type {
+  CrmCustomerImportFailure,
+  CrmCustomerPageReqVO,
+  CrmCustomerPipelineStats,
+  CrmCustomerScopeOptions,
+  CrmCustomerStatsBlock,
+} from '#/api/crm/customer';
 import {
   COMPACT_BREAKPOINT,
   CUSTOMER_COLUMN_DEFS,
@@ -124,7 +132,7 @@ import {
   shouldOpenCustomerOnRowClick,
   toggleCustomerColumnHidden,
 } from './table-columns';
-import { findDuplicateCustomers, isValidEmail, isValidPhone } from './customer-input';
+import { isValidEmail, isValidPhone } from './customer-input';
 import {
   analyzeCustomerHealth,
   corporateDomain,
@@ -138,6 +146,7 @@ import {
   parseDealBoard,
   PIPELINE_STAGES,
   serializeDealBoard,
+  sumAmountsToUsd,
   toUsdAmount,
 } from './deal-meta';
 import OrdersPanel from './orders-panel.vue';
@@ -209,7 +218,6 @@ function toggleGuideCollapsed(next?: boolean) {
 }
 const { aiHealth } = useTenantAiStatus();
 const searchInputRef = ref<any>(null);
-const pipelineTotal = ref(0);
 const moreFilterOpen = ref(false);
 const extraFilterCount = computed(
   () =>
@@ -244,15 +252,72 @@ function setViewMode(m: ViewMode) {
   tablePage.value = 1;
   selectedIds.value = [];
   localStorage.setItem('cgch_crm_pipeline_view_v2', m);
+  // 切换视图后立即为「新视图」取当前筛选下的数据（列表当前页 / 看板各阶段列）
+  if (!isSalesmind.value) void loadPipeline();
 }
 
 // 客户数据、成员列表与标签
-const loading = ref(false);
-const allCustomers = ref<any[]>([]);
 const researchMap = ref<Record<number, LatestResearch>>({});
 const tags = ref<CgchCrmApi.TreeNode[]>([]);
 const natures = ref<CgchCrmApi.CustomerNature[]>([]);
 const simpleUsers = ref<{ id: number; nickname: string }[]>([]);
+
+// ===== 服务端分页 / 统计 / 看板列状态 =====
+/** 表格每页条数可选项（后端 pageSize ≤ 200） */
+const TABLE_PAGE_SIZES = [20, 50, 100, 200];
+const TABLE_PAGE_SIZE_OPTIONS = TABLE_PAGE_SIZES.map(String);
+/** 看板每列每页条数（列内「加载更多」按独立页码向后端翻页） */
+const KANBAN_COLUMN_PAGE_SIZE = 20;
+
+const tablePage = ref(1);
+const tablePageSize = ref(20);
+const tableTotal = ref(0);
+/** 列表当前页原始客户（只存当前页），展示用派生见 enrichedTableRows */
+const tableRows = ref<any[]>([]);
+const tableLoading = ref(false);
+/** 上一次成功加载的分页状态：翻页失败时回退，保证分页器与已展示数据一致 */
+const tableLoadedPage = ref(1);
+const tableLoadedSize = ref(20);
+let tableSeq = 0;
+
+interface KanbanColumnState {
+  error: boolean;
+  loading: boolean;
+  pageNo: number;
+  rows: any[];
+  total: number;
+}
+const kanbanState = reactive<Record<number, KanbanColumnState>>({});
+for (const st of PIPELINE_STAGES) {
+  kanbanState[st.value] = {
+    rows: [],
+    total: 0,
+    pageNo: 0,
+    loading: false,
+    error: false,
+  };
+}
+const kanbanSeqs: Record<number, number> = {};
+
+/** 工作台统计：scope 只随数据权限 / 范围变化；filtered 跟随搜索与筛选（忽略当前选中阶段） */
+const stats = ref<CrmCustomerPipelineStats | null>(null);
+/** 首次渲染即视为统计加载中：避免 onMounted 请求发出前闪出「还没有客户」新手引导 */
+const statsLoading = ref(true);
+const statsError = ref(false);
+let statsSeq = 0;
+
+const isKanbanActive = computed(
+  () => viewMode.value === 'kanban' && activeStage.value !== 'archived',
+);
+const kanbanLoading = computed(() =>
+  PIPELINE_STAGES.some((st) => Boolean(kanbanState[st.value]?.loading)),
+);
+/** 列表 / 看板 / 统计任一在加载都转 Spin，避免首屏统计未回时闪出空态或 0 计数 */
+const loading = computed(
+  () =>
+    statsLoading.value ||
+    (isKanbanActive.value ? kanbanLoading.value : tableLoading.value),
+);
 
 // 每分钟刷新买家当地日夜时钟
 const clockTick = ref(Date.now());
@@ -265,14 +330,29 @@ const sceneScope = ref<'all' | 'mine' | 'sub'>(
 const activeStage = ref<'archived' | null | number>(null);
 const quickChip = ref<QuickChip>('all');
 const keyword = ref('');
-/** 本地筛选用的关键词：输入后 250ms 再生效，避免每按一键对几百张客户卡全量重算 */
+/** 已生效的关键词：输入后 300ms 防抖再下推后端；回车立即生效 */
 const keywordApplied = ref('');
 let keywordTimer: ReturnType<typeof setTimeout> | undefined;
+function applyKeywordNow() {
+  if (keywordTimer) {
+    clearTimeout(keywordTimer);
+    keywordTimer = undefined;
+  }
+  if (keywordApplied.value !== keyword.value) {
+    keywordApplied.value = keyword.value;
+  }
+}
 watch(keyword, (v) => {
   if (keywordTimer) clearTimeout(keywordTimer);
+  if (!v) {
+    keywordTimer = undefined;
+    keywordApplied.value = '';
+    return;
+  }
   keywordTimer = setTimeout(() => {
+    keywordTimer = undefined;
     keywordApplied.value = v;
-  }, 250);
+  }, 300);
 });
 onBeforeUnmount(() => {
   if (keywordTimer) clearTimeout(keywordTimer);
@@ -300,7 +380,8 @@ const demandProductOptions = computed(() => {
   for (const item of sharedDemandProducts.value) {
     if (item.status === 0 && item.name?.trim()) set.add(item.name.trim());
   }
-  for (const c of allCustomers.value) {
+  // 当前页 / 当前已加载卡片上出现过的需求产品补充为候选（不再依赖全量客户）
+  for (const c of loadedEnrichedRows.value) {
     const raw = String(c.demandProduct || c._board?.productQty || '').trim();
     if (!raw) continue;
     for (const part of raw.split(/[,，、;；]+/)) {
@@ -311,12 +392,11 @@ const demandProductOptions = computed(() => {
   return [...set].slice(0, 60).map((value) => ({ value }));
 });
 const formSourceOptions = computed(() => {
-  const set = new Set<string>();
-  for (const c of allCustomers.value) {
-    const fs = String(c.formSource || '').trim();
-    if (fs) set.add(fs);
-  }
-  return [...set].slice(0, 40).map((value) => ({ value }));
+  // 表单来源候选由后端 stats.facets.formSources 提供（scope 范围内已有来源）
+  const list = stats.value?.facets?.formSources ?? [];
+  return [...new Set(list.map((v) => String(v || '').trim()).filter(Boolean))]
+    .slice(0, 40)
+    .map((value) => ({ value }));
 });
 function applyQuickDateRange(kind: 'month' | 'today' | 'week' | '30d') {
   const now = dayjs();
@@ -331,7 +411,6 @@ function applyQuickDateRange(kind: 'month' | 'today' | 'week' | '30d') {
     filterDateRange.value = [now.startOf('month').format('YYYY-MM-DD'), now.format('YYYY-MM-DD')];
   }
 }
-const tablePage = ref(1);
 
 // 看板拖拽状态 & 卡片快捷浮窗
 const draggingId = ref<null | number>(null);
@@ -422,30 +501,17 @@ watch(
   },
 );
 
-/** 同企业域名映射表：自动检测同一家海外买家公司 */
-const domainOwnersMap = computed(() => {
-  const map = new Map<string, any[]>();
-  for (const c of allCustomers.value) {
-    const d = corporateDomain(c.email, c.website);
-    if (!d) continue;
-    const arr = map.get(d) ?? [];
-    arr.push(c);
-    map.set(d, arr);
-  }
-  return map;
-});
-
-/** 派生每条客户的交易备忘、跟进日期状态与当地时钟 */
-const enrichedCustomers = computed(() => {
+/** 派生每条客户的交易备忘、跟进日期状态与当地时钟（只处理传入的已加载行） */
+function enrichCustomerRows(rows: any[], peerMap: Map<string, any[]>) {
   const nowDate = new Date(clockTick.value);
-  return allCustomers.value.map((raw) => {
+  return rows.map((raw) => {
     const board = parseDealBoard(raw.remark);
     const stageMeta = getStageMeta(raw.stage, raw.dealStatus);
     const health = analyzeCustomerHealth(raw, board);
     const clock = getBuyerLocalClock(raw.countryCode, nowDate);
     const domain = corporateDomain(raw.email, raw.website);
     const peers = domain
-      ? (domainOwnersMap.value.get(domain) ?? []).filter((p) => p.id !== raw.id)
+      ? (peerMap.get(domain) ?? []).filter((p) => p.id !== raw.id)
       : [];
     const peerHint =
       board.collisionHint ||
@@ -464,42 +530,212 @@ const enrichedCustomers = computed(() => {
       _usd: usdValue,
     };
   });
+}
+
+/**
+ * 看板当前展示 / 加载的阶段列：选中具体阶段时只展示该阶段列（等价于阶段筛选），
+ * 否则 7 个阶段列各自向后端取数。
+ */
+const kanbanVisibleStages = computed<number[]>(() =>
+  typeof activeStage.value === 'number'
+    ? [activeStage.value]
+    : PIPELINE_STAGES.map((st) => st.value),
+);
+
+/** 当前已加载的原始行：列表视图取当前页；看板取当前展示列已加载的卡片 */
+const loadedRawRows = computed<any[]>(() => {
+  if (isKanbanActive.value) {
+    return kanbanVisibleStages.value.flatMap(
+      (stage) => kanbanState[stage]?.rows ?? [],
+    );
+  }
+  return tableRows.value;
 });
 
-const activePool = computed(() =>
-  enrichedCustomers.value.filter((c) => !c._board.archived),
-);
-const archivedPool = computed(() =>
-  enrichedCustomers.value.filter((c) => c._board.archived),
+/**
+ * 同企业域名映射：只基于当前页 / 已加载卡片做提示（不再是全库扫描）。
+ * 同页发现同域名时提示「同企业域名…」，不宣称全库。
+ */
+const peerDomainMap = computed(() => {
+  const map = new Map<string, any[]>();
+  for (const c of loadedRawRows.value) {
+    const d = corporateDomain(c.email, c.website);
+    if (!d) continue;
+    const arr = map.get(d) ?? [];
+    arr.push(c);
+    map.set(d, arr);
+  }
+  return map;
+});
+
+/** 列表视图当前页（已派生展示字段），Table 的数据源 */
+const tableCustomers = computed(() =>
+  enrichCustomerRows(tableRows.value, peerDomainMap.value),
 );
 
+/** 看板各阶段列已加载卡片（已派生展示字段） */
+const kanbanEnrichedByStage = computed<Record<number, any[]>>(() => {
+  const map: Record<number, any[]> = {};
+  if (!isKanbanActive.value) return map;
+  for (const st of PIPELINE_STAGES) {
+    map[st.value] = enrichCustomerRows(
+      kanbanState[st.value]?.rows ?? [],
+      peerDomainMap.value,
+    );
+  }
+  return map;
+});
+
+/** 当前视图已加载的派生行（产品下拉补充 / 已加载详情查找用） */
+const loadedEnrichedRows = computed<any[]>(() => {
+  if (!isKanbanActive.value) return tableCustomers.value;
+  return kanbanVisibleStages.value.flatMap(
+    (stage) => kanbanEnrichedByStage.value[stage] ?? [],
+  );
+});
+
+// ===== 顶部统计：全部由 /crm/customer/pipeline-stats 的 filtered 驱动 =====
+const EMPTY_STATS_BLOCK: CrmCustomerStatsBlock = {
+  total: 0,
+  activeTotal: 0,
+  archivedTotal: 0,
+  stages: {},
+  chips: { starred: 0, due: 0 },
+  amountsByStage: {},
+  amountsTotal: {},
+};
+const filteredStats = computed<CrmCustomerStatsBlock>(
+  () => stats.value?.filtered ?? EMPTY_STATS_BLOCK,
+);
+const scopeStats = computed<CrmCustomerStatsBlock>(
+  () => stats.value?.scope ?? EMPTY_STATS_BLOCK,
+);
+/** 某阶段未暂缓客户数（跟随搜索 / 筛选，不随当前选中阶段变化） */
+function stageCountOf(stage: number) {
+  return Number(filteredStats.value.stages?.[String(stage)] ?? 0) || 0;
+}
+const activePoolCount = computed(
+  () => Number(filteredStats.value.activeTotal) || 0,
+);
+const archivedPoolCount = computed(
+  () => Number(filteredStats.value.archivedTotal) || 0,
+);
 const stageFunnelStats = computed(() =>
-  PIPELINE_STAGES.map((st) => {
-    const items = activePool.value.filter((c) => c._stage === st.value);
-    const usdSum = items.reduce((s, c) => s + c._usd, 0);
+  PIPELINE_STAGES.map((st) => ({
+    ...st,
+    count: stageCountOf(st.value),
+    usdSum: sumAmountsToUsd(
+      filteredStats.value.amountsByStage?.[String(st.value)],
+    ),
+  })),
+);
+const totalActiveUsd = computed(() =>
+  sumAmountsToUsd(filteredStats.value.amountsTotal),
+);
+/** 仅保留 2 个零理解门槛的计数：星标重点 & 到期需跟进，外加新询盘待推进计数 */
+const chipCounts = computed(() => ({
+  starred: Number(filteredStats.value.chips?.starred) || 0,
+  due: Number(filteredStats.value.chips?.due) || 0,
+  stage1: stageCountOf(1),
+}));
+
+/**
+ * 数据范围按钮权限：以后端 stats.scopeOptions 为准（all = 全公司、sub = 下属团队）。
+ * 统计未返回前：管理员保留「全公司」（其默认范围），普通成员只显示「我的客户」，避免闪出无权限按钮。
+ */
+const scopeOptions = computed<CrmCustomerScopeOptions>(() => {
+  const raw = stats.value?.scopeOptions;
+  if (raw && typeof raw.all === 'boolean') {
+    return { all: raw.all, sub: raw.sub === true };
+  }
+  return { all: isAdminRole.value, sub: false };
+});
+const scopeButtons = computed<Array<{ k: 'all' | 'mine' | 'sub'; l: string }>>(
+  () => {
+    const opts = scopeOptions.value;
+    const list: Array<{ k: 'all' | 'mine' | 'sub'; l: string }> = [
+      { k: 'mine', l: '我的客户' },
+    ];
+    if (opts.sub) list.push({ k: 'sub', l: '下属团队' });
+    if (opts.all) list.push({ k: 'all', l: '全公司客户' });
+    return list;
+  },
+);
+/** 当前范围因权限不可用时回退到「我的客户」 */
+function syncScopeByPermission() {
+  const opts = scopeOptions.value;
+  if (sceneScope.value === 'all' && !opts.all) sceneScope.value = 'mine';
+  else if (sceneScope.value === 'sub' && !opts.sub) sceneScope.value = 'mine';
+}
+
+/** 范围（忽略搜索 / 筛选）内是否有任何客户：空态 / 新手引导用 stats.scope.total 判断 */
+const hasAnyCustomer = computed(() => {
+  if (stats.value) return Number(scopeStats.value.total) > 0;
+  return (
+    tableTotal.value > 0 ||
+    PIPELINE_STAGES.some(
+      (stage) => (kanbanState[stage.value]?.rows.length ?? 0) > 0,
+    )
+  );
+});
+
+/**
+ * 看板列：每列独立向后端分页；列头数字用 stats.filtered.stages（跟随搜索 / 筛选，
+ * 不随当前选中阶段变化）；金额用 stats.filtered.amountsByStage 折算 USD。
+ */
+const kanbanColumns = computed(() => {
+  return kanbanVisibleStages.value.map((stageValue) => {
+    const st =
+      PIPELINE_STAGES.find((s) => s.value === stageValue) ?? PIPELINE_STAGES[0]!;
+    const state = kanbanState[stageValue];
+    const cards = kanbanEnrichedByStage.value[stageValue] ?? [];
+    const loaded = state?.rows.length ?? 0;
+    const total = stats.value
+      ? stageCountOf(stageValue)
+      : Number(state?.total ?? loaded);
     return {
       ...st,
-      count: items.length,
-      usdSum,
+      cards,
+      error: Boolean(state?.error),
+      hasMore: loaded < Number(state?.total ?? loaded),
+      loaded,
+      loading: Boolean(state?.loading),
+      total,
+      usd: stats.value
+        ? sumAmountsToUsd(
+            filteredStats.value.amountsByStage?.[String(stageValue)],
+          )
+        : cards.reduce((sum, card) => sum + card._usd, 0),
     };
-  }),
-);
-
-const totalActiveUsd = computed(() =>
-  activePool.value.reduce((s, c) => s + c._usd, 0),
-);
-
-/** 仅保留 2 个零理解门槛的计数：星标重点 & 到期需跟进，外加新询盘待推进计数 */
-const chipCounts = computed(() => {
-  const base = activePool.value;
-  return {
-    starred: base.filter((c) => Boolean(c.starred)).length,
-    due: base.filter(
-      (c) => c._health.overdueDays > 0 || c._health.dueToday,
-    ).length,
-    stage1: base.filter((c) => c._stage === 1).length,
-  };
+  });
 });
+
+/** 看板可见列总卡片数：空态判断用统计口径，统计未回时退回各列分页 total */
+const kanbanTotalCards = computed(() => {
+  if (stats.value) {
+    if (typeof activeStage.value === 'number') {
+      return stageCountOf(activeStage.value);
+    }
+    return Number(filteredStats.value.activeTotal) || 0;
+  }
+  return kanbanVisibleStages.value.reduce(
+    (sum, stage) => sum + Number(kanbanState[stage]?.total ?? 0),
+    0,
+  );
+});
+
+/** 抽屉上一条 / 下一条只在当前已加载范围内跳转：列表取当前页，看板取当前展示列已加载卡片 */
+const drawerCustomers = computed<any[]>(() => {
+  if (isKanbanActive.value) {
+    return kanbanVisibleStages.value.flatMap(
+      (stage) => kanbanEnrichedByStage.value[stage] ?? [],
+    );
+  }
+  return tableCustomers.value;
+});
+const activeIndexInList = computed(() =>
+  drawerCustomers.value.findIndex((c) => c.id === activeCustomerId.value),
+);
 
 /** 从列表/卡片一键联系客户：有 WhatsApp 跳会话，有邮箱跳写邮件，否则打开资料抽屉 */
 function quickContactCustomer(row: any) {
@@ -559,92 +795,6 @@ function focusAdvanceCustomers() {
   quickChip.value = 'all';
   activeStage.value = chipCounts.value.stage1 > 0 ? 1 : null;
 }
-
-const filteredCustomers = computed(() => {
-  let list =
-    activeStage.value === 'archived' ? archivedPool.value : activePool.value;
-
-  if (typeof activeStage.value === 'number') {
-    list = list.filter((c) => c._stage === activeStage.value);
-  }
-
-  if (filterOwnerId.value) {
-    list = list.filter((c) => c.ownerUserId === filterOwnerId.value);
-  }
-
-  if (quickChip.value === 'starred') {
-    list = list.filter((c) => Boolean(c.starred));
-  } else if (quickChip.value === 'due') {
-    list = list.filter(
-      (c) => c._health.overdueDays > 0 || c._health.dueToday,
-    );
-  }
-
-  if (filterCountries.value.length > 0) {
-    const set = new Set(filterCountries.value.map((cc) => cc.toUpperCase()));
-    list = list.filter((c) => c.countryCode && set.has(String(c.countryCode).toUpperCase()));
-  }
-
-  const pq = filterProduct.value.trim().toLowerCase();
-  if (pq) {
-    list = list.filter((c) => {
-      const effectiveProduct = String(
-        c.demandProduct || c._board?.productQty || '',
-      ).toLowerCase();
-      return effectiveProduct.includes(pq);
-    });
-  }
-
-  if (filterDateRange.value?.[0] && filterDateRange.value?.[1]) {
-    const startMs = dayjs(filterDateRange.value[0]).startOf('day').valueOf();
-    const endMs = dayjs(filterDateRange.value[1]).endOf('day').valueOf();
-    list = list.filter((c) => {
-      if (!c.createTime) return false;
-      const t = dayjs(c.createTime).valueOf();
-      return t >= startMs && t <= endMs;
-    });
-  }
-
-  if (filterSource.value) {
-    list = list.filter((c) => Number(c.source) === filterSource.value);
-  }
-
-  const fq = filterFormSource.value.trim().toLowerCase();
-  if (fq) {
-    list = list.filter((c) =>
-      String(c.formSource || '').toLowerCase().includes(fq),
-    );
-  }
-
-  if (filterLevel.value) {
-    list = list.filter((c) => Number(c.level) === filterLevel.value);
-  }
-
-  if (filterTagId.value) {
-    list = list.filter(
-      (c) => Array.isArray(c.tagIds) && c.tagIds.includes(filterTagId.value),
-    );
-  }
-
-  if (filterNatureId.value) {
-    list = list.filter((c) => Number(c.natureId) === filterNatureId.value);
-  }
-
-  const q = keywordApplied.value.trim().toLowerCase();
-  if (q) {
-    list = list.filter((c) => String(c._searchText || '').includes(q));
-  }
-
-  return [...list].sort((a, b) => {
-    const score = (x: any) =>
-      (x._health.overdueDays > 0 ? 100 : 0) +
-      (x._health.dueToday ? 50 : 0) +
-      (x.starred ? 20 : 0);
-    const diff = score(b) - score(a);
-    if (diff !== 0) return diff;
-    return (b._sortTs || 0) - (a._sortTs || 0);
-  });
-});
 
 const hasActiveFilter = computed(
   () =>
@@ -772,6 +922,17 @@ function resetFilters() {
   filterNatureId.value = undefined;
   filterOwnerId.value = undefined;
   keyword.value = '';
+  // 清空搜索词立即生效，不等防抖
+  applyKeywordNow();
+}
+
+/** 切换「已暂缓」视图：到期需跟进只统计未暂缓客户（后端 followDue 会强制 archived=false），进入已暂缓时清掉到期筛选 */
+function toggleArchivedStage() {
+  const next = activeStage.value === 'archived' ? null : 'archived';
+  activeStage.value = next;
+  if (next === 'archived' && quickChip.value === 'due') {
+    quickChip.value = 'all';
+  }
 }
 
 function clearExtraFilters() {
@@ -788,26 +949,16 @@ function clearExtraFilters() {
 
 function onSelectOwnerFilter(uid?: number) {
   filterOwnerId.value = uid || undefined;
-  if (uid && uid !== myUserId.value && sceneScope.value === 'mine') {
+  // 只有确实有「全公司」数据权限时才自动切到全公司，避免普通成员切到无权限范围
+  if (
+    uid &&
+    uid !== myUserId.value &&
+    sceneScope.value === 'mine' &&
+    scopeOptions.value.all
+  ) {
     sceneScope.value = 'all';
   }
 }
-
-const kanbanColumns = computed(() =>
-  PIPELINE_STAGES.map((st) => {
-    const cards = filteredCustomers.value.filter((c) => c._stage === st.value);
-    const usd = cards.reduce((s, c) => s + c._usd, 0);
-    return {
-      ...st,
-      cards,
-      usd,
-    };
-  }),
-);
-
-const activeIndexInList = computed(() =>
-  filteredCustomers.value.findIndex((c) => c.id === activeCustomerId.value),
-);
 
 function inspectCustomer(id: number) {
   activeCustomerId.value = id;
@@ -816,85 +967,109 @@ function inspectCustomer(id: number) {
 
 function stepDrawer(delta: -1 | 1) {
   const nextIdx = activeIndexInList.value + delta;
-  const target = filteredCustomers.value[nextIdx];
+  const target = drawerCustomers.value[nextIdx];
   if (target?.id) {
     activeCustomerId.value = target.id;
   }
 }
 
-let pipelineSeq = 0;
-async function loadPipeline() {
-  // 快速切换「我的/全公司」等范围时，旧请求后到不能覆盖新数据
-  const seq = ++pipelineSeq;
-  loading.value = true;
-  try {
-    const sceneType =
-      sceneScope.value === 'mine' ? 1 : sceneScope.value === 'sub' ? 3 : undefined;
-    const first: any = await getCustomerPage({
-      pageNo: 1,
-      pageSize: 200,
-      sceneType,
-    } as any);
-    if (seq !== pipelineSeq) return;
-    const list = first?.list ?? [];
-    pipelineTotal.value = Number(first?.total) || list.length;
-    if ((first?.total ?? 0) > 200 && list.length === 200) {
-      const second: any = await getCustomerPage({
-        pageNo: 2,
-        pageSize: 200,
-        sceneType,
-      } as any).catch(() => ({ list: [] }));
-      list.push(...(second?.list ?? []));
-    }
-    if (seq !== pipelineSeq) return;
-    // 预计算检索串与排序时间：搜索/排序不再每次按键现算 dayjs + 15 个字段 lowercase
-    for (const c of list as any[]) {
-      c._sortTs = dayjs(c.updateTime || c.createTime).valueOf();
-      c._searchText = [
-        c.name,
-        c.companyName,
-        c.email,
-        c.whatsapp,
-        c.mobile,
-        c.telephone,
-        c.ownerUserName,
-        c.countryCode,
-        countryName(c.countryCode),
-        c.level ? levelLabel(c.level) : '',
-        c.source ? sourceLabel(c.source) : '',
-        c.demandProduct,
-        c.formSource,
-        c._board?.productQty,
-        c._board?.quoteTerms,
-        c._board?.note,
-      ]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase();
-    }
-    allCustomers.value = list;
-    //  reload 后丢掉已经被删除/移出当前范围的勾选，避免批量操作作用到看不见的客户
-    const validIds = new Set(list.map((c: any) => c.id));
-    selectedIds.value = selectedIds.value.filter((id) => validIds.has(id));
+// ===== 服务端筛选参数（列表 / 看板列 / 统计 / 导出共用同一口径） =====
+type CustomerFilterQuery = Omit<
+  CrmCustomerPageReqVO,
+  'archived' | 'pageNo' | 'pageSize' | 'stage'
+>;
 
-    // 背调结果与智能触达进度不阻塞首屏：先让客户列表渲染出来，再异步补齐
-    const ids = list.slice(0, 150).map((c: any) => c.id).filter(Boolean);
-    if (ids.length) {
-      void fillResearchMap(ids, seq);
-      void fillOutreachMap(ids, seq);
-    }
-  } finally {
-    loading.value = false;
+function sceneTypeParam(): number | undefined {
+  return sceneScope.value === 'mine'
+    ? 1
+    : sceneScope.value === 'sub'
+      ? 3
+      : undefined;
+}
+
+function createTimeParam(): [string, string] | undefined {
+  const range = filterDateRange.value;
+  if (!range?.[0] || !range?.[1]) return undefined;
+  return [`${range[0]} 00:00:00`, `${range[1]} 23:59:59`];
+}
+
+/**
+ * 服务端筛选参数（列表 / 看板列 / 统计 / 导出共用）：
+ * - 关键词只用已防抖生效的 keywordApplied（未生效的输入不参与请求 / 导出）
+ * - stage / archived 由列表 / 看板 / 导出按视图补充，统计接口不带
+ * - sort=priority 保持原「逾期 / 今日到期 / 星标优先」排序，再由更新时间兜底
+ */
+function buildFilterQuery(): CustomerFilterQuery {
+  return {
+    sceneType: sceneTypeParam(),
+    keyword: keywordApplied.value.trim() || undefined,
+    starred: quickChip.value === 'starred' ? true : undefined,
+    followDue: quickChip.value === 'due' ? true : undefined,
+    ownerUserId: filterOwnerId.value || undefined,
+    countryCodes:
+      filterCountries.value.length > 0 ? [...filterCountries.value] : undefined,
+    demandProduct: filterProduct.value.trim() || undefined,
+    source: filterSource.value,
+    formSource: filterFormSource.value.trim() || undefined,
+    level: filterLevel.value,
+    tagId: filterTagId.value,
+    natureId: filterNatureId.value,
+    createTime: createTimeParam(),
+    sort: 'priority',
+  };
+}
+
+function buildPageQuery(params: {
+  archived: boolean;
+  pageNo: number;
+  pageSize: number;
+  stage?: number;
+}): CrmCustomerPageReqVO {
+  return {
+    ...buildFilterQuery(),
+    archived: params.archived,
+    stage: params.stage,
+    pageNo: params.pageNo,
+    pageSize: params.pageSize,
+  };
+}
+
+/** 统计接口入参：scope + 当前搜索 / 筛选（不含 stage / archived / 分页） */
+function buildStatsQuery(): CustomerFilterQuery {
+  return buildFilterQuery();
+}
+
+/** 导出参数：当前已生效的筛选 + keywordApplied；普通视图 archived=false、已暂缓视图 archived=true */
+function buildExportQuery(): CrmCustomerPageReqVO {
+  return {
+    ...buildFilterQuery(),
+    archived: activeStage.value === 'archived',
+    stage: typeof activeStage.value === 'number' ? activeStage.value : undefined,
+  };
+}
+
+// ===== 背调 / 触达进度：只对当前页 / 已加载卡片请求，按 200 一批，结果合并 =====
+const outreachMap = ref<Record<number, OutreachCustomerProgress>>({});
+
+function prefetchRowMeta(ids: Array<number | undefined>) {
+  const unique = [
+    ...new Set(ids.filter((id): id is number => Number(id) > 0)),
+  ];
+  for (let i = 0; i < unique.length; i += 200) {
+    const batch = unique.slice(i, i + 200);
+    void fillResearchMap(batch);
+    void fillOutreachMap(batch);
   }
 }
 
-const outreachMap = ref<Record<number, OutreachCustomerProgress>>({});
-
-async function fillOutreachMap(ids: number[], seq: number) {
+async function fillOutreachMap(ids: number[]) {
+  if (!ids.length) return;
   try {
     const res = await getOutreachByCustomers(ids);
-    if (seq !== pipelineSeq) return;
-    const next: Record<number, OutreachCustomerProgress> = {};
+    // 合并而非覆盖：列表页 / 看板多列并发请求互不冲刷
+    const next: Record<number, OutreachCustomerProgress> = {
+      ...outreachMap.value,
+    };
     for (const [k, v] of Object.entries(res || {})) {
       next[Number(k)] = v;
     }
@@ -904,11 +1079,12 @@ async function fillOutreachMap(ids: number[], seq: number) {
   }
 }
 
-async function fillResearchMap(ids: number[], seq: number) {
+async function fillResearchMap(ids: number[]) {
+  if (!ids.length) return;
   try {
     const rList = await getLatestResearch(ids);
-    if (seq !== pipelineSeq) return;
-    const map: Record<number, LatestResearch> = {};
+    // 合并而非覆盖：列表页 / 看板多列并发请求互不冲刷
+    const map: Record<number, LatestResearch> = { ...researchMap.value };
     for (const r of rList || []) {
       if (r?.customerId) map[r.customerId] = r;
     }
@@ -916,6 +1092,243 @@ async function fillResearchMap(ids: number[], seq: number) {
   } catch {
     // 背调列是增强信息，失败不影响客户列表
   }
+}
+
+// ===== 服务端分页：列表当前页 =====
+async function loadTablePage() {
+  if (isSalesmind.value) return;
+  const seq = ++tableSeq;
+  const requestedPage = tablePage.value;
+  const requestedSize = tablePageSize.value;
+  tableLoading.value = true;
+  try {
+    const res: any = await getCustomerPage(
+      buildPageQuery({
+        archived: activeStage.value === 'archived',
+        stage:
+          typeof activeStage.value === 'number' ? activeStage.value : undefined,
+        pageNo: requestedPage,
+        pageSize: requestedSize,
+      }),
+    );
+    if (seq !== tableSeq) return;
+    const list: any[] = Array.isArray(res?.list) ? res.list : [];
+    const total = Number(res?.total ?? list.length) || 0;
+    // 数据被删空 / 筛选后无结果：页码直接归 1，避免分页器内部夹紧后与本地页码不一致
+    if (list.length === 0 && total === 0) {
+      tableRows.value = [];
+      tableTotal.value = 0;
+      tableLoadedPage.value = 1;
+      tableLoadedSize.value = requestedSize;
+      tablePage.value = 1;
+      tablePageSize.value = requestedSize;
+      selectedIds.value = [];
+      return;
+    }
+    // 删除 / 阶段推进 / 批量放公海后最后一页可能被清空：自动回退到最后一个有数据的页码
+    if (list.length === 0 && total > 0 && requestedPage > 1) {
+      const lastPage = Math.max(1, Math.ceil(total / requestedSize));
+      if (lastPage < requestedPage) {
+        tablePage.value = lastPage;
+        tableTotal.value = total;
+        await loadTablePage();
+        return;
+      }
+    }
+    tableRows.value = list;
+    tableTotal.value = total;
+    tableLoadedPage.value = requestedPage;
+    tableLoadedSize.value = requestedSize;
+    tablePage.value = requestedPage;
+    tablePageSize.value = requestedSize;
+    // reload 后丢掉不在当前页的勾选：批量操作只作用于当前页看得见的客户
+    const validIds = new Set(list.map((c: any) => c.id));
+    selectedIds.value = selectedIds.value.filter((id) => validIds.has(id));
+    // 背调 / 触达进度不阻塞首屏：当前页加载完再异步补齐（每 200 一批）
+    prefetchRowMeta(list.map((c: any) => c.id));
+  } catch {
+    if (seq !== tableSeq) return;
+    // 翻页失败：保留上一页数据并回退分页器，避免停在未加载成功的页码
+    tablePage.value = tableLoadedPage.value;
+    tablePageSize.value = tableLoadedSize.value;
+    message.error('客户列表加载失败，已保留上一页数据，请稍后重试');
+  } finally {
+    if (seq === tableSeq) tableLoading.value = false;
+  }
+}
+
+// ===== 服务端分页：看板各阶段列（每列独立页码 / 加载更多） =====
+async function loadKanbanColumn(
+  stage: number,
+  options: { append?: boolean; skipMeta?: boolean } = {},
+) {
+  const col = kanbanState[stage];
+  if (!col) return;
+  const seq = (kanbanSeqs[stage] = (kanbanSeqs[stage] ?? 0) + 1);
+  const pageNo = options.append ? col.pageNo + 1 : 1;
+  col.loading = true;
+  col.error = false;
+  try {
+    const res: any = await getCustomerPage(
+      buildPageQuery({
+        archived: false,
+        stage,
+        pageNo,
+        pageSize: KANBAN_COLUMN_PAGE_SIZE,
+      }),
+    );
+    if (kanbanSeqs[stage] !== seq) return;
+    const list: any[] = Array.isArray(res?.list) ? res.list : [];
+    const total = Number(res?.total ?? list.length) || 0;
+    if (options.append) {
+      // 追加时按 id 去重，避免期间有客户移入 / 移出造成重复卡片
+      const seen = new Set(col.rows.map((c: any) => c.id));
+      col.rows = [...col.rows, ...list.filter((c: any) => !seen.has(c.id))];
+    } else {
+      col.rows = list;
+    }
+    col.total = total;
+    col.pageNo = pageNo;
+    if (options.skipMeta !== true) prefetchRowMeta(list.map((c: any) => c.id));
+  } catch {
+    if (kanbanSeqs[stage] !== seq) return;
+    // 失败保留已加载卡片与当前页码；加载更多失败后再次点击仍从同一页重试
+    col.error = true;
+    message.error(`「${getStageMeta(stage).label}」列加载失败，请稍后重试`);
+  } finally {
+    if (kanbanSeqs[stage] === seq) col.loading = false;
+  }
+}
+
+async function loadKanbanColumns() {
+  if (isSalesmind.value) return;
+  await Promise.all(
+    kanbanVisibleStages.value.map((stage) =>
+      loadKanbanColumn(stage, { skipMeta: true }),
+    ),
+  );
+  const ids = kanbanVisibleStages.value.flatMap((stage) =>
+    (kanbanState[stage]?.rows ?? []).map((c: any) => c.id),
+  );
+  prefetchRowMeta(ids);
+}
+
+function loadMoreKanban(stage: number) {
+  void loadKanbanColumn(stage, { append: true });
+}
+
+// ===== 顶部统计：/crm/customer/pipeline-stats =====
+async function loadStats() {
+  if (isSalesmind.value) return;
+  const seq = ++statsSeq;
+  statsLoading.value = true;
+  statsError.value = false;
+  try {
+    const res = await getCustomerPipelineStats(buildStatsQuery());
+    if (seq !== statsSeq) return;
+    stats.value = res ?? null;
+    // 范围权限回退：当前范围不再可用时回到「我的客户」
+    syncScopeByPermission();
+  } catch {
+    if (seq !== statsSeq) return;
+    statsError.value = true;
+    message.error('客户统计加载失败，阶段计数与金额可能不准确，请稍后重试');
+  } finally {
+    if (seq === statsSeq) statsLoading.value = false;
+  }
+}
+
+// ===== 统一刷新入口：统计 + 当前视图（列表当前页 / 看板可见列）并发 =====
+async function loadPipeline() {
+  if (isSalesmind.value) return;
+  lastPipelineRefreshAt = Date.now();
+  // 统计与列表并发、各自 catch：任一失败不会让另一项空白且都有错误提示
+  await Promise.allSettled([
+    loadStats(),
+    isKanbanActive.value ? loadKanbanColumns() : loadTablePage(),
+  ]);
+}
+
+/**
+ * 阶段变更后刷新：stats + 源 / 目标阶段列（看板）或当前页（列表）。
+ * 看板只刷新当前可见列，避免重置用户已加载的其他列。
+ */
+async function refreshAfterStageChange(
+  fromStage?: number,
+  toStage?: number,
+) {
+  const tasks: Promise<unknown>[] = [loadStats()];
+  if (isKanbanActive.value) {
+    const visible = new Set(kanbanVisibleStages.value);
+    const stages = new Set<number>();
+    for (const stage of [fromStage, toStage]) {
+      if (typeof stage === 'number' && visible.has(stage)) stages.add(stage);
+    }
+    if (
+      typeof activeStage.value === 'number' &&
+      visible.has(activeStage.value)
+    ) {
+      stages.add(activeStage.value);
+    }
+    for (const stage of stages) tasks.push(loadKanbanColumn(stage));
+  } else {
+    tasks.push(loadTablePage());
+  }
+  await Promise.allSettled(tasks);
+}
+
+/** 在当前已加载行中查找客户：列表 = 当前页；看板 = 当前展示列已加载卡片（不再全量扫描） */
+function findLoadedRawRow(id: number) {
+  if (isKanbanActive.value) {
+    for (const stage of kanbanVisibleStages.value) {
+      const hit = kanbanState[stage]?.rows.find((c: any) => c.id === id);
+      if (hit) return hit;
+    }
+    return undefined;
+  }
+  return tableRows.value.find((c: any) => c.id === id);
+}
+
+/** 局部编辑后同步原始行，避免下一次派生（如当地时钟刷新）把本地修改覆盖回去 */
+function syncLoadedRowPatch(id: number, patch: Record<string, any>) {
+  const raw = findLoadedRawRow(id);
+  if (raw) Object.assign(raw, patch);
+}
+
+/** 跟进提醒变化会影响「到期需跟进」计数与筛选：统计必刷，正在看「到期」时同步刷新当前视图 */
+function refreshFollowMeta() {
+  void loadStats();
+  if (quickChip.value === 'due') {
+    if (isKanbanActive.value) void loadKanbanColumns();
+    else void loadTablePage();
+  }
+}
+
+/** 列表分页器配置：受控 current / pageSize / total，可选每页 20/50/100/200 条并显示总数 */
+const tablePagination = computed(() => ({
+  current: tablePage.value,
+  pageSize: tablePageSize.value,
+  total: tableTotal.value,
+  showSizeChanger: true,
+  pageSizeOptions: TABLE_PAGE_SIZE_OPTIONS,
+  showQuickJumper: true,
+  showTotal: (total: number) => `共 ${total} 条`,
+}));
+
+/** Table @change：翻页 / 改每页条数统一走服务端分页；改每页时回到第 1 页 */
+function handleTableChange(pagination: any) {
+  const nextPage = Math.max(1, Number(pagination?.current) || 1);
+  const rawSize = Number(pagination?.pageSize) || tablePageSize.value;
+  const nextSize = TABLE_PAGE_SIZES.includes(rawSize) ? rawSize : 20;
+  if (nextSize !== tablePageSize.value) {
+    tablePageSize.value = nextSize;
+    tablePage.value = 1;
+  } else {
+    tablePage.value = nextPage;
+  }
+  // 勾选只保留当前页：先清空，加载成功后只保留仍在本页的已选 id
+  selectedIds.value = [];
+  void loadTablePage();
 }
 
 async function loadTriageBadge() {
@@ -991,7 +1404,9 @@ async function applyRemindDate(row: any, targetDateStr: string | null) {
       await updateCustomer(payload as any);
       row.contactNextTime = null;
       row.remark = nextRemark;
+      syncLoadedRowPatch(row.id, { contactNextTime: null, remark: nextRemark });
       remindPopRowId.value = null;
+      refreshFollowMeta();
       message.success('已清除跟进提醒');
       return;
     }
@@ -1020,8 +1435,13 @@ async function applyRemindDate(row: any, targetDateStr: string | null) {
       row.remark = cleanedRemark;
     }
     row.contactNextTime = nextMoment.toISOString();
+    syncLoadedRowPatch(row.id, {
+      contactNextTime: row.contactNextTime,
+      remark: row.remark,
+    });
     remindNote.value = '';
     remindPopRowId.value = null;
+    refreshFollowMeta();
     message.success(`已设提醒：${nextMoment.format('MM-DD')} 跟进（到期自动出现在「到期需跟进」）`);
   } finally {
     remindSaving.value = false;
@@ -1068,7 +1488,8 @@ async function onColumnDrop(targetStage: number) {
   draggingId.value = null;
   dragOverStage.value = null;
   if (!cid) return;
-  const targetCard = allCustomers.value.find((c) => c.id === cid);
+  // 只允许拖动当前已加载的卡片（看板当前列 / 列表当前页）
+  const targetCard = findLoadedRawRow(cid);
   if (!targetCard) return;
   const currentSt = getStageMeta(targetCard.stage, targetCard.dealStatus).value;
   if (currentSt === targetStage && !parseDealBoard(targetCard.remark).archived) {
@@ -1083,7 +1504,7 @@ async function applyStageChange(
   promptOrderWhenWon = false,
 ) {
   const prevStage = row.stage;
-  const src = allCustomers.value.find((c: any) => c.id === row.id);
+  const src = findLoadedRawRow(row.id);
   row.stage = nextStage;
   if (src) src.stage = nextStage;
   if (justMovedTimer) clearTimeout(justMovedTimer);
@@ -1114,8 +1535,15 @@ async function applyStageChange(
                   message.destroy(toastKey);
                   row.stage = prevStage;
                   if (src) src.stage = prevStage;
-                  await updateCustomerStage(row.id, prevStage);
-                  message.info(`已撤销，恢复「${row.name}」至上一阶段`);
+                  try {
+                    await updateCustomerStage(row.id, prevStage);
+                    message.info(`已撤销，恢复「${row.name}」至上一阶段`);
+                    // 刷新源 / 目标阶段列与统计，保证看板卡片回到原列
+                    await refreshAfterStageChange(nextStage, prevStage);
+                  } catch {
+                    // 撤销失败：按服务端最新状态刷新，避免界面与数据不一致
+                    await refreshAfterStageChange(nextStage, nextStage);
+                  }
                 },
               },
               '撤销',
@@ -1138,6 +1566,8 @@ async function applyStageChange(
         },
       });
     }
+    // 刷新源 / 目标阶段列与统计（列表视图刷新当前页）
+    await refreshAfterStageChange(prevStage, nextStage);
   } catch {
     row.stage = prevStage;
     if (src) src.stage = prevStage;
@@ -1147,7 +1577,7 @@ async function applyStageChange(
 /** 一键恢复已暂缓客户到正常跟进管道 */
 async function handleRestoreArchived(row: any) {
   await saveCustomerDealBoard(row, { archived: false, lostReason: '' });
-  const src = allCustomers.value.find((c: any) => c.id === row.id);
+  const src = findLoadedRawRow(row.id);
   if (src) src.remark = row.remark;
   message.success(`已恢复「${row.name}」到正常跟进管道`);
   await loadPipeline();
@@ -1156,11 +1586,13 @@ async function handleRestoreArchived(row: any) {
 async function onInlineStar(row: any) {
   const next = !row.starred;
   row.starred = next;
-  // 列表是 computed 生成的普通对象，直接改它不会触发渲染；同步改源数据才会立即刷新
-  const src = allCustomers.value.find((c: any) => c.id === row.id);
+  // 列表/看板卡片是派生对象，同步改原始行才会立即反映到派生数据
+  const src = findLoadedRawRow(row.id);
   if (src) (src as any).starred = next;
   try {
     await toggleCustomerStarred(row.id, next);
+    // 星标影响顶部星标计数与「星标优先」排序：刷新统计与当前列表 / 看板列
+    void loadPipeline();
   } catch {
     row.starred = !next;
     if (src) (src as any).starred = !next;
@@ -1255,14 +1687,24 @@ async function handleCreateCustomer() {
     message.warning('电话 / WhatsApp 格式不正确');
     return;
   }
-  const duplicates = findDuplicateCustomers(allCustomers.value, {
-    name,
-    companyName: company,
-    email,
-    whatsapp: phone,
-  });
-  if (duplicates.length) {
-    const names = duplicates.map((c: any) => `「${c.name}」`).join('、');
+  // 服务端全库查重（不再依赖前端已加载的列表）：返回最多 3 条可能重复的既有客户
+  let duplicates: any[] = [];
+  try {
+    const res: any = await checkCustomerDuplicate({
+      name: name || undefined,
+      companyName: company || undefined,
+      email: email || undefined,
+      whatsapp: phone || undefined,
+    });
+    duplicates = Array.isArray(res) ? res : [];
+  } catch {
+    // 查重服务异常不阻断建档：明确提示用户自行确认未重复
+    message.warning('查重服务暂不可用，已跳过重复校验；保存前请确认未重复建档');
+  }
+  if (duplicates.length > 0) {
+    const names = duplicates
+      .map((c: any) => `「${c?.name || c?.companyName || `#${c?.id ?? '?'}`}」`)
+      .join('、');
     message.error(
       `客户列表里已有${names}，与本次填写的姓名、公司、邮箱或号码重复，请勿重复建档`,
     );
@@ -1416,7 +1858,8 @@ function confirmBatchResearch() {
 }
 
 async function handleBatchResearch() {
-  const targets = allCustomers.value.filter((c) =>
+  // 勾选只来自列表当前页，批量背调也只从当前页已加载行里取目标
+  const targets = tableCustomers.value.filter((c) =>
     selectedIds.value.includes(c.id),
   );
   if (!targets.length) return;
@@ -1435,6 +1878,8 @@ async function handleBatchResearch() {
     }
   }
   selectedIds.value = [];
+  // 背调为后台异步任务：刷新当前页背调状态与统计
+  void loadPipeline();
   if (failed > 0) {
     message.warning(`已为 ${count} 位客户启动 AI 背调，${failed} 位启动失败`);
   } else {
@@ -1537,31 +1982,15 @@ function openFailureCustomer(f: CrmCustomerImportFailure) {
 }
 
 async function handleExportCustomers() {
-  if (activeStage.value === 'archived') {
-    message.info('已暂缓筛选将按常规条件导出（如需仅导出已暂缓客户请先在表格查看）');
+  // 导出与当前列表同口径：当前已生效的筛选 + keywordApplied（不带未防抖的输入）；
+  // 普通视图 archived=false、已暂缓视图 archived=true，选中具体阶段时带 stage。
+  try {
+    const data = await exportCustomer(buildExportQuery());
+    downloadFileFromBlobPart({ fileName: '客户列表.xlsx', source: data });
+  } catch {
+    // 行级失败提示由全局请求拦截器负责；这里只兜住下载异常，避免静默失败
+    message.error('导出失败，请稍后重试');
   }
-  const sceneType =
-    sceneScope.value === 'mine' ? 1 : sceneScope.value === 'sub' ? 3 : undefined;
-  const data = await exportCustomer({
-    sceneType,
-    stage: typeof activeStage.value === 'number' ? activeStage.value : undefined,
-    countryCodes: filterCountries.value.length ? filterCountries.value : undefined,
-    demandProduct: filterProduct.value.trim() || undefined,
-    ownerUserId: filterOwnerId.value,
-    source: filterSource.value,
-    formSource: filterFormSource.value.trim() || undefined,
-    level: filterLevel.value,
-    createTime:
-      filterDateRange.value?.[0] && filterDateRange.value?.[1]
-        ? [`${filterDateRange.value[0]} 00:00:00`, `${filterDateRange.value[1]} 23:59:59`]
-        : undefined,
-    name: keyword.value.trim() || undefined,
-    starred: quickChip.value === 'starred' ? true : undefined,
-    contactStatus: quickChip.value === 'due' ? 1 : undefined,
-    tagId: filterTagId.value,
-    natureId: filterNatureId.value,
-  });
-  downloadFileFromBlobPart({ fileName: '客户列表.xlsx', source: data });
 }
 
 /** 下载导入模板同样是 Blob，必须自己落盘 */
@@ -1757,6 +2186,7 @@ async function saveRemarkEdit(record: any) {
       buildSafeCustomerPayload(record, { remark: next }) as any,
     );
     record.remark = next;
+    syncLoadedRowPatch(record.id, { remark: next });
     remarkEditId.value = undefined;
     message.success('备注已保存');
     // 编辑后同步更新客户详情中的备注
@@ -1806,19 +2236,19 @@ watch(
 );
 
 watch(sceneScope, (sc) => {
-  tablePage.value = 1;
-  selectedIds.value = [];
+  // 「我的客户」下不保留别人的负责人筛选；无全公司权限时也不强切范围
   if (sc === 'mine' && filterOwnerId.value && filterOwnerId.value !== myUserId.value) {
     filterOwnerId.value = undefined;
   }
-  void loadPipeline();
 });
 
-// 搜索/阶段/快捷筛选/负责人/标签变化时，回到第 1 页并清空勾选：
-// 否则批量操作会作用到已经被筛掉、当前看不见的客户。
+// 搜索（防抖生效后）/ 阶段 / 快捷筛选 / 负责人 / 标签 / 范围变化时：
+// 回到列表第 1 页、清空勾选，并重新向后端取统计 + 当前视图（列表当前页 / 看板可见列）。
+// 否则批量操作会作用到已经被筛掉、当前看不见的客户，分页也会停在旧筛选的页码上。
 watch(
   () => [
-    keyword.value,
+    sceneScope.value,
+    keywordApplied.value,
     activeStage.value,
     quickChip.value,
     filterCountries.value.join(','),
@@ -1834,6 +2264,7 @@ watch(
   () => {
     tablePage.value = 1;
     selectedIds.value = [];
+    if (!isSalesmind.value) void loadPipeline();
   },
 );
 
@@ -1892,7 +2323,8 @@ onDeactivated(() => {
 });
 
 watch(isSalesmind, (sm) => {
-  if (!sm && allCustomers.value.length === 0) {
+  // 从「CRM 智枢」切回工作台：尚无任何已加载数据时补拉统计 / 列表
+  if (!sm && !hasAnyCustomer.value && stats.value === null) {
     lastPipelineRefreshAt = Date.now();
     void loadPipeline();
     void loadTriageBadge();
@@ -2041,7 +2473,7 @@ onBeforeUnmount(() => {
     <template v-if="mainTab === 'pipeline'">
       <!-- 方案一：今日 3 步行动导览条（让外贸业务员一进来就知道先干嘛、功能多实用，可一键收起） -->
       <section
-        v-if="!guideCollapsed && allCustomers.length > 0"
+        v-if="!guideCollapsed && hasAnyCustomer"
         class="wb-guide-strip"
       >
         <div class="wb-guide-cards">
@@ -2127,13 +2559,13 @@ onBeforeUnmount(() => {
           type="button"
           class="wb-stage-pill"
           :class="{ on: activeStage === null }"
-          :title="`共 ${activePool.length} 位跟进中客户（当前范围全部客户，不随搜索/阶段筛选变化）`"
+          :title="`共 ${activePoolCount} 位跟进中客户（跟随当前搜索/筛选，不随当前选中阶段变化）`"
           @click="activeStage = null"
         >
           <span class="wb-stage-bar" style="background: #0071e3" />
           <div class="flex items-center justify-between gap-2">
             <span class="wb-stage-name">全部跟进中</span>
-            <span class="wb-stage-num">{{ activePool.length }}</span>
+            <span class="wb-stage-num">{{ activePoolCount }}</span>
           </div>
           <div v-if="totalActiveUsd > 0" class="wb-stage-usd">
             {{ formatDealMoney(totalActiveUsd, 'USD') }}
@@ -2146,7 +2578,7 @@ onBeforeUnmount(() => {
           type="button"
           class="wb-stage-pill"
           :class="{ on: activeStage === st.value }"
-          :title="`${st.label}：${st.count} 个（当前范围全部客户，不随搜索/阶段筛选变化）`"
+          :title="`${st.label}：${st.count} 个（跟随当前搜索/筛选，不随当前选中阶段变化）`"
           :style="
             activeStage === st.value
               ? { borderColor: st.color, background: st.bg }
@@ -2161,7 +2593,7 @@ onBeforeUnmount(() => {
           <div class="wb-stage-meter">
             <i
               :style="{
-                width: `${activePool.length ? Math.round((st.count / activePool.length) * 100) : 0}%`,
+                width: `${activePoolCount ? Math.round((st.count / activePoolCount) * 100) : 0}%`,
                 background: st.color,
               }"
             />
@@ -2175,8 +2607,8 @@ onBeforeUnmount(() => {
           type="button"
           class="wb-stage-pill wb-stage-pill--archived"
           :class="{ on: activeStage === 'archived' }"
-          :title="`已暂缓 ${archivedPool.length} 位（当前范围全部客户，不随搜索/阶段筛选变化）`"
-          @click="activeStage = activeStage === 'archived' ? null : 'archived'"
+          :title="`已暂缓 ${archivedPoolCount} 位（跟随当前搜索/筛选，不随当前选中阶段变化）`"
+          @click="toggleArchivedStage"
         >
           <span class="wb-stage-bar" style="background: #8e8e93" />
           <div class="flex items-center justify-between gap-1.5">
@@ -2184,33 +2616,34 @@ onBeforeUnmount(() => {
               <IconifyIcon icon="lucide:pause-circle" class="size-3.5 text-[#636366]" />
               <span>已暂缓</span>
             </span>
-            <span class="wb-stage-num">{{ archivedPool.length }}</span>
+            <span class="wb-stage-num">{{ archivedPoolCount }}</span>
           </div>
         </button>
       </section>
 
-      <!-- F2：超过 400 条上限时显式告知用户，避免统计与搜索静默失真 -->
+      <!-- 统计加载失败时显式提示并支持重试；列表仍可独立使用 -->
       <div
-        v-if="pipelineTotal > allCustomers.length"
+        v-if="statsError"
         class="flex items-center justify-between gap-2 rounded-xl border border-[#FF9500]/30 bg-[#FFF8EB] px-3 py-1.5 text-[12px] text-[#9A4400]"
       >
         <span class="inline-flex items-center gap-1.5">
           <IconifyIcon icon="lucide:alert-triangle" class="size-3.5 shrink-0" />
-          <span>
-            当前范围共 <b>{{ pipelineTotal }}</b> 位客户，工作台已加载最近 <b>{{ allCustomers.length }}</b> 位；如需全量检索请缩小归属范围或导出列表查看。
-          </span>
+          <span>客户统计加载失败，阶段计数与金额暂不可用。</span>
         </span>
+        <button
+          type="button"
+          class="shrink-0 cursor-pointer border-none bg-transparent p-0 text-[12px] font-semibold text-[#0071E3] hover:underline"
+          @click="loadStats"
+        >
+          重试
+        </button>
       </div>
 
       <!-- 筛选栏：只保留最直白、人人都知道在哪标记的 2 个快捷筛选项 -->
       <section class="wb-filter-bar">
         <div class="wb-scope-seg">
           <button
-            v-for="sc in [
-              { k: 'mine', l: '我的客户' },
-              { k: 'sub', l: '下属团队' },
-              { k: 'all', l: '全公司客户' },
-            ]"
+            v-for="sc in scopeButtons"
             :key="sc.k"
             type="button"
             class="wb-scope-btn"
@@ -2222,7 +2655,7 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="flex flex-wrap items-center gap-1.5">
-          <Tooltip title="点击客户旁边的星标即可加入星标重点；数字为当前范围全部客户统计">
+          <Tooltip title="点击客户旁边的星标即可加入星标重点；数字随当前搜索/筛选统计，不随当前选中阶段变化">
             <button
               type="button"
               class="wb-chip"
@@ -2235,7 +2668,7 @@ onBeforeUnmount(() => {
             </button>
           </Tooltip>
 
-          <Tooltip title="在客户卡片或详情里点了「设跟进提醒」且今天到期/已逾期的客户会自动汇总到这里；数字为当前范围全部客户统计">
+          <Tooltip title="在客户卡片或详情里点了「设跟进提醒」且今天到期/已逾期的客户会自动汇总到这里；数字随当前搜索/筛选统计，不随当前选中阶段变化">
             <button
               type="button"
               class="wb-chip"
@@ -2265,6 +2698,7 @@ onBeforeUnmount(() => {
             allow-clear
             placeholder="搜索客户、公司、产品… ( / )"
             class="!w-52 shrink-0"
+            @press-enter="applyKeywordNow"
           >
             <template #prefix>
               <IconifyIcon icon="lucide:search" class="size-3.5 text-[#86868B]" />
@@ -2537,7 +2971,7 @@ onBeforeUnmount(() => {
 
       <!-- 新手零客户引导态 -->
       <div
-        v-if="!loading && allCustomers.length === 0 && !keyword"
+        v-if="!loading && !hasAnyCustomer && !keyword"
         class="wb-onboarding"
       >
         <div class="wb-ob-head">
@@ -2603,12 +3037,12 @@ onBeforeUnmount(() => {
 
       <!-- ========== 视图 1：极简直观 6 列看板视图 ========== -->
       <Spin
-        v-else-if="viewMode === 'kanban' && activeStage !== 'archived'"
+        v-else-if="isKanbanActive"
         :spinning="loading"
         wrapper-class-name="wb-kanban-spin"
       >
         <div
-          v-if="filteredCustomers.length === 0"
+          v-if="!loading && kanbanTotalCards === 0"
           class="wb-kanban-empty"
         >
           <Empty
@@ -2624,7 +3058,11 @@ onBeforeUnmount(() => {
             清空筛选
           </button>
         </div>
-        <div v-else class="wb-kanban">
+        <div
+          v-else
+          class="wb-kanban"
+          :class="{ 'wb-kanban--single': typeof activeStage === 'number' }"
+        >
           <div
             v-for="col in kanbanColumns"
             :key="col.value"
@@ -2648,7 +3086,7 @@ onBeforeUnmount(() => {
                 <span class="text-[13px] font-bold text-[#1D1D1F]">
                   {{ col.label }}
                 </span>
-                <span class="wb-col-count">{{ col.cards.length }}</span>
+                <span class="wb-col-count">{{ col.total }}</span>
               </div>
               <span
                 v-if="col.usd > 0"
@@ -2660,7 +3098,7 @@ onBeforeUnmount(() => {
 
             <div class="wb-col-body">
               <div v-if="col.cards.length === 0" class="wb-col-empty">
-                拖拽客户卡片到此列
+                {{ col.loading ? '加载中…' : '拖拽客户卡片到此列' }}
               </div>
 
               <article
@@ -2969,6 +3407,36 @@ onBeforeUnmount(() => {
                   </Popover>
                 </div>
               </article>
+
+              <!-- 本列加载失败：保留已加载卡片，可重试 -->
+              <div
+                v-if="col.error && !col.loading"
+                class="flex justify-center"
+              >
+                <button
+                  type="button"
+                  class="wb-ghost-btn !h-7 !text-[11.5px]"
+                  @click="loadKanbanColumn(col.value)"
+                >
+                  加载失败，点击重试
+                </button>
+              </div>
+
+              <!-- 本列独立分页：加载更多（按每列自己的页码向后端追加） -->
+              <div v-if="col.hasMore" class="flex justify-center">
+                <button
+                  type="button"
+                  class="wb-ghost-btn !h-7 !text-[11.5px]"
+                  :disabled="col.loading"
+                  @click="loadMoreKanban(col.value)"
+                >
+                  {{
+                    col.loading
+                      ? '加载中…'
+                      : `加载更多（已加载 ${col.loaded} / ${col.total}）`
+                  }}
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -3004,7 +3472,7 @@ onBeforeUnmount(() => {
         <Spin :spinning="loading">
           <Table
             :columns="tableColumns"
-            :data-source="filteredCustomers"
+            :data-source="tableCustomers"
             :row-key="(r: any) => r.id"
             :scroll="{ x: tableScrollX }"
             :row-selection="{
@@ -3014,15 +3482,8 @@ onBeforeUnmount(() => {
                 selectedIds = keys.map(Number);
               },
             }"
-            :pagination="{
-              current: tablePage,
-              pageSize: 20,
-              total: filteredCustomers.length,
-              showSizeChanger: false,
-              onChange: (p: number) => {
-                tablePage = p;
-              },
-            }"
+            :pagination="tablePagination"
+            @change="handleTableChange"
             :custom-row="
               (record: any) => ({
                 onClick: (event: MouseEvent) => {
@@ -3581,13 +4042,13 @@ onBeforeUnmount(() => {
       :natures="natures"
       :position-label="
         activeIndexInList >= 0
-          ? `${activeIndexInList + 1} / ${filteredCustomers.length}`
+          ? `${activeIndexInList + 1} / ${drawerCustomers.length}`
           : ''
       "
       :has-prev="activeIndexInList > 0"
       :has-next="
         activeIndexInList >= 0 &&
-        activeIndexInList < filteredCustomers.length - 1
+        activeIndexInList < drawerCustomers.length - 1
       "
       @prev="stepDrawer(-1)"
       @next="stepDrawer(1)"
@@ -4525,6 +4986,11 @@ onBeforeUnmount(() => {
   min-height: 520px;
   padding-bottom: 8px;
   overflow-x: auto;
+}
+
+/* 选中具体阶段时只展示该阶段列，单列占满整行 */
+.wb-kanban--single {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .wb-col {

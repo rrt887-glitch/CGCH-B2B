@@ -10,6 +10,8 @@ import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.*;
 
+import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 
 /**
@@ -184,5 +186,28 @@ public class CrmCustomerDO extends BaseDO {
      * 客户阶段，对应字典 crm_customer_stage（新询盘、明确需求、报价、样品、升单跟进、成交、复购，可在字典里调整）
      */
     private Integer stage;
+
+    // ========== 商务黑板派生列（由 remark 的 [商务黑板] 解析回填，供列表过滤/统计/排序） ==========
+
+    /**
+     * 是否已暂缓归档。对应 remark 中 [商务黑板] 的「归档」字段
+     */
+    private Boolean archived;
+    /**
+     * 暂缓原因。对应 [商务黑板] 的「归档:暂缓(原因)」或「原因:xxx」
+     */
+    private String archivedReason;
+    /**
+     * 同日已免提醒日期。对应 [商务黑板] 的「免提醒:YYYY-MM-DD」
+     */
+    private LocalDate remindClearedDate;
+    /**
+     * 预估成交金额。对应 [商务黑板] 的「预估」/「金额」字段
+     */
+    private BigDecimal dealAmount;
+    /**
+     * 预估成交币种（USD/EUR/GBP/CNY）。对应 [商务黑板] 的「币种」字段或「预估:USD 123」
+     */
+    private String dealCurrency;
 
 }

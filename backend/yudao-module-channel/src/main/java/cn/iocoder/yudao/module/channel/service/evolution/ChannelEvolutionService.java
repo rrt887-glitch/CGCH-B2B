@@ -1597,6 +1597,16 @@ public class ChannelEvolutionService {
 
     // ==================== 发送与媒体 ====================
 
+    /**
+     * 查询号码是否已注册 WhatsApp（仅扫码接入的 Evolution 账号可查）。
+     * 返回 true 已注册、false 未注册、null 无法确定（缺项 / 非布尔 / 畸形）；
+     * HTTP 错误、超时等抛 {@link WaGraphClient.WaApiException}，由调用方按「暂时无法验证」降级处理。
+     */
+    public Boolean checkNumber(ChannelWaAccountDO a, String digits) {
+        requireEnabled();
+        return EvolutionClient.checkNumber(cfg(), a.getPhoneNumberId(), digits);
+    }
+
     public String sendText(ChannelWaAccountDO a, String to, String text) {
         requireEnabled();
         return EvolutionClient.sendText(cfg(), a.getPhoneNumberId(), to, text);

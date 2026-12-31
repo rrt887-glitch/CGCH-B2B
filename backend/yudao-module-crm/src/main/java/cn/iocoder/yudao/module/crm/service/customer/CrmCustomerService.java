@@ -62,6 +62,25 @@ public interface CrmCustomerService {
     java.util.Map<Integer, Long> getStageStats(Long userId, String keyword);
 
     /**
+     * 客户工作台 - 管道统计（scope / filtered / facets / scopeOptions）
+     *
+     * @param reqVO  复用分页查询的筛选字段（pageNo/pageSize/stage/archived 忽略）
+     * @param userId 当前登录用户编号
+     * @return 统计结果
+     */
+    CrmCustomerPipelineStatsRespVO getPipelineStats(CrmCustomerPageReqVO reqVO, Long userId);
+
+    /**
+     * 客户查重提示：在当前登录用户可见范围（与 /page 相同权限、非公海、sceneType 不传）内匹配，
+     * 最多返回 3 条，只做提示不阻断保存。
+     *
+     * @param reqVO  查重条件
+     * @param userId 当前登录用户编号
+     * @return 命中的客户列表（最多 3 条）
+     */
+    List<CrmCustomerDO> checkDuplicateCustomers(CrmCustomerDuplicateCheckReqVO reqVO, Long userId);
+
+    /**
      * 更新客户相关的跟进信息
      *
      * @param id                 编号

@@ -1853,6 +1853,44 @@ jobs:
           call('POST', '/crm/follow-up-record/create', {'bizType': 2, 'bizId': cid, 'type': 5, 'content': 'Minimal follow-up', 'nextTime': now_ms(3)})
           frm = call('GET', f'/crm/follow-up-record/page?pageNo=1&pageSize=10&bizType=2&bizId={cid}')
           assert frm['list'][0]['content'] == 'Minimal follow-up' and frm['list'][0]['contacts'] == [] and frm['total'] >= 3, frm['list'][:1]
+          # 客户工作台：服务端分页/统计/关键词/暂缓/到期/免提醒/金额/查重（不再依赖前端只拉 400 条）
+          pcs = call('POST', '/crm/customer/create', {
+              'name': 'PipelineBuyer CI', 'companyName': 'PipelineBuyer CI', 'ownerUserId': 1,
+              'email': 'pipeline.buyer@example.com', 'whatsapp': '+86 139 0000 1111', 'countryCode': 'US',
+              'level': 1, 'source': 1, 'remark': '[商务黑板] 预估:USD 1234.5 | 产品:测试产品 | 归档:暂缓(测试暂缓)'})
+          arch = call('GET', '/crm/customer/page?pageNo=1&pageSize=100&archived=true&keyword=PipelineBuyer')
+          assert [x['id'] for x in arch['list']] == [pcs] and arch['total'] == 1, arch
+          assert call('GET', '/crm/customer/page?pageNo=1&pageSize=100&archived=false&keyword=PipelineBuyer')['total'] == 0
+          ps0 = call('GET', '/crm/customer/pipeline-stats?keyword=PipelineBuyer')
+          assert ps0['filtered']['total'] == 1 and ps0['filtered']['archivedTotal'] == 1 and ps0['filtered']['activeTotal'] == 0, ps0
+          assert isinstance(ps0.get('scopeOptions'), dict) and isinstance(ps0['scopeOptions'].get('all'), bool) and isinstance(ps0['scopeOptions'].get('sub'), bool), ps0
+          assert ps0['scope']['total'] == ps0['scope']['activeTotal'] + ps0['scope']['archivedTotal']
+          assert sum(ps0['scope']['stages'].values()) == ps0['scope']['activeTotal']
+          # 未暂缓 + 预估金额：更新黑板并写一条今天的跟进（把 contactNextTime 设为今天）
+          call('PUT', '/crm/customer/update', {'id': pcs, 'name': 'PipelineBuyer CI', 'ownerUserId': 1,
+              'email': 'pipeline.buyer@example.com', 'whatsapp': '+86 139 0000 1111', 'countryCode': 'US',
+              'level': 1, 'source': 1, 'remark': '[商务黑板] 预估:USD 1234.5 | 产品:测试产品'})
+          call('POST', '/crm/follow-up-record/create', {'bizType': 2, 'bizId': pcs, 'type': 5, 'content': 'Pipeline due today',
+              'nextTime': now_ms(0) + 60000, 'businessIds': [], 'contactIds': [], 'picUrls': [], 'fileUrls': []})
+          ps1 = call('GET', '/crm/customer/pipeline-stats?keyword=PipelineBuyer')
+          assert ps1['filtered']['activeTotal'] == 1 and ps1['filtered']['archivedTotal'] == 0 and ps1['filtered']['total'] == 1, ps1
+          assert ps1['filtered']['chips']['due'] >= 1 and ps1['filtered']['chips']['starred'] == 0, ps1
+          assert ps1['filtered']['stages'].get('1') == 1 and ps1['filtered']['amountsTotal'].get('USD') == 1234.5, ps1
+          assert ps1['filtered']['amountsByStage'].get('1', {}).get('USD') == 1234.5, ps1
+          due = call('GET', '/crm/customer/page?pageNo=1&pageSize=100&archived=false&followDue=true&keyword=PipelineBuyer')
+          assert [x['id'] for x in due['list']] == [pcs], due
+          # 同日免提醒：due 不再计入，followDue 不再返回；关键词/查重仍命中历史客户
+          call('PUT', '/crm/customer/update', {'id': pcs, 'name': 'PipelineBuyer CI', 'ownerUserId': 1,
+              'email': 'pipeline.buyer@example.com', 'whatsapp': '+86 139 0000 1111', 'countryCode': 'US',
+              'level': 1, 'source': 1, 'remark': f'[商务黑板] 预估:USD 1234.5 | 产品:测试产品 | 免提醒:{_dt.date.today().isoformat()}'})
+          ps2 = call('GET', '/crm/customer/pipeline-stats?keyword=PipelineBuyer')
+          assert ps2['filtered']['chips']['due'] == 0, ps2
+          assert call('GET', '/crm/customer/page?pageNo=1&pageSize=100&archived=false&followDue=true&keyword=PipelineBuyer')['total'] == 0
+          dups = call('POST', '/crm/customer/check-duplicate', {'email': 'PIPELINE.BUYER@example.com', 'whatsapp': '+86 139 0000 1111'})
+          assert any(x['id'] == pcs for x in dups), dups
+          assert call('POST', '/crm/customer/check-duplicate', {'email': 'pipeline.buyer@example.com', 'excludeId': pcs}) == []
+          call('DELETE', f'/crm/customer/delete?id={pcs}')
+          print('客户工作台：服务端分页/关键词/暂缓/到期/免提醒/金额统计/查重（不受 400 条限制）')
           # 线索转客户：公司名、国家、官网、WhatsApp 一并带过去
           tl = call('POST', '/crm/clue/create', {'name': 'Transform Lead', 'ownerUserId': 1, 'companyName': 'Transform Co Ltd', 'countryCode': 'DE',
                      'website': 'https://transform.example', 'whatsapp': '+4915100000777', 'source': 1, 'remark': 'from expo'})
@@ -2469,6 +2507,31 @@ jobs:
           # 扫码号码可以主动给新号码发消息；没有消息模板
           call('POST', '/channel/wa/message/send', {'accountId': ea['id'], 'to': '+1 555 0177', 'text': 'Hello from CGCH'})
           assert evo()['sent'][-1]['number'] == '15550177', evo()['sent'][-1]
+          # WhatsApp 号码注册预检：扫码账号可查；未注册/无法验证拦截新建会话与首次发送、不误判、不建空会话；官方账号返回 unsupported
+          v_reg = call('POST', '/channel/wa/number/verify', {'accountId': ea['id'], 'phone': '+86 139 0000 9003'})
+          assert v_reg['status'] == 'registered' and v_reg['normalizedPhone'] == '+8613900009003', v_reg
+          evo_state(s1['session'], unregistered=['8613900009002'], waCheckFail=False)
+          v_un = call('POST', '/channel/wa/number/verify', {'accountId': ea['id'], 'phone': '+86 139 0000 9002'})
+          assert v_un['status'] == 'unregistered' and v_un['normalizedPhone'] == '+8613900009002', v_un
+          sent_before_un = len(evo()['sent'])
+          bad_create = call('POST', '/channel/wa/conversation/create', {'accountId': ea['id'], 'to': '+86 139 0000 9002'}, ok=False)
+          assert bad_create['code'] == 1030002020, bad_create
+          bad_send = call('POST', '/channel/wa/message/send', {'accountId': ea['id'], 'to': '+86 139 0000 9002', 'text': 'Should block'}, ok=False)
+          assert bad_send['code'] == 1030002020, bad_send
+          assert len(evo()['sent']) == sent_before_un, '未注册号码不应实际发出'
+          assert call('GET', '/channel/wa/conversation/page?pageNo=1&pageSize=100&keyword=8613900009002')['total'] == 0, '未注册号码不应建空会话'
+          evo_state(s1['session'], unregistered=[], waCheckFail=True)
+          v_unk = call('POST', '/channel/wa/number/verify', {'accountId': ea['id'], 'phone': '+86 139 0000 9004'})
+          assert v_unk['status'] == 'unknown' and v_unk['reason'] == 'PROVIDER_ERROR', v_unk
+          bad_create2 = call('POST', '/channel/wa/conversation/create', {'accountId': ea['id'], 'to': '+86 139 0000 9004'}, ok=False)
+          assert bad_create2['code'] == 1030002021, bad_create2
+          evo_state(s1['session'], waCheckFail=False)
+          ex_conv = next(c for c in call('GET', '/channel/wa/conversation/page?pageNo=1&pageSize=100&keyword=15550177')['list'] if c['waId'] == '15550177')
+          v_ex = call('POST', '/channel/wa/number/verify', {'accountId': ea['id'], 'phone': '+1 555 0177'})
+          assert v_ex['status'] == 'existing' and v_ex['existingConversationId'] == ex_conv['id'], v_ex
+          v_off = call('POST', '/channel/wa/number/verify', {'accountId': aid, 'phone': '+49 151 0000 0001'})
+          assert v_off['status'] == 'unsupported' and v_off['reason'] == 'CLOUD_NO_PRECHECK', v_off
+          print('WhatsApp 号码注册预检：已注册放行；未注册/无法验证拦截新建与首次发送（不误判、不建空会话）；已有会话直接复用；官方账号返回 unsupported')
           assert call('GET', f"/channel/wa-account/templates?id={ea['id']}", ok=False)['code'] != 0
           # 手机上退出关联设备：显示已断开；重新扫码（二维码）沿用原账号与会话，旧实例删除
           assert evo_push(s1['session'], 'connection.update', {'instance': s1['session'], 'state': 'close', 'statusReason': 401}) == 200
@@ -3075,7 +3138,7 @@ jobs:
             for f in ctx/mysql/migrations/*.sql; do
               [ -f "$f" ] || continue
               case "$(basename "$f")" in
-                050-*|058-*|059-*|060-*|061-*|062-*|063-*|064-*|065-*|066-*|067-*|068-*|071-*|072-*|073-*|074-*) continue ;;
+                050-*|058-*|059-*|060-*|061-*|062-*|063-*|064-*|065-*|066-*|067-*|068-*|071-*|072-*|073-*|074-*|075-*) continue ;;
               esac
               echo "INSERT IGNORE INTO cgch_migration (name) VALUES ('$(basename "$f")');"
             done

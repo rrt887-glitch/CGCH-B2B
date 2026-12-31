@@ -1,17 +1,17 @@
 package cn.iocoder.yudao.module.crm.dal.mysql.customer;
 
 import cn.hutool.core.date.LocalDateTimeUtil;
-import cn.hutool.core.util.ObjUtil;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.mybatis.core.mapper.BaseMapperX;
 import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
 import cn.iocoder.yudao.framework.mybatis.core.query.MPJLambdaWrapperX;
 import cn.iocoder.yudao.module.crm.controller.admin.customer.vo.customer.CrmCustomerPageReqVO;
-import cn.iocoder.yudao.module.crm.dal.dataobject.clue.CrmClueDO;
 import cn.iocoder.yudao.module.crm.dal.dataobject.customer.CrmCustomerDO;
 import cn.iocoder.yudao.module.crm.dal.dataobject.customer.CrmCustomerPoolConfigDO;
 import cn.iocoder.yudao.module.crm.enums.common.CrmBizTypeEnum;
 import cn.iocoder.yudao.module.crm.enums.common.CrmSceneTypeEnum;
+import cn.iocoder.yudao.module.crm.service.customer.CrmCustomerQueryBuilder;
+import cn.iocoder.yudao.module.crm.service.customer.CrmDealBoardCodec;
 import cn.iocoder.yudao.module.crm.util.CrmPermissionUtils;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
@@ -19,7 +19,6 @@ import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Update;
 import org.springframework.lang.Nullable;
-import org.springframework.util.Assert;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -60,62 +59,30 @@ public interface CrmCustomerMapper extends BaseMapperX<CrmCustomerDO> {
     }
 
     default PageResult<CrmCustomerDO> selectPage(CrmCustomerPageReqVO pageReqVO, Long ownerUserId) {
-        MPJLambdaWrapperX<CrmCustomerDO> query = new MPJLambdaWrapperX<>();
-        // 拼接数据权限的查询条件
-        if (Boolean.TRUE.equals(pageReqVO.getPool())) {
-            query.isNull(CrmCustomerDO::getOwnerUserId);
-        } else {
-            query.isNotNull(CrmCustomerDO::getOwnerUserId);
-            CrmPermissionUtils.appendPermissionCondition(query, CrmBizTypeEnum.CRM_CUSTOMER.getType(),
-                    CrmCustomerDO::getId, ownerUserId, pageReqVO.getSceneType());
-            // 公海客户（无负责人）不属于「客户跟进」看板：否则管理员看板会把公海里的人和计数一起算进来，
-            // 认领后总数不变，看起来像"领了别人的客户"（CRM-01）
-            query.isNotNull(CrmCustomerDO::getOwnerUserId);
-        }
-        // 拼接自身的查询条件
-        query.selectAll(CrmCustomerDO.class);
-        // 名称搜索同时匹配客户名称和公司名称
-        if (cn.hutool.core.util.StrUtil.isNotBlank(pageReqVO.getName())) {
-            String kw = pageReqVO.getName().trim();
-            query.and(w -> w.like(CrmCustomerDO::getName, kw).or().like(CrmCustomerDO::getCompanyName, kw));
-        }
-        query.eqIfPresent(CrmCustomerDO::getMobile, pageReqVO.getMobile())
-                .eqIfPresent(CrmCustomerDO::getIndustryId, pageReqVO.getIndustryId())
-                .eqIfPresent(CrmCustomerDO::getLevel, pageReqVO.getLevel())
-                .eqIfPresent(CrmCustomerDO::getSource, pageReqVO.getSource())
-                .eqIfPresent(CrmCustomerDO::getFollowUpStatus, pageReqVO.getFollowUpStatus())
-                .eqIfPresent(CrmCustomerDO::getCountryCode, pageReqVO.getCountryCode())
-                .inIfPresent(CrmCustomerDO::getCountryCode, pageReqVO.getCountryCodes())
-                .eqIfPresent(CrmCustomerDO::getOwnerUserId, pageReqVO.getOwnerUserId())
-                .likeIfPresent(CrmCustomerDO::getDemandProduct, pageReqVO.getDemandProduct())
-                .likeIfPresent(CrmCustomerDO::getFormSource, pageReqVO.getFormSource())
-                .betweenIfPresent(CrmCustomerDO::getCreateTime, pageReqVO.getCreateTime())
-                .eqIfPresent(CrmCustomerDO::getGroupId, pageReqVO.getGroupId())
-                .eqIfPresent(CrmCustomerDO::getNatureId, pageReqVO.getNatureId())
-                .eqIfPresent(CrmCustomerDO::getAiHosted, pageReqVO.getAiHosted())
-                .eqIfPresent(CrmCustomerDO::getStarred, pageReqVO.getStarred())
-                .eqIfPresent(CrmCustomerDO::getStage, pageReqVO.getStage())
-                .betweenIfPresent(CrmCustomerDO::getContactLastTime, pageReqVO.getContactLastTime());
-        if (pageReqVO.getTagId() != null) {
-            query.apply("FIND_IN_SET({0}, t.tag_ids)", pageReqVO.getTagId());
-        }
+        // 条件构造统一收口到 CrmCustomerQueryBuilder，供 page / stats / export / duplicate 共用
+        return selectJoinPage(pageReqVO, CrmCustomerDO.class,
+                CrmCustomerQueryBuilder.buildPageQuery(pageReqVO, ownerUserId));
+    }
 
-        // backlog 查询
-        if (ObjUtil.isNotNull(pageReqVO.getContactStatus())) {
-            Assert.isNull(pageReqVO.getPool(), "pool 必须是 null");
-            LocalDateTime beginOfToday = LocalDateTimeUtil.beginOfDay(LocalDateTime.now());
-            LocalDateTime endOfToday = LocalDateTimeUtil.endOfDay(LocalDateTime.now());
-            if (pageReqVO.getContactStatus().equals(CrmCustomerPageReqVO.CONTACT_TODAY)) { // 今天需联系
-                query.between(CrmCustomerDO::getContactNextTime, beginOfToday, endOfToday);
-            } else if (pageReqVO.getContactStatus().equals(CrmCustomerPageReqVO.CONTACT_EXPIRED)) { // 已逾期
-                query.lt(CrmCustomerDO::getContactNextTime, beginOfToday);
-            } else if (pageReqVO.getContactStatus().equals(CrmCustomerPageReqVO.CONTACT_ALREADY)) { // 已联系
-                query.between(CrmCustomerDO::getContactLastTime, beginOfToday, endOfToday);
-            } else {
-                throw new IllegalArgumentException("未知联系状态：" + pageReqVO.getContactStatus());
-            }
+    /**
+     * 以 remark 的 [商务黑板] 为准，显式回写 5 个派生列（含 null / false 重置）。
+     * 不能依赖 updateById：MyBatis-Plus 默认忽略 null 字段，清空 remark 或字段消失时旧值会残留。
+     */
+    default void syncDealBoardColumns(Long id, String remark) {
+        if (id == null) {
+            return;
         }
-        return selectJoinPage(pageReqVO, CrmCustomerDO.class, query);
+        CrmDealBoardCodec.Board board = CrmDealBoardCodec.parse(remark);
+        update(null, new LambdaUpdateWrapper<CrmCustomerDO>()
+                .eq(CrmCustomerDO::getId, id)
+                .set(CrmCustomerDO::getArchived, board.archived())
+                .set(CrmCustomerDO::getArchivedReason, board.archivedReason())
+                .set(CrmCustomerDO::getRemindClearedDate, board.remindClearedDate())
+                .set(CrmCustomerDO::getDealAmount, board.dealAmount())
+                .set(CrmCustomerDO::getDealCurrency, board.dealCurrency())
+                // 生产表 update_time 带 ON UPDATE CURRENT_TIMESTAMP：显式赋回自身，避免启动回填/派生列同步把
+                // update_time 改写成当前时间（否则按更新时间排序会被整体打乱）
+                .setSql("update_time = update_time"));
     }
 
     default CrmCustomerDO selectByCustomerName(String name) {

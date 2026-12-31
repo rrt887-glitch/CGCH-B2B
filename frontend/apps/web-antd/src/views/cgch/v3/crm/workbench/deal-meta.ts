@@ -162,6 +162,21 @@ export function toUsdAmount(
   return Math.round(Number(amount) * rate);
 }
 
+/**
+ * 把后端按币种分组的金额（如 { USD: 123, CNY: 100 }）统一折算为 USD 汇总。
+ * 工作台阶段栏 / 预估总金额使用，与单卡片 toUsdAmount 同口径。
+ */
+export function sumAmountsToUsd(
+  amounts?: null | Record<string, number>,
+): number {
+  if (!amounts) return 0;
+  let total = 0;
+  for (const [currency, amount] of Object.entries(amounts)) {
+    total += toUsdAmount(Number(amount) || 0, currency);
+  }
+  return total;
+}
+
 /** AI 初筛报告（结论 + 分类 + 判断依据 + 跟进建议） */
 export interface ScreeningReport {
   category?: string;

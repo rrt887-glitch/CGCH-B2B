@@ -243,6 +243,9 @@ public class CrmCustomerDedupService {
         CrmCustomerDO patch = buildMergedMasterPatch(master, duplicates);
         if (patch != null) {
             customerMapper.updateById(patch);
+            // 合并后的 remark 可能新增/丢失黑板字段：以最终 remark 为准同步派生列（含 null / false 重置）
+            customerMapper.syncDealBoardColumns(masterId,
+                    patch.getRemark() != null ? patch.getRemark() : master.getRemark());
         }
 
         // 2. 迁移 CRM 模块全部关联外键到主客户

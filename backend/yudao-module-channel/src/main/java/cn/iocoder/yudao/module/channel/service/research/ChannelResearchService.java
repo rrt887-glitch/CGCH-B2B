@@ -1262,14 +1262,20 @@ public class ChannelResearchService {
             CrmCustomerDO c = crmCustomerMapper.selectById(r.getCustomerId());
             if (c != null) {
                 CrmCustomerDO u = new CrmCustomerDO().setId(c.getId());
+                String nextRemark = null;
                 if (StrUtil.isBlank(c.getCompanyName()) && company != null) { u.setCompanyName(company); changed.add("公司名称"); }
                 if (StrUtil.isBlank(c.getWebsite()) && r.getWebsite() != null) { u.setWebsite(r.getWebsite()); changed.add("官网"); }
                 if (StrUtil.isBlank(c.getCountryCode()) && country != null) { u.setCountryCode(country); changed.add("国家"); }
                 if (note != null && !StrUtil.contains(c.getRemark(), note)) {
-                    u.setRemark(StrUtil.maxLength(StrUtil.isBlank(c.getRemark()) ? note : c.getRemark() + "\n" + note, 1000));
+                    nextRemark = StrUtil.maxLength(StrUtil.isBlank(c.getRemark()) ? note : c.getRemark() + "\n" + note, 1000);
+                    u.setRemark(nextRemark);
                     changed.add("备注");
                 }
                 crmCustomerMapper.updateById(u);
+                if (nextRemark != null) {
+                    // 追加备注可能触发 1000 字截断而改变黑板尾部字段，显式同步派生列
+                    crmCustomerMapper.syncDealBoardColumns(c.getId(), nextRemark);
+                }
             }
         } else {
             CrmClueDO c = crmClueMapper.selectById(r.getClueId());

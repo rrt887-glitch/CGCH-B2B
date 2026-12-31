@@ -61,11 +61,109 @@ export namespace CrmCustomerApi {
   }
 }
 
+/** 客户工作台排序：priority = 逾期 / 今日到期 / 星标优先（与旧前端本地排序同口径） */
+export type CrmCustomerSort = 'createTimeDesc' | 'priority' | 'updateTimeDesc';
+
+/**
+ * 客户列表 / 工作台统计 / 导出共用的筛选参数（对齐后端 CrmCustomerPageReqVO）。
+ * 新增字段：keyword、archived、followDue、sort。
+ */
+export type CrmCustomerPageReqVO = {
+  pageNo?: number;
+  pageSize?: number;
+  sceneType?: number;
+  pool?: boolean;
+  name?: string;
+  mobile?: string;
+  level?: number;
+  source?: number;
+  followUpStatus?: boolean;
+  countryCode?: string;
+  countryCodes?: string[];
+  ownerUserId?: number;
+  demandProduct?: string;
+  formSource?: string;
+  createTime?: [string, string] | string[];
+  groupId?: number;
+  natureId?: number;
+  aiHosted?: boolean;
+  starred?: boolean;
+  stage?: number;
+  contactLastTime?: [string, string] | string[];
+  contactStatus?: number;
+  tagId?: number;
+  /** 关键词（姓名 / 公司 / 邮箱 / 号码 / 产品 / 备注等，由后端统一匹配） */
+  keyword?: string;
+  /** 是否已暂缓：工作台普通视图 false，已暂缓视图 true */
+  archived?: boolean;
+  /** 到期需跟进 */
+  followDue?: boolean;
+  /** 排序，默认 updateTimeDesc；priority 等价旧前端「逾期 / 今日到期 / 星标优先」 */
+  sort?: CrmCustomerSort;
+};
+
+/** 工作台统计块（scope = 仅权限 + 数据范围；filtered = 跟随当前搜索 / 筛选） */
+export interface CrmCustomerStatsBlock {
+  total: number;
+  activeTotal: number;
+  archivedTotal: number;
+  /** 未暂缓各阶段计数，key 为阶段值字符串（如 {"1":1051,"2":21}） */
+  stages: Record<string, number>;
+  /** 未暂缓中星标 / 到期计数 */
+  chips: { starred: number; due: number };
+  /** 各阶段按币种分组的金额（如 {"1":{"USD":123,"CNY":100}}） */
+  amountsByStage: Record<string, Record<string, number>>;
+  /** 全部未暂缓客户按币种分组的金额 */
+  amountsTotal: Record<string, number>;
+}
+
+/** 当前账号可用的数据范围（后端按权限返回） */
+export interface CrmCustomerScopeOptions {
+  all: boolean;
+  sub: boolean;
+}
+
+export interface CrmCustomerPipelineStats {
+  scope: CrmCustomerStatsBlock;
+  filtered: CrmCustomerStatsBlock;
+  facets: { formSources: string[] };
+  /** 当前账号可用的数据范围（后端按权限返回，前端据此显隐范围按钮） */
+  scopeOptions?: CrmCustomerScopeOptions;
+}
+
 /** 查询客户列表 */
 export function getCustomerPage(params: PageParam) {
   return requestClient.get<PageResult<CrmCustomerApi.Customer>>(
     '/crm/customer/page',
     { params },
+  );
+}
+
+/**
+ * 客户工作台统计：阶段栏计数 / 星标 / 到期 / 各阶段金额 / 表单来源候选。
+ * 入参为 page 的筛选参数（不含 pageNo / pageSize / stage / archived）。
+ */
+export function getCustomerPipelineStats(params: CrmCustomerPageReqVO = {}) {
+  return requestClient.get<CrmCustomerPipelineStats>(
+    '/crm/customer/pipeline-stats',
+    { params },
+  );
+}
+
+/** 新建 / 编辑客户前查重请求 */
+export interface CrmCustomerDuplicateCheckReqVO {
+  name?: string;
+  companyName?: string;
+  email?: string;
+  whatsapp?: string;
+  excludeId?: number;
+}
+
+/** 查重：返回最多 3 条可能重复的既有客户（后端全库查重） */
+export function checkCustomerDuplicate(data: CrmCustomerDuplicateCheckReqVO) {
+  return requestClient.post<CrmCustomerApi.Customer[]>(
+    '/crm/customer/check-duplicate',
+    data,
   );
 }
 

@@ -12,6 +12,7 @@ import {
   getBuyerLocalClock,
   parseDealBoard,
   serializeDealBoard,
+  sumAmountsToUsd,
   toUsdAmount,
 } from './deal-meta';
 
@@ -45,6 +46,10 @@ describe('CRM foreign-trade deal-meta engine', () => {
     expect(formatDealMoney(18500, 'USD')).toBe('$18,500');
     expect(formatDealMoney(1200.5, 'EUR')).toBe('€1,200.5');
     expect(toUsdAmount(10000, 'EUR')).toBeGreaterThan(10000);
+    // 后端 amountsByStage / amountsTotal 按币种分组，前端统一折算 USD 后汇总
+    expect(sumAmountsToUsd({ USD: 100, CNY: 1000, EUR: 50 })).toBe(294);
+    expect(sumAmountsToUsd({})).toBe(0);
+    expect(sumAmountsToUsd(undefined)).toBe(0);
   });
 
   it('computes country flags, local clocks, and corporate domains', () => {

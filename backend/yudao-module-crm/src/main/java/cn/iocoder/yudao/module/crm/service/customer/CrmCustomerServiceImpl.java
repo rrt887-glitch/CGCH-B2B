@@ -10,6 +10,7 @@ import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.common.util.collection.CollectionUtils;
 import cn.iocoder.yudao.framework.common.util.object.BeanUtils;
 import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
+import cn.iocoder.yudao.framework.mybatis.core.query.MPJLambdaWrapperX;
 import cn.iocoder.yudao.module.crm.controller.admin.business.vo.business.CrmBusinessTransferReqVO;
 import cn.iocoder.yudao.module.crm.controller.admin.contact.vo.CrmContactTransferReqVO;
 import cn.iocoder.yudao.module.crm.controller.admin.contract.vo.contract.CrmContractTransferReqVO;
@@ -47,6 +48,9 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.validation.annotation.Validated;
 
 import java.time.LocalDateTime;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.LocalDate;
 import java.util.*;
 
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
@@ -153,8 +157,11 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
     }
 
     private static CrmCustomerDO initCustomer(Object customer, Long ownerUserId) {
-        return BeanUtils.toBean(customer, CrmCustomerDO.class).setOwnerUserId(ownerUserId)
+        CrmCustomerDO customerDO = BeanUtils.toBean(customer, CrmCustomerDO.class).setOwnerUserId(ownerUserId)
                 .setOwnerTime(LocalDateTime.now());
+        // 新建（手动新建 / 线索转客户 / 导入 / 进线自动建档）统一从 remark 的 [商务黑板] 同步派生列
+        CrmDealBoardCodec.applyTo(customerDO);
+        return customerDO;
     }
 
     @Override
@@ -191,6 +198,10 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
             }
         }
         customerMapper.updateById(updateObj);
+        // 同步 remark 派生列：即使本次没传 remark，也按最终生效的 remark 校准；
+        // 清空 remark 或黑板字段消失时显式把旧列重置为 false / null（updateById 会忽略 null）
+        String effectiveRemark = updateReqVO.getRemark() != null ? updateReqVO.getRemark() : oldCustomer.getRemark();
+        customerMapper.syncDealBoardColumns(updateReqVO.getId(), effectiveRemark);
         if (oldCustomer.getContactNextTime() != null && updateReqVO.getContactNextTime() == null) {
             customerMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<CrmCustomerDO>()
                     .eq(CrmCustomerDO::getId, updateReqVO.getId())
@@ -277,6 +288,161 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
             out.put(st == null ? 0 : ((Number) st).intValue(), cnt == null ? 0L : ((Number) cnt).longValue());
         }
         return out;
+    }
+
+    // ==================== 客户工作台：管道统计 / 查重提示 ====================
+
+    @Override
+    public CrmCustomerPipelineStatsRespVO getPipelineStats(CrmCustomerPageReqVO reqVO, Long userId) {
+        CrmCustomerPageReqVO req = reqVO == null ? new CrmCustomerPageReqVO() : reqVO;
+        LocalDate today = LocalDate.now();
+
+        // 1. scope：仅权限 + sceneType（非公海），忽略 keyword 与所有筛选
+        List<CrmCustomerDO> scopeRows = customerMapper.selectJoinList(CrmCustomerDO.class,
+                selectPipelineColumns(CrmCustomerQueryBuilder.buildNonPoolScopeQuery(userId, req.getSceneType())));
+        // 2. filtered：在 scope 上叠加 keyword 与所有筛选，但始终忽略 stage / archived（活跃与暂缓都统计）
+        MPJLambdaWrapperX<CrmCustomerDO> filteredQuery =
+                CrmCustomerQueryBuilder.buildNonPoolScopeQuery(userId, req.getSceneType());
+        CrmCustomerQueryBuilder.applyKeyword(filteredQuery, req.getKeyword());
+        CrmCustomerQueryBuilder.applyFilters(filteredQuery, req, false, false);
+        List<CrmCustomerDO> filteredRows = customerMapper.selectJoinList(CrmCustomerDO.class,
+                selectPipelineColumns(filteredQuery));
+
+        CrmCustomerPipelineStatsRespVO respVO = new CrmCustomerPipelineStatsRespVO();
+        respVO.setScope(aggregatePipelineStats(scopeRows, today));
+        respVO.setFiltered(aggregatePipelineStats(filteredRows, today));
+        respVO.setFacets(buildPipelineFacets(scopeRows));
+        respVO.setScopeOptions(buildScopeOptions(userId));
+        return respVO;
+    }
+
+    /** 统计只取需要的列，避免把整行大字段（remark / contact_last_content 等）拉回来 */
+    private static MPJLambdaWrapperX<CrmCustomerDO> selectPipelineColumns(MPJLambdaWrapperX<CrmCustomerDO> query) {
+        query.select(CrmCustomerDO::getStage, CrmCustomerDO::getArchived, CrmCustomerDO::getStarred,
+                CrmCustomerDO::getContactNextTime, CrmCustomerDO::getRemindClearedDate,
+                CrmCustomerDO::getDealAmount, CrmCustomerDO::getDealCurrency, CrmCustomerDO::getFormSource);
+        return query;
+    }
+
+    /** 按前端 analyzeCustomerHealth 的 due 口径：未暂缓 + 有下次联系时间 + 非同日已免提醒 + 日期 <= 今天 */
+    private static boolean isCustomerDue(CrmCustomerDO row, LocalDate today) {
+        if (Boolean.TRUE.equals(row.getArchived()) || row.getContactNextTime() == null) {
+            return false;
+        }
+        LocalDate nextDate = row.getContactNextTime().toLocalDate();
+        LocalDate clearedDate = row.getRemindClearedDate();
+        if (clearedDate != null && clearedDate.equals(nextDate)) {
+            return false;
+        }
+        return !nextDate.isAfter(today);
+    }
+
+    /** 包级可见，便于单测覆盖统计口径（纯内存聚合，不访问 DB） */
+    static CrmCustomerPipelineStatsRespVO.Stats aggregatePipelineStats(List<CrmCustomerDO> rows, LocalDate today) {
+        CrmCustomerPipelineStatsRespVO.Stats stats = new CrmCustomerPipelineStatsRespVO.Stats();
+        if (CollUtil.isEmpty(rows)) {
+            return stats;
+        }
+        long activeTotal = 0;
+        long archivedTotal = 0;
+        long starredCount = 0;
+        long dueCount = 0;
+        Map<Integer, Long> stageCounts = new TreeMap<>();
+        Map<Integer, Map<String, BigDecimal>> stageAmounts = new TreeMap<>();
+        Map<String, BigDecimal> totalAmounts = new TreeMap<>();
+        for (CrmCustomerDO row : rows) {
+            if (Boolean.TRUE.equals(row.getArchived())) {
+                archivedTotal++;
+                continue;
+            }
+            activeTotal++;
+            // 前端 getStageMeta 把空阶段按「1 新询盘」兜底；这里同样归到 1，保证 stages 合计 = activeTotal
+            int stage = row.getStage() == null ? 1 : row.getStage();
+            stageCounts.merge(stage, 1L, Long::sum);
+            if (Boolean.TRUE.equals(row.getStarred())) {
+                starredCount++;
+            }
+            if (isCustomerDue(row, today)) {
+                dueCount++;
+            }
+            BigDecimal amount = row.getDealAmount();
+            if (amount != null) {
+                // 币种为空按 USD（与迁移注释、前端默认币种一致）
+                String currency = StrUtil.isBlank(row.getDealCurrency())
+                        ? "USD" : row.getDealCurrency().trim().toUpperCase(Locale.ROOT);
+                stageAmounts.computeIfAbsent(stage, key -> new TreeMap<>()).merge(currency, amount, BigDecimal::add);
+                totalAmounts.merge(currency, amount, BigDecimal::add);
+            }
+        }
+        stats.setActiveTotal(activeTotal);
+        stats.setArchivedTotal(archivedTotal);
+        stats.setTotal(activeTotal + archivedTotal);
+        stageCounts.forEach((stage, count) -> stats.getStages().put(String.valueOf(stage), count));
+        stats.getChips().setStarred(starredCount);
+        stats.getChips().setDue(dueCount);
+        stageAmounts.forEach((stage, byCurrency) -> {
+            Map<String, BigDecimal> amounts = new LinkedHashMap<>();
+            byCurrency.forEach((currency, amount) -> amounts.put(currency, normalizeAmount(amount)));
+            stats.getAmountsByStage().put(String.valueOf(stage), amounts);
+        });
+        totalAmounts.forEach((currency, amount) -> stats.getAmountsTotal().put(currency, normalizeAmount(amount)));
+        return stats;
+    }
+
+    /** 金额最多保留 2 位小数；去掉无意义的尾零（避免 123.00 / 科学计数法），空值返回 null */
+    private static BigDecimal normalizeAmount(BigDecimal value) {
+        if (value == null) {
+            return null;
+        }
+        BigDecimal scaled = value.setScale(2, RoundingMode.HALF_UP).stripTrailingZeros();
+        return scaled.scale() < 0 ? scaled.setScale(0) : scaled;
+    }
+
+    static CrmCustomerPipelineStatsRespVO.Facets buildPipelineFacets(List<CrmCustomerDO> rows) {
+        CrmCustomerPipelineStatsRespVO.Facets facets = new CrmCustomerPipelineStatsRespVO.Facets();
+        if (CollUtil.isEmpty(rows)) {
+            return facets;
+        }
+        Set<String> sources = new TreeSet<>();
+        for (CrmCustomerDO row : rows) {
+            if (StrUtil.isNotBlank(row.getFormSource())) {
+                sources.add(row.getFormSource().trim());
+            }
+        }
+        List<String> formSources = new ArrayList<>(sources);
+        if (formSources.size() > 80) {
+            formSources = new ArrayList<>(formSources.subList(0, 80));
+        }
+        facets.setFormSources(formSources);
+        return facets;
+    }
+
+    /** 范围按钮可用性：按当前登录用户计算一次，与租户其他用户无关 */
+    private CrmCustomerPipelineStatsRespVO.ScopeOptions buildScopeOptions(Long userId) {
+        CrmCustomerPipelineStatsRespVO.ScopeOptions options = new CrmCustomerPipelineStatsRespVO.ScopeOptions();
+        boolean admin = cn.iocoder.yudao.module.crm.util.CrmPermissionUtils.isCrmAdmin();
+        options.setAll(admin);
+        boolean sub = admin;
+        if (!sub && userId != null) {
+            try {
+                List<AdminUserRespDTO> subordinates = adminUserApi.getUserListBySubordinate(userId);
+                sub = CollUtil.isNotEmpty(subordinates);
+            } catch (Exception ex) {
+                log.warn("[getPipelineStats][查询下属失败，按无下属处理] userId={}", userId, ex);
+            }
+        }
+        options.setSub(sub);
+        return options;
+    }
+
+    @Override
+    public List<CrmCustomerDO> checkDuplicateCustomers(CrmCustomerDuplicateCheckReqVO reqVO, Long userId) {
+        if (reqVO == null) {
+            return Collections.emptyList();
+        }
+        // 与 /page 相同的可见范围（权限 + 非公海；sceneType 不传），管理员看全公司、普通成员仅看自己
+        return customerMapper.selectJoinList(CrmCustomerDO.class,
+                CrmCustomerQueryBuilder.buildDuplicateQuery(reqVO, userId));
     }
 
     @Override

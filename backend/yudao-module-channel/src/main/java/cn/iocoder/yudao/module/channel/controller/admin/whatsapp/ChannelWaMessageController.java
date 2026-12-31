@@ -118,6 +118,13 @@ public class ChannelWaMessageController {
         return success(whatsAppService.createConversation(getLoginUserId(), accountId, to));
     }
 
+    @PostMapping("/number/verify")
+    @Operation(summary = "校验客户号码是否已注册 WhatsApp（仅扫码接入的号码可预检；官方账号返回 unsupported）")
+    @PreAuthorize("@ss.hasPermission('channel:wa-message:send')")
+    public CommonResult<ChannelWaNumberVerifyRespVO> verifyNumber(@RequestBody ChannelWaNumberVerifyReqVO req) {
+        return success(whatsAppService.verifyNumber(getLoginUserId(), req.getAccountId(), req.getPhone()));
+    }
+
     @PostMapping("/conversation/group")
     @Operation(summary = "新建 WhatsApp 群聊（扫码接入的号码），返回会话编号")
     @PreAuthorize("@ss.hasPermission('channel:wa-message:send')")

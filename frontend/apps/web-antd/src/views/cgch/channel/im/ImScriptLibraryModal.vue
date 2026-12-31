@@ -10,7 +10,7 @@ import type {
   QuickReplyApi,
 } from '#/api/channel/quick-reply';
 
-import { computed, defineComponent, reactive, ref } from 'vue';
+import { computed, defineComponent, reactive, ref, watch } from 'vue';
 
 import { useAccess } from '@vben/access';
 import { IconifyIcon } from '@vben/icons';
@@ -94,6 +94,18 @@ const inlineCatAdding = ref(false);
 const inlineCatName = ref('');
 const inlineCatSaving = ref(false);
 const localCreatedCats = ref<QuickReplyApi.Category[]>([]);
+// 父级刷新后带回了该分类，就从本地乐观缓存移除；这样之后分类被删除时不会又被缓存“复活”
+watch(
+  () => props.categories,
+  (list) => {
+    if (!localCreatedCats.value.length) return;
+    const ids = new Set((list || []).map((c) => c.id));
+    localCreatedCats.value = localCreatedCats.value.filter(
+      (c) => c.id == null || !ids.has(c.id),
+    );
+  },
+  { deep: true },
+);
 
 const mergedCategories = computed(() => {
   const seen = new Set<number>();

@@ -182,6 +182,27 @@ export namespace ChannelWaApi {
     templateParams?: string[];
     templatePreview?: string;
   }
+
+  /**
+   * 号码注册状态：registered 已注册、unregistered 未注册、unknown 暂时无法验证、
+   * unsupported 官方 Cloud API 不支持发送前预检、existing 已有会话
+   */
+  export type NumberVerifyStatus =
+    | 'existing'
+    | 'registered'
+    | 'unknown'
+    | 'unregistered'
+    | 'unsupported';
+
+  export interface NumberVerifyResult {
+    status: NumberVerifyStatus;
+    /** E.164：+8618675095407 */
+    normalizedPhone: string;
+    accountId: number;
+    existingConversationId: number | null;
+    /** SERVICE_DISABLED / ACCOUNT_OFFLINE / PROVIDER_ERROR / CLOUD_NO_PRECHECK；正常状态为 null */
+    reason: string | null;
+  }
 }
 
 // ===== 号码（30 秒内存去重缓存，增删改时自动失效） =====
@@ -365,8 +386,15 @@ export const getWaMessages = (
     params: { conversationId, beforeId },
     ...options,
   });
-export const sendWaMessage = (data: ChannelWaApi.SendReq) =>
-  requestClient.post<ChannelWaApi.Message>('/channel/wa/message/send', data);
+export const sendWaMessage = (
+  data: ChannelWaApi.SendReq,
+  options?: Pick<RequestClientConfig, 'showErrorMessage'>,
+) =>
+  requestClient.post<ChannelWaApi.Message>(
+    '/channel/wa/message/send',
+    data,
+    options,
+  );
 /** 取媒体地址（首次请求时由后端下载并保存收到的媒体） */
 export const getWaMedia = (
   id: number,
@@ -383,23 +411,32 @@ export const sendWaMedia = (
   conversationId: number,
   file: File,
   caption?: string,
+  options?: Pick<RequestClientConfig, 'showErrorMessage'>,
 ) =>
-  requestClient.upload<ChannelWaApi.Message>('/channel/wa/message/send-media', {
-    conversationId,
-    file,
-    ...(caption ? { caption } : {}),
-  });
+  requestClient.upload<ChannelWaApi.Message>(
+    '/channel/wa/message/send-media',
+    {
+      conversationId,
+      file,
+      ...(caption ? { caption } : {}),
+    },
+    options,
+  );
 
-export const sendWaStoredMedia = (data: {
-  caption?: string;
-  conversationId: number;
-  fileName: string;
-  fileUrl: string;
-  mimeType?: string;
-}) =>
+export const sendWaStoredMedia = (
+  data: {
+    caption?: string;
+    conversationId: number;
+    fileName: string;
+    fileUrl: string;
+    mimeType?: string;
+  },
+  options?: Pick<RequestClientConfig, 'showErrorMessage'>,
+) =>
   requestClient.post<ChannelWaApi.Message>(
     '/channel/wa/message/send-stored-media',
     data,
+    options,
   );
 
 /** 模板正文里的变量个数：{{1}}、{{2}}… */
@@ -434,7 +471,28 @@ export const setWaAssignees = (id: number, userIds: number[]) =>
   requestClient.put<boolean>('/channel/wa-account/assignees', { id, userIds });
 
 /** 发起私聊：只创建会话，不发送消息，返回会话编号 */
-export const createWaConversation = (accountId: number, to: string) =>
+export const createWaConversation = (
+  accountId: number,
+  to: string,
+  options?: Pick<RequestClientConfig, 'showErrorMessage'>,
+) =>
   requestClient.post<number>('/channel/wa/conversation/create', null, {
     params: { accountId, to },
+    ...options,
   });
+
+/**
+ * 校验客户号码是否已注册 WhatsApp。
+ * 仅扫码接入（Evolution）的号码可预检；官方 Cloud API 返回 unsupported（发送回执兜底）。
+ * 调用方自行在页面处理错误时传 { showErrorMessage: false }，避免全局拦截器再弹一次。
+ */
+export const verifyWaNumber = (
+  accountId: number,
+  phone: string,
+  options?: Pick<RequestClientConfig, 'showErrorMessage'>,
+) =>
+  requestClient.post<ChannelWaApi.NumberVerifyResult>(
+    '/channel/wa/number/verify',
+    { accountId, phone },
+    options,
+  );

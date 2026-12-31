@@ -667,12 +667,18 @@ public class ChannelLeadService {
             changed = true;
         }
         String enrichedRemark = enrichRemarkDealBoard(customer.getRemark(), content);
+        boolean remarkChanged = false;
         if (enrichedRemark != null && !Objects.equals(enrichedRemark, customer.getRemark())) {
             upd.setRemark(enrichedRemark);
             changed = true;
+            remarkChanged = true;
         }
         if (changed) {
             crmCustomerMapper.updateById(upd);
+            if (remarkChanged) {
+                // 商务黑板被重建/截断后，显式同步归档/免提醒/预估派生列（含 null / false 重置）
+                crmCustomerMapper.syncDealBoardColumns(customer.getId(), enrichedRemark);
+            }
         }
     }
 
