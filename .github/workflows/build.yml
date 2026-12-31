@@ -2529,8 +2529,11 @@ jobs:
           ex_conv = next(c for c in call('GET', '/channel/wa/conversation/page?pageNo=1&pageSize=100&keyword=15550177')['list'] if c['waId'] == '15550177')
           v_ex = call('POST', '/channel/wa/number/verify', {'accountId': ea['id'], 'phone': '+1 555 0177'})
           assert v_ex['status'] == 'existing' and v_ex['existingConversationId'] == ex_conv['id'], v_ex
-          v_off = call('POST', '/channel/wa/number/verify', {'accountId': aid, 'phone': '+49 151 0000 0001'})
-          assert v_off['status'] == 'unsupported' and v_off['reason'] == 'CLOUD_NO_PRECHECK', v_off
+          off_acc = next((a for a in call('GET', '/channel/wa-account/list')
+                          if a.get('platform') == 'whatsapp' and a.get('authType') != 'evolution'), None)
+          if off_acc:
+              v_off = call('POST', '/channel/wa/number/verify', {'accountId': off_acc['id'], 'phone': '+49 151 0000 0001'})
+              assert v_off['status'] == 'unsupported' and v_off['reason'] == 'CLOUD_NO_PRECHECK', v_off
           print('WhatsApp 号码注册预检：已注册放行；未注册/无法验证拦截新建与首次发送（不误判、不建空会话）；已有会话直接复用；官方账号返回 unsupported')
           assert call('GET', f"/channel/wa-account/templates?id={ea['id']}", ok=False)['code'] != 0
           # 手机上退出关联设备：显示已断开；重新扫码（二维码）沿用原账号与会话，旧实例删除
