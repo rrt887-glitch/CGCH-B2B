@@ -289,6 +289,22 @@ function reload() {
   loadCounts();
 }
 
+/**
+ * 导入成功后回到未筛选的第 1 页：清掉搜索词、左侧分类、外部筛选与日期范围。
+ * 旧版客户列表导入后会新建标签/性质，若仍停留在旧的搜索/筛选/第 N 页，新导入客户可能完全看不到。
+ */
+function resetForImport() {
+  keyword.value = '';
+  railKey.value = 'all';
+  extra.value = {};
+  range.value = undefined;
+  page.no = 1;
+  saveState();
+  emit('search', '');
+  load();
+  loadCounts();
+}
+
 onMounted(reload);
 watch(
   () =>
@@ -300,7 +316,7 @@ watch(
   () => loadCounts(),
 );
 
-defineExpose({ reload, setExtra, currentParams: params });
+defineExpose({ reload, resetForImport, setExtra, currentParams: params });
 </script>
 
 <template>

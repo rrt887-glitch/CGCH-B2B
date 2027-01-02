@@ -453,7 +453,7 @@ async function handleSaveEdit() {
     message.warning(
       editForm.kind === 'nature'
         ? '客户性质为单选，请只填写一个名称'
-        : '标签名称不能包含逗号或顿号，多个标签请分别创建',
+        : '标签名称不能包含逗号、顿号、分号或换行，多个标签请分别创建',
     );
     return;
   }
@@ -819,7 +819,7 @@ onMounted(() => {
         <Input
           v-model:value="newName"
           :maxlength="TAG_INPUT_MAX_LENGTH"
-          placeholder="输入新标签名称，多个标签用逗号或顿号分隔可一次创建，回车确认…"
+          placeholder="输入新标签名称，多个标签用逗号、顿号、分号或换行分隔可一次创建，回车确认…"
           class="flex-1"
           @press-enter="() => handleQuickAdd()"
         />
@@ -834,7 +834,7 @@ onMounted(() => {
         </button>
       </div>
       <p class="mt-1.5 mb-0 text-[11.5px] leading-relaxed text-[#86868B]">
-        多个标签用逗号或顿号分隔可一次创建；单个标签名称不能包含逗号或顿号。
+        多个标签用逗号、顿号、分号或换行分隔可一次创建；单个标签名称不能包含这些分隔符。
       </p>
 
       <Spin :spinning="tagLoading">

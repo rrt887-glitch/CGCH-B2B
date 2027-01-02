@@ -27,6 +27,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 import static cn.iocoder.yudao.module.channel.enums.ErrorCodeConstants.WA_ACCOUNT_DISABLED;
+import static cn.iocoder.yudao.module.channel.enums.ErrorCodeConstants.WA_PHONE_IS_OWN;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -104,6 +105,23 @@ class ChannelWaAccountDisabledTest {
         ServiceException ex = assertThrows(ServiceException.class, () -> service.send(USER_ID, req));
 
         assertEquals(WA_ACCOUNT_DISABLED.getCode(), ex.getCode());
+        verifyNoInteractions(conversationMapper, messageMapper, evolutionService);
+    }
+
+    @Test
+    void 按accountId给本公司自有号码发送时被拒_不建会话() {
+        ChannelWaAccountDO enabled = ChannelWaAccountDO.builder().id(ACCOUNT_ID).userId(USER_ID)
+                .platform(ChannelWaAccountDO.PLATFORM_WHATSAPP).authType(ChannelWaAccountDO.AUTH_EVOLUTION)
+                .phoneNumberId("cgch-instance").displayPhone("+86 186 7509 5407").enabled(true).build();
+        enabled.setTenantId(1L);
+        when(accountMapper.selectById(ACCOUNT_ID)).thenReturn(enabled);
+        when(accountMapper.selectList()).thenReturn(List.of(enabled));
+        ChannelWaSendReqVO req = new ChannelWaSendReqVO().setAccountId(ACCOUNT_ID)
+                .setTo("+86 186 7509 5407").setText("hello");
+
+        ServiceException ex = assertThrows(ServiceException.class, () -> service.send(USER_ID, req));
+
+        assertEquals(WA_PHONE_IS_OWN.getCode(), ex.getCode());
         verifyNoInteractions(conversationMapper, messageMapper, evolutionService);
     }
 

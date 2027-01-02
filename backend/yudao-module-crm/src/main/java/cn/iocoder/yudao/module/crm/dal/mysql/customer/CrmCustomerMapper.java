@@ -40,6 +40,16 @@ public interface CrmCustomerMapper extends BaseMapperX<CrmCustomerDO> {
             "END WHERE id IN (<foreach collection='items' item='it' separator=','>#{it.id}</foreach>)</script>")
     int updateDemandProductDisplay(@Param("items") List<java.util.Map<String, Object>> items);
 
+    /**
+     * 按 tag_ids 快照条件移除标签后的回写：仅当库里的 tag_ids 仍等于期望快照时才更新，避免覆盖并发修改；
+     * 同时显式保持 update_time 不变（维护动作，不应把客户顶到按更新时间排序的最前面）。
+     * 用纯字符串参数（按 LongListTypeHandler 的逗号格式传入），绕开 LambdaUpdateWrapper 不识别 List 类型处理器的问题。
+     */
+    @Update("UPDATE crm_customer SET tag_ids = #{tagIds}, update_time = update_time " +
+            "WHERE id = #{id} AND tag_ids = #{expectedTagIds}")
+    int updateTagIdsIfUnchanged(@Param("id") Long id, @Param("tagIds") String tagIds,
+                                @Param("expectedTagIds") String expectedTagIds);
+
     default Long selectCountByLockStatusAndOwnerUserId(Boolean lockStatus, Long ownerUserId) {
         return selectCount(new LambdaUpdateWrapper<CrmCustomerDO>()
                 .eq(CrmCustomerDO::getLockStatus, lockStatus)

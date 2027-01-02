@@ -136,8 +136,10 @@ import {
 } from './table-columns';
 import {
   agendaChipState,
+  buildCreateDuplicateQuery,
   buildDuplicateNotice,
   isFilterStale,
+  isOwnerAllowedInScope,
   resolveKanbanRetryAppend,
   stableQueryKey,
   toggleArchivedStage as toggleArchivedStageState,
@@ -671,9 +673,28 @@ const chipCounts = computed(() => ({
 const scopeOptions = computed<CrmCustomerScopeOptions>(() => {
   const raw = stats.value?.scopeOptions;
   if (raw && typeof raw.all === 'boolean') {
-    return { all: raw.all, sub: raw.sub === true };
+    return {
+      all: raw.all,
+      sub: raw.sub === true,
+      subordinateUserIds: Array.isArray(raw.subordinateUserIds)
+        ? raw.subordinateUserIds.map(Number).filter(Number.isFinite)
+        : [],
+    };
   }
-  return { all: isAdminRole.value, sub: false };
+  return { all: isAdminRole.value, sub: false, subordinateUserIds: [] };
+});
+/**
+ * 负责人筛选可选人随数据范围收敛：全公司=全部成员、我的客户=仅自己、下属团队=仅下属。
+ * 否则在「我的客户」或「下属团队」下选了范围外的人，后端会叠加范围与负责人条件导致列表恒为空。
+ */
+const ownerFilterOptions = computed(() => {
+  const all = simpleUsers.value.map((u) => ({ label: u.nickname, value: u.id }));
+  if (sceneScope.value === 'all') return all;
+  if (sceneScope.value === 'mine') {
+    return all.filter((o) => o.value === myUserId.value);
+  }
+  const allowed = new Set(scopeOptions.value.subordinateUserIds ?? []);
+  return all.filter((o) => allowed.has(o.value));
 });
 const scopeButtons = computed<Array<{ k: 'all' | 'mine' | 'sub'; l: string }>>(
   () => {
@@ -1015,16 +1036,40 @@ function clearExtraFilters() {
 }
 
 function onSelectOwnerFilter(uid?: number) {
-  filterOwnerId.value = uid || undefined;
-  // 只有确实有「全公司」数据权限时才自动切到全公司，避免普通成员切到无权限范围
-  if (
-    uid &&
-    uid !== myUserId.value &&
-    sceneScope.value === 'mine' &&
-    scopeOptions.value.all
-  ) {
-    sceneScope.value = 'all';
+  if (!uid) {
+    filterOwnerId.value = undefined;
+    return;
   }
+  const subordinateIds = scopeOptions.value.subordinateUserIds ?? [];
+  if (
+    isOwnerAllowedInScope(
+      sceneScope.value,
+      uid,
+      myUserId.value,
+      subordinateIds,
+    )
+  ) {
+    filterOwnerId.value = uid;
+    return;
+  }
+  // 当前范围不可达：优先切到能覆盖该负责人的范围，避免「选了人却空列表」
+  if (uid === myUserId.value) {
+    sceneScope.value = 'mine';
+    filterOwnerId.value = uid;
+    return;
+  }
+  if (subordinateIds.includes(uid)) {
+    sceneScope.value = 'sub';
+    filterOwnerId.value = uid;
+    return;
+  }
+  if (scopeOptions.value.all) {
+    sceneScope.value = 'all';
+    filterOwnerId.value = uid;
+    return;
+  }
+  message.warning('当前账号只能查看自己或下属负责的客户');
+  filterOwnerId.value = undefined;
 }
 
 function inspectCustomer(id: number) {
@@ -1848,6 +1893,8 @@ function openCreateCustomerModal() {
 }
 
 async function handleCreateCustomer() {
+  // 查重预检是异步的：从入口就进入提交中状态，防止预检期间双击/连按创建出两条客户
+  if (creating.value) return;
   createErrors.contact = '';
   createErrors.email = '';
   createErrors.phone = '';
@@ -1870,27 +1917,34 @@ async function handleCreateCustomer() {
     message.warning('电话 / WhatsApp 格式不正确');
     return;
   }
-  // 服务端全库查重（不再依赖前端已加载的列表）：返回最多 3 条可能重复的既有客户
-  let duplicates: CrmCustomerDuplicateHit[] = [];
+  creating.value = true;
   try {
-    const res = await checkCustomerDuplicate({
-      name: name || undefined,
-      companyName: company || undefined,
-      email: email || undefined,
-      whatsapp: phone || undefined,
-    });
-    duplicates = Array.isArray(res) ? res : [];
-  } catch {
-    // 查重服务异常不阻断建档：明确提示用户自行确认未重复
-    message.warning('查重服务暂不可用，已跳过重复校验；保存前请确认未重复建档');
+    // 服务端全库查重（不再依赖前端已加载的列表）：返回最多 3 条可能重复的既有客户
+    let duplicates: CrmCustomerDuplicateHit[] = [];
+    try {
+      const res = await checkCustomerDuplicate(
+        buildCreateDuplicateQuery({
+          name,
+          companyName: company,
+          email,
+          whatsapp: phone,
+        }),
+      );
+      duplicates = Array.isArray(res) ? res : [];
+    } catch {
+      // 查重服务异常不阻断建档：明确提示用户自行确认未重复
+      message.warning('查重服务暂不可用，已跳过重复校验；保存前请确认未重复建档');
+    }
+    // 任一命中为脱敏（当前账号无查看权限）时不列出任何姓名；公司名不再单独触发重复
+    const duplicateNotice = buildDuplicateNotice(duplicates);
+    if (duplicateNotice) {
+      message.error(duplicateNotice);
+      return;
+    }
+    await doCreateCustomer();
+  } finally {
+    creating.value = false;
   }
-  // 任一命中为脱敏（当前账号无查看权限）时不列出任何姓名；公司名不再单独触发重复
-  const duplicateNotice = buildDuplicateNotice(duplicates);
-  if (duplicateNotice) {
-    message.error(duplicateNotice);
-    return;
-  }
-  await doCreateCustomer();
 }
 
 async function doCreateCustomer() {
@@ -2135,9 +2189,10 @@ async function handleDoImport() {
     importOpen.value = false;
     importFile.value = undefined;
     importFileList.value = [];
-    // 回到「全部 / 未暂缓」的第 1 页并清空勾选，避免停留在旧阶段、已暂缓或第 N 页看不到新导入客户
+    // 回到「全部 / 未暂缓」的第 1 页并清空勾选，避免停留在旧阶段、已暂缓、星标/到期快捷筛选或第 N 页看不到新导入客户
     tablePage.value = 1;
     activeStage.value = null;
+    quickChip.value = 'all';
     selectedIds.value = [];
     // 列表/看板、需求产品、标签与客户性质一起刷新：导入时自动创建的标签/性质立刻有名称可显示
     await Promise.all([
@@ -2426,8 +2481,16 @@ watch(
 );
 
 watch(sceneScope, (sc) => {
-  // 「我的客户」下不保留别人的负责人筛选；无全公司权限时也不强切范围
-  if (sc === 'mine' && filterOwnerId.value && filterOwnerId.value !== myUserId.value) {
+  // 切换数据范围后，若负责人筛选不在新范围内则清掉，避免两个条件叠加出空列表
+  if (
+    filterOwnerId.value &&
+    !isOwnerAllowedInScope(
+      sc,
+      filterOwnerId.value,
+      myUserId.value,
+      scopeOptions.value.subordinateUserIds ?? [],
+    )
+  ) {
     filterOwnerId.value = undefined;
   }
 });
@@ -2961,7 +3024,7 @@ onBeforeUnmount(() => {
                       show-search
                       option-filter-prop="label"
                       placeholder="全部负责人"
-                      :options="simpleUsers.map((u) => ({ label: u.nickname, value: u.id }))"
+                      :options="ownerFilterOptions"
                       class="w-full"
                       @change="(v: any) => onSelectOwnerFilter(v ? Number(v) : undefined)"
                     />

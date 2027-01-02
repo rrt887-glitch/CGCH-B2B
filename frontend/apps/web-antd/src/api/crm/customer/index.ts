@@ -121,6 +121,8 @@ export interface CrmCustomerStatsBlock {
 export interface CrmCustomerScopeOptions {
   all: boolean;
   sub: boolean;
+  /** 当前登录用户的下属用户编号（用于「下属团队」范围内的负责人筛选联动） */
+  subordinateUserIds?: number[];
 }
 
 export interface CrmCustomerPipelineStats {

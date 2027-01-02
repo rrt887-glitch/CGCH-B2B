@@ -314,6 +314,7 @@ public class CrmCustomerDedupService {
                 master.getDemandProductIds() == null ? List.of() : master.getDemandProductIds());
         Set<Long> mergedTagIds = new LinkedHashSet<>(
                 master.getTagIds() == null ? List.of() : master.getTagIds());
+        Long natureId = master.getNatureId();
         Integer stage = master.getStage();
         Boolean dealStatus = master.getDealStatus();
         Boolean starred = master.getStarred();
@@ -396,6 +397,12 @@ public class CrmCustomerDedupService {
             }
             if (CollUtil.isNotEmpty(dup.getTagIds()) && mergedTagIds.addAll(dup.getTagIds())) {
                 patch.setTagIds(new ArrayList<>(mergedTagIds));
+                changed = true;
+            }
+            // 客户性质为单选：主客户为空时补全；主客户已有性质时不覆盖（与其它空白字段一致，不丢有效资料）
+            if (natureId == null && dup.getNatureId() != null) {
+                natureId = dup.getNatureId();
+                patch.setNatureId(natureId);
                 changed = true;
             }
             if (dup.getStage() != null && (stage == null || stageRank(dup.getStage()) > stageRank(stage))) {

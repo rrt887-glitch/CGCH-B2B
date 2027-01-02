@@ -24,7 +24,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -61,6 +60,19 @@ class CrmTagNatureControllerTest extends BaseMockitoUnitTest {
     }
 
     @Test
+    void 标签名称包含换行时也拒绝创建_避免重启修复器误拆分() {
+        for (String name : List.of("高意向\nVIP", "高意向\r\nVIP")) {
+            CrmTagSaveReqVO req = new CrmTagSaveReqVO();
+            req.setName(name);
+            req.setParentId(0L);
+            ServiceException ex = assertThrows(ServiceException.class, () -> tagController.create(req));
+            assertEquals(400, ex.getCode());
+            assertTrue(ex.getMessage().contains("换行"));
+        }
+        verifyNoInteractions(tagMapper);
+    }
+
+    @Test
     void 标签名称首尾空格去除后再创建() {
         when(tagMapper.insert(any(CrmTagDO.class))).thenAnswer(invocation -> {
             CrmTagDO tag = invocation.getArgument(0);
@@ -83,19 +95,43 @@ class CrmTagNatureControllerTest extends BaseMockitoUnitTest {
     void 删除标签同步清理客户和线索引用() {
         when(tagMapper.selectById(5L)).thenReturn(new CrmTagDO().setId(5L));
         when(tagMapper.selectCountByParentId(5L)).thenReturn(0L);
-        when(customerMapper.selectList(any())).thenReturn(List.of(
-                new CrmCustomerDO().setId(1L).setTagIds(new ArrayList<>(List.of(5L, 7L, 5L))),
-                new CrmCustomerDO().setId(2L).setTagIds(new ArrayList<>(List.of(9L)))));
-        when(clueMapper.selectList(any())).thenReturn(List.of(
-                new CrmClueDO().setId(3L).setTagIds(new ArrayList<>(List.of(5L, 8L)))));
+        // 初始只查命中该标签的行号，再按行号读取最新快照并做条件更新
+        when(customerMapper.selectList(any())).thenReturn(List.of(new CrmCustomerDO().setId(1L)));
+        when(customerMapper.selectById(1L)).thenReturn(
+                new CrmCustomerDO().setId(1L).setTagIds(new ArrayList<>(List.of(5L, 7L, 5L))));
+        when(customerMapper.updateTagIdsIfUnchanged(1L, "7", "5,7,5")).thenReturn(1);
+        when(clueMapper.selectList(any())).thenReturn(List.of(new CrmClueDO().setId(3L)));
+        when(clueMapper.selectById(3L)).thenReturn(
+                new CrmClueDO().setId(3L).setTagIds(new ArrayList<>(List.of(5L, 8L))));
+        when(clueMapper.updateTagIdsIfUnchanged(3L, "8", "5,8")).thenReturn(1);
 
         CommonResult<Boolean> result = tagController.delete(5L);
         assertEquals(true, result.getData());
-        verify(customerMapper).updateById(argThat((CrmCustomerDO c) ->
-                c.getId() == 1L && c.getTagIds().equals(List.of(7L))));
-        verify(customerMapper, never()).updateById(argThat((CrmCustomerDO c) -> c.getId() == 2L));
-        verify(clueMapper).updateById(argThat((CrmClueDO c) ->
-                c.getId() == 3L && c.getTagIds().equals(List.of(8L))));
+        verify(customerMapper).updateTagIdsIfUnchanged(1L, "7", "5,7,5");
+        verify(customerMapper, never()).updateTagIdsIfUnchanged(2L, "9", "9");
+        verify(clueMapper).updateTagIdsIfUnchanged(3L, "8", "5,8");
+        verify(customerMapper, never()).updateById(any(CrmCustomerDO.class));
+        verify(clueMapper, never()).updateById(any(CrmClueDO.class));
+        verify(tagMapper).deleteById(5L);
+    }
+
+    @Test
+    void 删除标签遇到并发新增标签时会重试并保留新标签() {
+        when(tagMapper.selectById(5L)).thenReturn(new CrmTagDO().setId(5L));
+        when(tagMapper.selectCountByParentId(5L)).thenReturn(0L);
+        when(customerMapper.selectList(any())).thenReturn(List.of(new CrmCustomerDO().setId(1L)));
+        // 第一次读到的快照是 [5,7]，但条件更新落空（说明期间被别人改过）；第二次读到 [5,7,9]
+        when(customerMapper.selectById(1L))
+                .thenReturn(new CrmCustomerDO().setId(1L).setTagIds(new ArrayList<>(List.of(5L, 7L))))
+                .thenReturn(new CrmCustomerDO().setId(1L).setTagIds(new ArrayList<>(List.of(5L, 7L, 9L))));
+        when(customerMapper.updateTagIdsIfUnchanged(1L, "7", "5,7")).thenReturn(0);
+        when(customerMapper.updateTagIdsIfUnchanged(1L, "7,9", "5,7,9")).thenReturn(1);
+        when(clueMapper.selectList(any())).thenReturn(List.of());
+
+        tagController.delete(5L);
+
+        verify(customerMapper).updateTagIdsIfUnchanged(1L, "7", "5,7");
+        verify(customerMapper).updateTagIdsIfUnchanged(1L, "7,9", "5,7,9");
         verify(tagMapper).deleteById(5L);
     }
 
@@ -106,6 +142,16 @@ class CrmTagNatureControllerTest extends BaseMockitoUnitTest {
         ServiceException ex = assertThrows(ServiceException.class, () -> natureController.create(req));
         assertEquals(400, ex.getCode());
         assertTrue(ex.getMessage().contains("单选"));
+        verifyNoInteractions(natureMapper);
+    }
+
+    @Test
+    void 客户性质名称包含换行时也拒绝创建() {
+        CrmCustomerNatureController.SaveReq req = new CrmCustomerNatureController.SaveReq();
+        req.setName("经销商\n批发商");
+        ServiceException ex = assertThrows(ServiceException.class, () -> natureController.create(req));
+        assertEquals(400, ex.getCode());
+        assertTrue(ex.getMessage().contains("换行"));
         verifyNoInteractions(natureMapper);
     }
 

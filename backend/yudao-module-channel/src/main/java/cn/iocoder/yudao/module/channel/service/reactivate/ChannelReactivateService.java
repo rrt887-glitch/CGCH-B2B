@@ -231,7 +231,8 @@ public class ChannelReactivateService {
         }
         ChannelWaAccountDO a = pickWaAccount(c.getOwnerUserId(), creatorId);
         if (a == null) {
-            return item.setStatus(ChannelReactivateItemDO.STATUS_SKIPPED).setReasonDetail("负责人没有可用的 WhatsApp 账号");
+            return item.setStatus(ChannelReactivateItemDO.STATUS_SKIPPED)
+                    .setReasonDetail("负责人没有可用的 WhatsApp 官方号码（模板消息仅支持官方 Cloud API 号码）");
         }
         return item.setAccountId(a.getId()).setStatus(ChannelReactivateItemDO.STATUS_DRAFT)
                 .setContent("[WhatsApp 模板] " + task.getWaTemplateName() + "（" + task.getWaTemplateLanguage() + "）");
@@ -257,12 +258,21 @@ public class ChannelReactivateService {
                 continue;
             }
             Optional<ChannelWaAccountDO> a = channelWaAccountMapper.selectListByUserId(uid).stream()
-                    .filter(x -> Boolean.TRUE.equals(x.getEnabled()) && x.isWhatsApp()).findFirst(); // 只有 WhatsApp 能主动发模板
+                    .filter(ChannelReactivateService::supportsWhatsAppTemplate).findFirst();
             if (a.isPresent()) {
                 return a.get();
             }
         }
         return null;
+    }
+
+    /**
+     * 只有启用中的 WhatsApp 官方 Cloud API 号码能发审核模板；
+     * 扫码接入（Evolution）没有模板能力、SocialAPI 托管连接也不走官方模板接口。
+     */
+    static boolean supportsWhatsAppTemplate(ChannelWaAccountDO a) {
+        return a != null && Boolean.TRUE.equals(a.getEnabled()) && a.isWhatsApp()
+                && !a.isEvolution() && !a.isSocialApi();
     }
 
     // ==================== AI 生成 ====================

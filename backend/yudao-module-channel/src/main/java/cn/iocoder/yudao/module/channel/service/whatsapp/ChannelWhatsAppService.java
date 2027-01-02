@@ -5,6 +5,7 @@ import cn.hutool.core.bean.copier.CopyOptions;
 import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.util.IdUtil;
 import cn.hutool.core.util.StrUtil;
+import cn.iocoder.yudao.framework.common.exception.ErrorCode;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.common.util.object.BeanUtils;
 import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
@@ -362,7 +363,9 @@ public class ChannelWhatsAppService {
         } catch (WaGraphClient.WaApiException
                 | cn.iocoder.yudao.module.channel.service.socialapi.SocialApiClient.SocialApiException
                 | IllegalStateException e) {
-            throw exception(WA_API_FAIL, e.getMessage());
+            // 原始第三方 message / code 只写日志，避免把底层细节（可能含令牌、号码）透给前端
+            log.warn("[listTemplates][账号({}) 拉取模板失败] {}", a.getId(), e.getMessage());
+            throw exception(WA_TEMPLATE_LIST_FAILED);
         }
     }
 
@@ -1117,6 +1120,9 @@ public class ChannelWhatsAppService {
             if (to.length() < 8 || to.length() > 15) {
                 throw exception(WA_PHONE_INVALID);
             }
+            if (isOwnAccountNumber(to)) {
+                throw exception(WA_PHONE_IS_OWN);
+            }
             conv = conversationMapper.selectByAccountIdAndWaId(a.getId(), to);
             if (conv == null) {
                 // 新号码首次发送：必须先通过注册状态预检（未注册 / 无法验证不建空会话、不发送）；
@@ -1143,7 +1149,7 @@ public class ChannelWhatsAppService {
             throw exception(WA_CONTENT_EMPTY);
         }
         if (!template && !a.isWeb() && !windowOpen(conv)) { // 官网 IM 没有 24 小时窗口，访客下次打开聊天窗口就能看到
-            throw exception(WA_WINDOW_CLOSED);
+            throw exception(sendWindowClosedError(a));
         }
         channelSendPolicyService.checkWhatsApp(a.getId(), conv.getWaId(), ai); // 退订 / 黑名单、发送频率
         String wamid;
@@ -1426,7 +1432,7 @@ public class ChannelWhatsAppService {
         ChannelWaAccountDO a = accountMapper.selectById(conv.getAccountId());
         requireAccountEnabled(a);
         if (!a.isWeb() && !windowOpen(conv)) {
-            throw exception(WA_WINDOW_CLOSED);
+            throw exception(sendWindowClosedError(a));
         }
         if (bytes == null || bytes.length == 0) {
             throw exception(WA_CONTENT_EMPTY);
@@ -1508,7 +1514,8 @@ public class ChannelWhatsAppService {
         } catch (WaGraphClient.WaApiException
                 | cn.iocoder.yudao.module.channel.service.socialapi.SocialApiClient.SocialApiException
                 | IllegalStateException e) {
-            throw exception(WA_API_FAIL, e.getMessage());
+            // Messenger / Instagram 媒体失败与文字一样统一脱敏；原始信息只写日志
+            throw friendlySendFailure(a, conv, e);
         }
         LocalDateTime now = LocalDateTime.now();
         ChannelWaMessageDO msg = ChannelWaMessageDO.builder()
@@ -2079,6 +2086,14 @@ public class ChannelWhatsAppService {
     static boolean isWindowClosedSendError(String lower) {
         return lower.contains("131047") || lower.contains("24 小时") || lower.contains("24小时")
                 || lower.contains("window") || lower.contains("re-engagement") || lower.contains("reengagement");
+    }
+
+    /**
+     * 前置窗口校验失败时按渠道选择文案：WhatsApp 有「已审核模板」可发；
+     * Messenger / Instagram 不支持模板，不能套用「只能发送模板消息」。
+     */
+    static ErrorCode sendWindowClosedError(ChannelWaAccountDO a) {
+        return a != null && a.isWhatsApp() ? WA_WINDOW_CLOSED : MESSAGE_WINDOW_CLOSED;
     }
 
     /**

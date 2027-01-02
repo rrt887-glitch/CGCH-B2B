@@ -32,8 +32,8 @@ import static cn.iocoder.yudao.module.crm.enums.ErrorCodeConstants.*;
 @Validated
 public class CrmCustomerNatureController {
 
-    /** 客户性质为单选，单个名称不能包含逗号、顿号或分号等多值分隔符 */
-    private static final Pattern NATURE_NAME_SEPARATOR = Pattern.compile("[,，、;；]");
+    /** 客户性质为单选，单个名称不能包含逗号、顿号、分号或换行等多值分隔符 */
+    private static final Pattern NATURE_NAME_SEPARATOR = Pattern.compile("[,，、;；\\r\\n]");
 
     @Resource
     private CrmCustomerNatureMapper mapper;
@@ -105,7 +105,9 @@ public class CrmCustomerNatureController {
         }
         customerMapper.update(null, new LambdaUpdateWrapper<CrmCustomerDO>()
                 .eq(CrmCustomerDO::getNatureId, id)
-                .set(CrmCustomerDO::getNatureId, null));
+                .set(CrmCustomerDO::getNatureId, null)
+                // 清理引用是维护动作，不改客户更新时间（否则会打乱按更新时间排序）
+                .setSql("update_time = update_time"));
         mapper.deleteById(id);
         return success(true);
     }
@@ -116,7 +118,7 @@ public class CrmCustomerNatureController {
             throw exception(cn.iocoder.yudao.framework.common.exception.enums.GlobalErrorCodeConstants.BAD_REQUEST);
         }
         if (NATURE_NAME_SEPARATOR.matcher(s).find()) {
-            throw new ServiceException(400, "客户性质为单选，不能包含逗号、顿号或分号");
+            throw new ServiceException(400, "客户性质为单选，不能包含逗号、顿号、分号或换行");
         }
         return StrUtil.subPre(s, 100);
     }

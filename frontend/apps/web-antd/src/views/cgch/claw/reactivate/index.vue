@@ -151,14 +151,31 @@ async function openCreate() {
   createOpen.value = true;
   await searchCandidates();
   try {
+    // 模板只能由启用中的官方 Cloud API 号码发送：扫码接入（evolution）与 SocialAPI 托管连接没有模板能力，
+    // 不能简单取 accounts[0]，否则首个是扫码号时模板下拉会直接为空。
     const accounts = (await getWaAccountList()).filter(
-      (a) => !a.platform || a.platform === 'whatsapp',
+      (a) =>
+        a.enabled !== false &&
+        (!a.platform || a.platform === 'whatsapp') &&
+        a.authType !== 'evolution' &&
+        a.authType !== 'socialapi',
     );
-    templates.value = accounts[0]?.id
-      ? (await getWaTemplates(accounts[0].id)).filter(
+    let approved: ChannelWaApi.Template[] = [];
+    for (const account of accounts) {
+      if (!account.id) continue;
+      try {
+        const list = (await getWaTemplates(account.id)).filter(
           (t) => t.status === 'APPROVED',
-        )
-      : [];
+        );
+        if (list.length > 0) {
+          approved = list;
+          break;
+        }
+      } catch {
+        // 某个官方号缺 WABA/令牌时继续尝试下一个可用官方号
+      }
+    }
+    templates.value = approved;
   } catch {
     templates.value = [];
   }

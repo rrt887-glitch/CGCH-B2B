@@ -9,13 +9,19 @@ import cn.iocoder.yudao.module.crm.controller.admin.customer.vo.customer.CrmCust
 import cn.iocoder.yudao.module.crm.controller.admin.customer.vo.customer.CrmCustomerPageReqVO;
 import cn.iocoder.yudao.module.crm.controller.admin.customer.vo.customer.CrmCustomerSaveReqVO;
 import cn.iocoder.yudao.module.crm.dal.dataobject.customer.CrmCustomerDO;
+import cn.iocoder.yudao.module.crm.dal.dataobject.nature.CrmCustomerNatureDO;
+import cn.iocoder.yudao.module.crm.dal.dataobject.tag.CrmTagDO;
 import cn.iocoder.yudao.module.crm.dal.mysql.customer.CrmCustomerMapper;
+import cn.iocoder.yudao.module.crm.dal.mysql.nature.CrmCustomerNatureMapper;
+import cn.iocoder.yudao.module.crm.dal.mysql.tag.CrmTagMapper;
+import cn.iocoder.yudao.module.crm.util.CrmPermissionUtils;
 import cn.iocoder.yudao.module.system.api.user.AdminUserApi;
 import cn.iocoder.yudao.module.system.api.user.dto.AdminUserRespDTO;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import jakarta.annotation.Resource;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -31,6 +37,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
 /**
@@ -355,6 +363,38 @@ class CrmCustomerQuerySqlTest extends BaseDbUnitTest {
     }
 
     @Test
+    void 查重excludeId仅管理员本人公海可用_普通成员不能借此探测同事客户编号() {
+        Long other = insertRow("Other Owner Customer", 2L, 1, false, false, null, null, null, null, "x",
+                LocalDateTime.of(2026, 3, 2, 10, 0));
+        Long mine = insertRow("My Customer", 1L, 1, false, false, null, null, null, null, "x",
+                LocalDateTime.of(2026, 3, 2, 10, 1));
+        customerMapper.updateById(new CrmCustomerDO().setId(other).setEmail("other@example.com"));
+        customerMapper.updateById(new CrmCustomerDO().setId(mine).setEmail("mine@example.com"));
+        CrmCustomerServiceImpl service = new CrmCustomerServiceImpl();
+        ReflectionTestUtils.setField(service, "customerMapper", customerMapper);
+
+        CrmCustomerDuplicateCheckReqVO probeOther = new CrmCustomerDuplicateCheckReqVO();
+        probeOther.setEmail("other@example.com");
+        probeOther.setExcludeId(other);
+        try (MockedStatic<CrmPermissionUtils> permission = mockStatic(CrmPermissionUtils.class)) {
+            permission.when(CrmPermissionUtils::isCrmAdmin).thenReturn(false);
+            // 普通成员不能排除其他同事负责的客户：命中不能被“排除”掉（否则可探测编号）
+            assertEquals(List.of(other), service.checkDuplicateCustomers(probeOther, 1L).stream()
+                    .map(CrmCustomerDO::getId).toList());
+            // 本人负责的客户仍可正常排除自己（供后续编辑查重使用）
+            CrmCustomerDuplicateCheckReqVO probeMine = new CrmCustomerDuplicateCheckReqVO();
+            probeMine.setEmail("mine@example.com");
+            probeMine.setExcludeId(mine);
+            assertTrue(service.checkDuplicateCustomers(probeMine, 1L).isEmpty());
+        }
+        try (MockedStatic<CrmPermissionUtils> permission = mockStatic(CrmPermissionUtils.class)) {
+            permission.when(CrmPermissionUtils::isCrmAdmin).thenReturn(true);
+            // 管理员可按编号排除任意命中
+            assertTrue(service.checkDuplicateCustomers(probeOther, 1L).isEmpty());
+        }
+    }
+
+    @Test
     void 派生列条件回写_remark已变时跳过不覆盖在线编辑的新值() {
         String oldRemark = "[商务黑板] 预估:USD 100 | 归档:暂缓(价格高)";
         String newRemark = "[商务黑板] 预估:EUR 200 | 归档:1 | 免提醒:2026-12-31";
@@ -450,6 +490,76 @@ class CrmCustomerQuerySqlTest extends BaseDbUnitTest {
         unique.setEmail("a2@example.com");
         service.updateCustomer(unique);
         assertEquals("a2@example.com", customerMapper.selectById(a).getEmail());
+    }
+
+    @Test
+    void 编辑与标签接口会过滤已删除的标签和性质编号() {
+        Long customerId = insertRow("TagOwner", 1L, 1, false, false, null, null, null, null, "x",
+                LocalDateTime.of(2026, 2, 2, 10, 0));
+        customerMapper.updateById(new CrmCustomerDO().setId(customerId)
+                .setTagIds(List.of(1L, 2L)).setNatureId(9L));
+
+        CrmTagMapper tagMapper = mock(CrmTagMapper.class);
+        CrmCustomerNatureMapper natureMapper = mock(CrmCustomerNatureMapper.class);
+        when(tagMapper.selectListOrdered()).thenReturn(List.of(
+                new CrmTagDO().setId(1L).setName("有效标签一"),
+                new CrmTagDO().setId(3L).setName("有效标签三")));
+        when(natureMapper.selectById(9L)).thenReturn(new CrmCustomerNatureDO().setId(9L));
+        CrmCustomerServiceImpl service = new CrmCustomerServiceImpl();
+        ReflectionTestUtils.setField(service, "customerMapper", customerMapper);
+        ReflectionTestUtils.setField(service, "crmTagMapper", tagMapper);
+        ReflectionTestUtils.setField(service, "crmCustomerNatureMapper", natureMapper);
+
+        // 1) 旧快照里带着已删除的标签 2（性质 9 仍有效）：只保存有效标签 1、3
+        CrmCustomerSaveReqVO both = new CrmCustomerSaveReqVO();
+        both.setId(customerId);
+        both.setName("TagOwner");
+        both.setTagIds(List.of(1L, 2L, 3L, 3L));
+        both.setNatureId(9L);
+        service.updateCustomer(both);
+        CrmCustomerDO afterBoth = customerMapper.selectById(customerId);
+        assertEquals(List.of(1L, 3L), afterBoth.getTagIds());
+        assertEquals(9L, afterBoth.getNatureId());
+
+        // 2) 提交已删除的性质 99：按清空处理，不能写回悬挂 natureId
+        CrmCustomerSaveReqVO invalidNature = new CrmCustomerSaveReqVO();
+        invalidNature.setId(customerId);
+        invalidNature.setName("TagOwner");
+        invalidNature.setNatureId(99L);
+        service.updateCustomer(invalidNature);
+        assertNull(customerMapper.selectById(customerId).getNatureId());
+        assertEquals(List.of(1L, 3L), customerMapper.selectById(customerId).getTagIds());
+
+        // 3) 标签全部已删除：显式清空而不是保留旧引用
+        CrmCustomerSaveReqVO invalidTags = new CrmCustomerSaveReqVO();
+        invalidTags.setId(customerId);
+        invalidTags.setName("TagOwner");
+        invalidTags.setTagIds(List.of(2L));
+        service.updateCustomer(invalidTags);
+        assertEquals(List.of(), customerMapper.selectById(customerId).getTagIds());
+
+        // 4) 标签专用接口同样过滤无效编号（并按接口约定写入 groupId）
+        service.updateCustomerTags(customerId, List.of(3L, 99L, 3L), 7L);
+        CrmCustomerDO afterTagApi = customerMapper.selectById(customerId);
+        assertEquals(List.of(3L), afterTagApi.getTagIds());
+        assertEquals(7L, afterTagApi.getGroupId());
+    }
+
+    @Test
+    void 标签清理的条件更新按快照写入标签且不改变客户更新时间() {
+        Long customerId = insertRow("Cleanup Row", 1L, 1, false, false, null, null, null, null, "x",
+                LocalDateTime.of(2026, 2, 3, 10, 0));
+        customerMapper.updateById(new CrmCustomerDO().setId(customerId)
+                .setTagIds(List.of(5L, 7L)));
+        CrmCustomerDO before = customerMapper.selectById(customerId);
+        assertEquals(List.of(5L, 7L), before.getTagIds());
+
+        // 模拟删除标签 5 的清理：以读到的 tag_ids 快照为条件，移除 5 后写入 [7]，并显式保持 update_time
+        int updated = customerMapper.updateTagIdsIfUnchanged(customerId, "7", "5,7");
+        assertEquals(1, updated);
+        CrmCustomerDO after = customerMapper.selectById(customerId);
+        assertEquals(List.of(7L), after.getTagIds());
+        assertEquals(before.getUpdateTime(), after.getUpdateTime());
     }
 
 }

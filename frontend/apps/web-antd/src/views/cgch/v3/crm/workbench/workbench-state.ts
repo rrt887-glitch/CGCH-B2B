@@ -8,7 +8,10 @@
  * - 列表 / 统计加载失败会保留旧数据：条件已变化时，必须能判断页面上的结果是否属于当前筛选。
  * - 查重命中无查看权限的客户时后端只回传脱敏信息，前端不能拼接真实姓名。
  */
-import type { CrmCustomerDuplicateHit } from '#/api/crm/customer';
+import type {
+  CrmCustomerDuplicateCheckReqVO,
+  CrmCustomerDuplicateHit,
+} from '#/api/crm/customer';
 
 export type ActiveStage = 'archived' | null | number;
 export type QuickChip = 'all' | 'due' | 'starred';
@@ -112,4 +115,46 @@ export function buildDuplicateNotice(
     .map((hit) => `「${hit.name || hit.companyName || `#${hit.id ?? '?'}`}」`)
     .join('、');
   return `客户列表里已有${names}，与本次填写的姓名、邮箱或号码重复，请勿重复建档`;
+}
+
+/**
+ * 新建客户查重请求：与保存时的姓名口径保持一致。
+ * 只填公司名时，保存会把公司名同时作为客户名称（name），因此查重也必须用公司名作为 name，
+ * 否则「只填公司名」会预检通过、保存时却被后端按名称判重拦住。
+ */
+export function buildCreateDuplicateQuery(input: {
+  companyName?: string;
+  email?: string;
+  name?: string;
+  whatsapp?: string;
+}): CrmCustomerDuplicateCheckReqVO {
+  const name = String(input.name ?? '').trim();
+  const companyName = String(input.companyName ?? '').trim();
+  return {
+    name: name || companyName || undefined,
+    companyName: companyName || undefined,
+    email: String(input.email ?? '').trim() || undefined,
+    whatsapp: String(input.whatsapp ?? '').trim() || undefined,
+  };
+}
+
+export type WorkbenchScope = 'all' | 'mine' | 'sub';
+
+/**
+ * 负责人筛选值在某个数据范围内是否可达：
+ * - 全公司：任意成员；
+ * - 我的客户（sceneType=1）：仅自己；
+ * - 下属团队（sceneType=3）：仅下属（后端按 owner_user_id IN 下属列表过滤，不含自己）。
+ * 不可达的负责人筛选叠加在范围条件上会让列表恒为空，前端选项与选择都应据此收敛。
+ */
+export function isOwnerAllowedInScope(
+  scope: WorkbenchScope,
+  ownerId: number | undefined,
+  myUserId: number | undefined,
+  subordinateUserIds: ReadonlyArray<number>,
+): boolean {
+  if (ownerId === undefined) return true;
+  if (scope === 'all') return true;
+  if (scope === 'mine') return ownerId === myUserId;
+  return subordinateUserIds.includes(ownerId);
 }

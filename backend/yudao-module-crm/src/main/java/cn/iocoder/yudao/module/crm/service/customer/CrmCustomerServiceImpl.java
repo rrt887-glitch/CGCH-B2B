@@ -21,6 +21,7 @@ import cn.iocoder.yudao.module.crm.dal.dataobject.contract.CrmContractDO;
 import cn.iocoder.yudao.module.crm.dal.dataobject.customer.CrmCustomerDO;
 import cn.iocoder.yudao.module.crm.dal.dataobject.customer.CrmCustomerLimitConfigDO;
 import cn.iocoder.yudao.module.crm.dal.dataobject.customer.CrmCustomerPoolConfigDO;
+import cn.iocoder.yudao.module.crm.dal.dataobject.tag.CrmTagDO;
 import cn.iocoder.yudao.module.crm.dal.mysql.customer.CrmCustomerMapper;
 import cn.iocoder.yudao.module.crm.enums.common.CrmBizTypeEnum;
 import cn.iocoder.yudao.module.crm.enums.common.CrmSceneTypeEnum;
@@ -52,6 +53,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.util.*;
+import java.util.stream.Collectors;
 
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
 import static cn.iocoder.yudao.framework.common.util.collection.CollectionUtils.filterList;
@@ -117,9 +119,11 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
 
         // 2. 插入客户（先规范化并按租户全库查重，防止手动新建或重复点击产生重复客户）
         CrmCustomerDO customer = initCustomer(createReqVO, userId);
-        if (customer.getNatureId() != null && customer.getNatureId() <= 0) {
-            customer.setNatureId(null);
+        // 只接受当前仍存在的标签 / 性质，避免旧表单把已删除编号写成悬挂引用
+        if (createReqVO.getTagIds() != null) {
+            customer.setTagIds(sanitizeTagIdsForSave(createReqVO.getTagIds()));
         }
+        customer.setNatureId(sanitizeNatureIdForSave(customer.getNatureId()));
         normalizeCustomerContacts(customer);
         validateNoDuplicateCustomer(customer);
         if (createReqVO.getDemandProductIds() != null) {
@@ -180,10 +184,28 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
         validateNoDuplicateOnUpdate(updateReqVO, oldCustomer);
 
         // 2. 更新客户
-        boolean clearNature = updateReqVO.getNatureId() != null && updateReqVO.getNatureId() <= 0;
+        // 2.1 标签 / 性质兜底清洗：旧页面或并发场景可能带着已删除的编号保存，
+        //     这里只认可当前有效的标签/性质，防止写回悬挂引用；tagIds=null 表示本次不更新，仍由 MyBatis-Plus 保持原值。
+        Long requestedNatureId = updateReqVO.getNatureId();
+        boolean clearNature = false;
+        if (requestedNatureId != null) {
+            if (requestedNatureId <= 0) {
+                clearNature = true;
+            } else {
+                Long validNatureId = sanitizeNatureIdForSave(requestedNatureId);
+                if (validNatureId == null) {
+                    log.warn("[updateCustomer][客户({}) 提交的性质({})不存在或已删除，按清空处理]",
+                            updateReqVO.getId(), requestedNatureId);
+                    clearNature = true;
+                }
+            }
+        }
         CrmCustomerDO updateObj = BeanUtils.toBean(updateReqVO, CrmCustomerDO.class);
         if (clearNature) {
             updateObj.setNatureId(null);
+        }
+        if (updateReqVO.getTagIds() != null) {
+            updateObj.setTagIds(sanitizeTagIdsForSave(updateReqVO.getTagIds()));
         }
         if (updateReqVO.getDemandProductIds() != null) {
             List<Long> cleanIds = updateReqVO.getDemandProductIds().stream().filter(Objects::nonNull).distinct().toList();
@@ -257,8 +279,10 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
     @CrmPermission(bizType = CrmBizTypeEnum.CRM_CUSTOMER, bizId = "#id", level = CrmPermissionLevelEnum.WRITE)
     public void updateCustomerTags(Long id, java.util.List<Long> tagIds, Long groupId) {
         validateCustomerExists(id);
-        java.util.List<Long> tags = tagIds == null ? new java.util.ArrayList<>()
-                : new java.util.ArrayList<>(new java.util.LinkedHashSet<>(tagIds.stream().filter(java.util.Objects::nonNull).toList()));
+        java.util.List<Long> tags = sanitizeTagIdsForSave(tagIds);
+        if (tags == null) {
+            tags = new java.util.ArrayList<>();
+        }
         customerMapper.updateById(new CrmCustomerDO().setId(id).setTagIds(tags));
         customerMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<CrmCustomerDO>()
                 .set(CrmCustomerDO::getGroupId, groupId).eq(CrmCustomerDO::getId, id));
@@ -429,15 +453,22 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
         // 不能因为管理员身份就直接置为 true，否则点击 sceneType=3 只会得到空列表。
         // 因此包括管理员在内的所有用户都实际查询一次下属列表；异常按无下属处理。
         boolean sub = false;
+        List<Long> subordinateUserIds = new ArrayList<>();
         if (userId != null) {
             try {
                 List<AdminUserRespDTO> subordinates = adminUserApi.getUserListBySubordinate(userId);
                 sub = CollUtil.isNotEmpty(subordinates);
+                if (sub) {
+                    subordinateUserIds = subordinates.stream().map(AdminUserRespDTO::getId)
+                            .filter(Objects::nonNull).distinct().toList();
+                }
             } catch (Exception ex) {
                 log.warn("[getPipelineStats][查询下属失败，按无下属处理] userId={}", userId, ex);
             }
         }
         options.setSub(sub);
+        // 供前端把「负责人筛选」收敛到当前范围可选的人，避免选到范围外的人后列表恒为空
+        options.setSubordinateUserIds(subordinateUserIds);
         return options;
     }
 
@@ -453,6 +484,18 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
         // 请求 VO 目前只有 whatsapp，没有 mobile/telephone，因此预检的电话口径只按 whatsapp。
         // userId 仅用于接口兼容：预检结果可能包含其他同事/公海客户，由 Controller 统一脱敏后再返回前端。
         Long excludeId = reqVO.getExcludeId();
+        // 隐私：excludeId 会让命中结果“消失”，若允许普通成员排除其他同事负责的客户，
+        // 就可借「传入某编号后命中是否消失」探测对方客户编号。只允许管理员 / 本人 / 公海客户使用排除。
+        if (excludeId != null) {
+            CrmCustomerDO excluded = customerMapper.selectById(excludeId);
+            boolean revealable = excluded != null
+                    && (cn.iocoder.yudao.module.crm.util.CrmPermissionUtils.isCrmAdmin()
+                    || excluded.getOwnerUserId() == null
+                    || Objects.equals(excluded.getOwnerUserId(), userId));
+            if (!revealable) {
+                excludeId = null;
+            }
+        }
         // 按 name -> whatsapp -> email 顺序合并（与保存时校验顺序一致），按客户编号去重，最多 3 条
         // 传入 excludeId 让 finder 在命中编辑中的客户自己时继续找下一个命中，避免「排除自己后漏报其他重复客户」
         Map<Long, CrmCustomerDO> hits = new LinkedHashMap<>();
@@ -1387,6 +1430,40 @@ public class CrmCustomerServiceImpl implements CrmCustomerService {
     private static String normalizeCompanyKey(String raw) {
         String s = stripInvisible(StrUtil.nullToEmpty(raw)).replaceAll("\\s+", " ").trim();
         return s.isEmpty() ? null : s.toLowerCase(Locale.ROOT);
+    }
+
+    /**
+     * 保存客户时过滤已删除 / 不存在的标签编号，防止旧页面把已删除标签写回形成悬挂引用。
+     * 入参为 null 表示本次不更新标签（保持数据库现值）；空列表表示明确清空。
+     */
+    private List<Long> sanitizeTagIdsForSave(List<Long> tagIds) {
+        if (tagIds == null) {
+            return null;
+        }
+        List<Long> cleaned = tagIds.stream().filter(Objects::nonNull).distinct()
+                .collect(Collectors.toCollection(ArrayList::new));
+        if (cleaned.isEmpty()) {
+            return new ArrayList<>();
+        }
+        Set<Long> validIds = crmTagMapper.selectListOrdered().stream()
+                .map(CrmTagDO::getId).filter(Objects::nonNull).collect(Collectors.toSet());
+        List<Long> safe = cleaned.stream().filter(validIds::contains)
+                .collect(Collectors.toCollection(ArrayList::new));
+        if (safe.size() != cleaned.size()) {
+            List<Long> invalid = cleaned.stream().filter(id -> !validIds.contains(id)).toList();
+            log.warn("[sanitizeTagIdsForSave][标签编号({})不存在或已删除，已过滤]", invalid);
+        }
+        return safe;
+    }
+
+    /**
+     * 保存客户时校验单选性质编号：null / <=0 视为清空；不存在或已删除的编号也按清空处理。
+     */
+    private Long sanitizeNatureIdForSave(Long natureId) {
+        if (natureId == null || natureId <= 0) {
+            return null;
+        }
+        return crmCustomerNatureMapper.selectById(natureId) != null ? natureId : null;
     }
 
     /** 判断原客户名称是否仅为占位名（空、未命名客户、或纯号码/@lid），这类情况导入有真实姓名时应自动补全 */

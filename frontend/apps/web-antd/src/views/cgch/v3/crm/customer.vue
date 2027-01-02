@@ -78,7 +78,8 @@ async function refreshTaxonomy() {
 
 async function afterImport() {
   await refreshTaxonomy();
-  listRef.value?.reload();
+  // 回到未筛选的第 1 页，避免旧搜索/侧栏/页码把刚导入的客户过滤掉
+  listRef.value?.resetForImport();
   if (!props.pool) loadStageStats();
 }
 

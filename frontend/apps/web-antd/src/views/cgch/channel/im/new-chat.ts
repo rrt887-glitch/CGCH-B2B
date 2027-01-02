@@ -25,6 +25,30 @@ export function isValidNewChatPhone(digits: string): boolean {
   );
 }
 
+/**
+ * ISO 3166-1 二字码 → 国际区号。
+ * 仅用于客户资料快捷联系预填：客户号码未带 +/00 时，优先按客户国家推断区号，
+ * 避免沿用上一次弹窗残留的 +86 把美国/英国等本地号误拼成中国号码。
+ */
+const ISO_DIAL_CODES: Record<string, string> = {
+  US: '+1', CA: '+1', MX: '+52', BR: '+55', AR: '+54', CL: '+56', CO: '+57', PE: '+51',
+  GB: '+44', DE: '+49', FR: '+33', IT: '+39', ES: '+34', PT: '+351', NL: '+31', BE: '+32',
+  CH: '+41', AT: '+43', SE: '+46', NO: '+47', DK: '+45', FI: '+358', PL: '+48', CZ: '+420',
+  GR: '+30', IE: '+353', RU: '+7', KZ: '+7', UA: '+380', TR: '+90',
+  AE: '+971', SA: '+966', QA: '+974', KW: '+965', BH: '+973', OM: '+968', JO: '+962',
+  LB: '+961', IL: '+972', IR: '+98', EG: '+20', NG: '+234', ZA: '+27', KE: '+254',
+  MA: '+212', GH: '+233', DZ: '+213', TN: '+216', UG: '+256', TZ: '+255',
+  IN: '+91', PK: '+92', BD: '+880', LK: '+94', JP: '+81', KR: '+82', HK: '+852',
+  TW: '+886', CN: '+86', MO: '+853', SG: '+65', MY: '+60', TH: '+66', VN: '+84',
+  ID: '+62', PH: '+63', MM: '+95', KH: '+855', AU: '+61', NZ: '+64',
+};
+
+/** 客户国家二字码 → 国际区号；未知/为空返回空串（调用方自行回退到当前所选区号） */
+export function dialCodeForCountry(countryCode?: null | string): string {
+  const key = String(countryCode || '').trim().toUpperCase();
+  return key ? (ISO_DIAL_CODES[key] ?? '') : '';
+}
+
 /** 号码输入只允许数字、空格、+、-、()；出现字母等其它字符直接判为格式错误 */
 const NEW_CHAT_PHONE_CHARS = /^[\d\s+()-]+$/;
 

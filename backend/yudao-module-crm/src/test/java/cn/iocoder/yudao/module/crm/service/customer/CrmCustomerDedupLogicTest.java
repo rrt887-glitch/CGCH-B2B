@@ -2,11 +2,14 @@ package cn.iocoder.yudao.module.crm.service.customer;
 
 import cn.iocoder.yudao.module.crm.dal.dataobject.customer.CrmCustomerDO;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -64,5 +67,22 @@ class CrmCustomerDedupLogicTest {
         CrmCustomerDO dealt = c(12, "X", null, "10000003", null).setOwnerUserId(7L).setDealStatus(true);
         assertEquals(12L, CrmCustomerDedupService.pickRecommendedMaster(List.of(plain, owned, dealt)).getId());
         assertEquals(11L, CrmCustomerDedupService.pickRecommendedMaster(List.of(plain, owned)).getId());
+    }
+
+    @Test
+    void 合并重复客户时主客户性质为空则补全_已有性质时不覆盖() {
+        CrmCustomerDedupService service = new CrmCustomerDedupService();
+        CrmCustomerDO master = c(1, "Mia", null, "10000001", null).setNatureId(null);
+        CrmCustomerDO dup = c(2, "Mia", null, "10000002", null).setNatureId(28L);
+
+        CrmCustomerDO patch = ReflectionTestUtils.invokeMethod(service,
+                "buildMergedMasterPatch", master, List.of(dup));
+        assertNotNull(patch);
+        assertEquals(28L, patch.getNatureId(), "主客户性质为空，应补全重复客户的性质");
+
+        CrmCustomerDO masterHasNature = c(1, "Mia", null, "10000001", null).setNatureId(5L);
+        CrmCustomerDO patch2 = ReflectionTestUtils.invokeMethod(service,
+                "buildMergedMasterPatch", masterHasNature, List.of(dup));
+        assertNull(patch2, "主客户已有性质、无其它差异时不应产生更新");
     }
 }

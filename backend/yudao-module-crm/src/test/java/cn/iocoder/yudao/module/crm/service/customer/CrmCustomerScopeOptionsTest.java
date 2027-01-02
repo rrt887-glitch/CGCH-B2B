@@ -22,6 +22,7 @@ import java.util.Collections;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -80,6 +81,7 @@ class CrmCustomerScopeOptionsTest extends BaseMockitoUnitTest {
         CrmCustomerPipelineStatsRespVO.ScopeOptions options = scopeOptions(true, 1L);
         assertTrue(options.isAll());
         assertFalse(options.isSub(), "管理员没有下属时不应展示下属团队按钮（sceneType=3 会是空列表）");
+        assertTrue(options.getSubordinateUserIds().isEmpty());
         verify(adminUserApi).getUserListBySubordinate(1L);
     }
 
@@ -89,6 +91,7 @@ class CrmCustomerScopeOptionsTest extends BaseMockitoUnitTest {
         CrmCustomerPipelineStatsRespVO.ScopeOptions options = scopeOptions(true, 1L);
         assertTrue(options.isAll());
         assertTrue(options.isSub());
+        assertEquals(List.of(2L), options.getSubordinateUserIds());
         verify(adminUserApi).getUserListBySubordinate(1L);
     }
 
@@ -98,6 +101,7 @@ class CrmCustomerScopeOptionsTest extends BaseMockitoUnitTest {
         CrmCustomerPipelineStatsRespVO.ScopeOptions options = scopeOptions(false, 2L);
         assertFalse(options.isAll());
         assertTrue(options.isSub());
+        assertEquals(List.of(3L), options.getSubordinateUserIds());
         verify(adminUserApi).getUserListBySubordinate(2L);
     }
 
@@ -107,6 +111,7 @@ class CrmCustomerScopeOptionsTest extends BaseMockitoUnitTest {
         CrmCustomerPipelineStatsRespVO.ScopeOptions options = scopeOptions(false, 2L);
         assertFalse(options.isAll());
         assertFalse(options.isSub());
+        assertTrue(options.getSubordinateUserIds().isEmpty());
         verify(adminUserApi).getUserListBySubordinate(2L);
     }
 
@@ -116,6 +121,7 @@ class CrmCustomerScopeOptionsTest extends BaseMockitoUnitTest {
         CrmCustomerPipelineStatsRespVO.ScopeOptions options = scopeOptions(true, 1L);
         assertTrue(options.isAll());
         assertFalse(options.isSub());
+        assertTrue(options.getSubordinateUserIds().isEmpty());
         verify(adminUserApi).getUserListBySubordinate(1L);
     }
 
@@ -124,6 +130,7 @@ class CrmCustomerScopeOptionsTest extends BaseMockitoUnitTest {
         CrmCustomerPipelineStatsRespVO.ScopeOptions options = scopeOptions(false, null);
         assertFalse(options.isAll());
         assertFalse(options.isSub());
+        assertTrue(options.getSubordinateUserIds().isEmpty());
     }
 
 }

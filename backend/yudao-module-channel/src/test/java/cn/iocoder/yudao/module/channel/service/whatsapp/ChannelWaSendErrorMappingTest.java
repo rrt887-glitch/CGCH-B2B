@@ -5,6 +5,7 @@ import cn.iocoder.yudao.module.channel.dal.dataobject.whatsapp.ChannelWaAccountD
 import org.junit.jupiter.api.Test;
 
 import static cn.iocoder.yudao.module.channel.enums.ErrorCodeConstants.MESSAGE_SEND_FAILED;
+import static cn.iocoder.yudao.module.channel.enums.ErrorCodeConstants.MESSAGE_WINDOW_CLOSED;
 import static cn.iocoder.yudao.module.channel.enums.ErrorCodeConstants.WA_PHONE_NOT_REGISTERED;
 import static cn.iocoder.yudao.module.channel.enums.ErrorCodeConstants.WA_SEND_FAILED;
 import static cn.iocoder.yudao.module.channel.enums.ErrorCodeConstants.WA_WINDOW_CLOSED;
@@ -75,6 +76,19 @@ class ChannelWaSendErrorMappingTest {
                 failure(ChannelWaAccountDO.PLATFORM_MESSENGER, "re-engagement message (131047)").getCode());
         assertEquals(MESSAGE_SEND_FAILED.getCode(),
                 failure(ChannelWaAccountDO.PLATFORM_INSTAGRAM, "outside the 24h customer service window").getCode());
+    }
+
+    @Test
+    void 发送前的本地窗口拦截按渠道选择文案_非WhatsApp不出现模板措辞() {
+        assertEquals(WA_WINDOW_CLOSED,
+                ChannelWhatsAppService.sendWindowClosedError(account(ChannelWaAccountDO.PLATFORM_WHATSAPP)));
+        assertEquals(MESSAGE_WINDOW_CLOSED,
+                ChannelWhatsAppService.sendWindowClosedError(account(ChannelWaAccountDO.PLATFORM_MESSENGER)));
+        assertEquals(MESSAGE_WINDOW_CLOSED,
+                ChannelWhatsAppService.sendWindowClosedError(account(ChannelWaAccountDO.PLATFORM_INSTAGRAM)));
+        String metaMsg = MESSAGE_WINDOW_CLOSED.getMsg();
+        assertTrue(metaMsg.contains("24 小时"), "保留 24 小时窗口语义，触达服务据此识别窗口关闭");
+        assertFalse(metaMsg.contains("模板"), "Messenger / Instagram 不支持模板，不能出现模板措辞");
     }
 
     @Test

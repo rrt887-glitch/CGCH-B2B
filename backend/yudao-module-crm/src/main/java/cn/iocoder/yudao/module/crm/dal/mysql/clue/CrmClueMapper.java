@@ -9,6 +9,8 @@ import cn.iocoder.yudao.module.crm.enums.common.CrmBizTypeEnum;
 import cn.iocoder.yudao.module.crm.enums.common.CrmSceneTypeEnum;
 import cn.iocoder.yudao.module.crm.util.CrmPermissionUtils;
 import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Update;
 
 /**
  * 线索 Mapper
@@ -17,6 +19,15 @@ import org.apache.ibatis.annotations.Mapper;
  */
 @Mapper
 public interface CrmClueMapper extends BaseMapperX<CrmClueDO> {
+
+    /**
+     * 按 tag_ids 快照条件移除标签后的回写（语义同客户表的条件更新）：
+     * 仅当库里仍是期望快照时才更新，且不改变 update_time；tagIds 按逗号分隔字符串传入。
+     */
+    @Update("UPDATE crm_clue SET tag_ids = #{tagIds}, update_time = update_time " +
+            "WHERE id = #{id} AND tag_ids = #{expectedTagIds}")
+    int updateTagIdsIfUnchanged(@Param("id") Long id, @Param("tagIds") String tagIds,
+                                @Param("expectedTagIds") String expectedTagIds);
 
     default PageResult<CrmClueDO> selectPage(CrmCluePageReqVO pageReqVO, Long userId) {
         MPJLambdaWrapperX<CrmClueDO> query = new MPJLambdaWrapperX<>();

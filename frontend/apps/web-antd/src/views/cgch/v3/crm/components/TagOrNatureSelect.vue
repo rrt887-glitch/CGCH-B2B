@@ -152,6 +152,7 @@ async function handleCreateTags() {
   let lastCreated: undefined | { color: string; id: number; name: string };
   let failedName = '';
   let failedRemaining = 0;
+  let failedNames: string[] = [];
   try {
     for (const [index, name] of names.entries()) {
       // 已有标签（大小写不敏感）直接复用，不重复创建
@@ -177,6 +178,7 @@ async function handleCreateTags() {
         // 某个创建失败即停止后续创建，已成功的继续保留并选中
         failedName = name;
         failedRemaining = names.length - index - 1;
+        failedNames = names.slice(index);
         break;
       }
     }
@@ -186,10 +188,10 @@ async function handleCreateTags() {
   // 无论成功还是部分失败：把本次新增 / 匹配到的 id 一次性合并选中
   if (lastCreated) emit('created', lastCreated);
   selectTagIds(pickedIds);
-  // 输入框清空、收起内联创建区，避免停留在保存中
-  newName.value = '';
-  adding.value = false;
   if (failedName) {
+    // 部分失败：把失败及未创建的名称回填并保持创建区展开，用户可直接重试
+    newName.value = failedNames.join('、');
+    adding.value = true;
     const createdText =
       createdNames.length > 0 ? `已创建 ${createdNames.length} 个标签并选中，` : '';
     const restText =
@@ -197,6 +199,9 @@ async function handleCreateTags() {
     message.warning(`${createdText}创建标签「${failedName}」失败${restText}`);
     return;
   }
+  // 输入框清空、收起内联创建区，避免停留在保存中
+  newName.value = '';
+  adding.value = false;
   if (createdNames.length === 0) {
     message.info(
       existingNames.length === 1
@@ -262,7 +267,7 @@ function selectCreatedId(id: number) {
         size="small"
         :maxlength="isTag ? TAG_INPUT_MAX_LENGTH : 24"
         :placeholder="
-          isTag ? '输入标签名称，多个用逗号或顿号分隔后回车' : '输入客户性质后回车'
+          isTag ? '输入标签名称，多个用逗号、顿号、分号或换行分隔后回车' : '输入客户性质后回车'
         "
         class="min-w-[120px] flex-1"
         @press-enter="handleCreate"
@@ -317,7 +322,7 @@ function selectCreatedId(id: number) {
               size="small"
               :maxlength="isTag ? TAG_INPUT_MAX_LENGTH : 24"
               :placeholder="
-                isTag ? '输入新标签名，多个用逗号或顿号分隔' : '输入新客户性质'
+                isTag ? '输入新标签名，多个用逗号、顿号、分号或换行分隔' : '输入新客户性质'
               "
               class="flex-1"
               @mousedown.stop

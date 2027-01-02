@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  dialCodeForCountry,
   fullInternationalPhone,
   isValidNewChatPhone,
   normalizeNewChatPhone,
@@ -46,6 +47,37 @@ describe('发起新对话号码规范化', () => {
   it('未关联 CRM 客户时展示完整国际号码（带 +）', () => {
     expect(fullInternationalPhone('8618675095407')).toBe('+8618675095407');
     expect(fullInternationalPhone(undefined)).toBe('');
+  });
+});
+
+describe('客户资料快捷联系：按客户国家推断区号', () => {
+  it('常见国家二字码映射到国际区号，未知/空返回空串', () => {
+    expect(dialCodeForCountry('US')).toBe('+1');
+    expect(dialCodeForCountry('ca')).toBe('+1');
+    expect(dialCodeForCountry('MX')).toBe('+52');
+    expect(dialCodeForCountry('GB')).toBe('+44');
+    expect(dialCodeForCountry('KZ')).toBe('+7');
+    expect(dialCodeForCountry('')).toBe('');
+    expect(dialCodeForCountry('ZZ')).toBe('');
+    expect(dialCodeForCountry(undefined)).toBe('');
+  });
+
+  it('美国客户号码未带 + 时按 +1 拆分，不再沿用上次残留的 +86', () => {
+    const parts = splitNewChatPhone(
+      '14155550100',
+      COUNTRY_CODES,
+      dialCodeForCountry('US'),
+    );
+    expect(parts).toEqual({ country: '+1', phone: '4155550100' });
+  });
+
+  it('美国客户本地 10 位号码按 +1 视为本地号', () => {
+    const parts = splitNewChatPhone(
+      '4155550100',
+      COUNTRY_CODES,
+      dialCodeForCountry('US'),
+    );
+    expect(parts).toEqual({ country: '+1', phone: '4155550100' });
   });
 });
 

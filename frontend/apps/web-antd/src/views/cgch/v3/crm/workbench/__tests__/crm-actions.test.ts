@@ -56,9 +56,23 @@ describe('crm-actions phone sanitization & safe customer payload', () => {
     expect(payload.demandProduct).toBe('T1生发帽');
   });
 
-  it('preserves natureId on unrelated updates and sends explicit 0 sentinel when cleared', () => {
-    const base = { id: 103, name: 'Buyer Co', ownerUserId: 7, natureId: 12 };
-    expect(buildSafeCustomerPayload(base, { remark: 'note' }).natureId).toBe(12);
+  it('omits tagIds/natureId on unrelated updates and only sends them when explicitly edited', () => {
+    const base = {
+      id: 103,
+      name: 'Buyer Co',
+      ownerUserId: 7,
+      tagIds: [7, 8],
+      natureId: 12,
+    };
+    // 未编辑标签/性质：不回传旧快照，后端会保持数据库现值（避免写回已删除编号/覆盖并发修改）
+    const unrelated = buildSafeCustomerPayload(base, { remark: 'note' });
+    expect(unrelated.tagIds).toBeUndefined();
+    expect(unrelated.natureId).toBeUndefined();
+    // 显式编辑：正常传递新值；清空性质用 0 哨兵，清空标签用空数组
+    expect(buildSafeCustomerPayload(base, { tagIds: [] }).tagIds).toEqual([]);
+    expect(buildSafeCustomerPayload(base, { tagIds: [9, 10] }).tagIds).toEqual([
+      9, 10,
+    ]);
     expect(buildSafeCustomerPayload(base, { natureId: null }).natureId).toBe(0);
     expect(buildSafeCustomerPayload(base, { natureId: 18 }).natureId).toBe(18);
   });

@@ -130,11 +130,17 @@ export function buildSafeCustomerPayload(
         ? String(merged.formSource ?? '').trim()
         : undefined,
     groupId: merged.groupId ?? undefined,
-    tagIds: Array.isArray(merged.tagIds) ? merged.tagIds : undefined,
-    // 显式清空客户性质时传 0 告知后端置空；未传 natureId 的局部/历史表单不误清已有值
+    // 只有本次明确编辑标签/性质时才回传：未传时交给后端保持数据库现值（updateById 忽略 null），
+    // 避免用打开页面时的旧 tagIds/natureId 快照写回已删除编号或覆盖并发修改。
+    tagIds:
+      Object.prototype.hasOwnProperty.call(patch, 'tagIds') &&
+      Array.isArray(patch.tagIds)
+        ? [...patch.tagIds]
+        : undefined,
+    // 显式清空客户性质时传 0 告知后端置空；未传 natureId 的局部/历史表单不发送该字段
     natureId: Object.prototype.hasOwnProperty.call(patch, 'natureId')
       ? (patch.natureId ?? 0)
-      : (merged.natureId ?? undefined),
+      : undefined,
     aiHosted: merged.aiHosted ?? undefined,
     contactNextTime,
     ...(createTime ? { createTime } : {}),

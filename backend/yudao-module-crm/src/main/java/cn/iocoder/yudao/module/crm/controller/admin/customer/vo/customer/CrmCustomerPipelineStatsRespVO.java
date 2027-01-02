@@ -78,6 +78,9 @@ public class CrmCustomerPipelineStatsRespVO {
 
         @Schema(description = "当前登录用户能否查看下属团队范围")
         private boolean sub;
+
+        @Schema(description = "当前登录用户的下属用户编号（用于「下属团队」范围内的负责人筛选联动；无下属为空）")
+        private List<Long> subordinateUserIds = new ArrayList<>();
     }
 
 }

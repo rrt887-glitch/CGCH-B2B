@@ -87,6 +87,7 @@ import {
   reconnectChannelRealtimeNow,
 } from '#/utils/channel-realtime';
 import {
+  dialCodeForCountry,
   normalizeNewChatPhone,
   pickConversationTitle,
   splitNewChatPhone,
@@ -3132,11 +3133,13 @@ async function handleCustomerQuickContact(targetCustId: number) {
     return;
   }
   let rawPhone = '';
+  let customerCountryCode = '';
   try {
     const customer = await getCustomer(targetCustId);
     // 只取客户资料里的 WhatsApp / 手机号做预填，不自动发送；没有 whatsapp 时退回 mobile 让用户确认
     const waPhone = String(customer?.whatsapp || '').trim();
     rawPhone = waPhone || String(customer?.mobile || '').trim();
+    customerCountryCode = String(customer?.countryCode || '').trim();
   } catch {
     // 全局错误拦截器已提示一次，这里不再重复弹
     return;
@@ -3151,7 +3154,10 @@ async function handleCustomerQuickContact(targetCustId: number) {
     message.warning('请先启用或绑定可用的 WhatsApp 号码');
     return;
   }
-  const preferred = newCountry.value || '+86';
+  // 客户国家能识别时优先按客户国家推断区号（如 US→+1、MX→+52），
+  // 避免沿用上一次弹窗残留的 +86 把客户本地号误拼成中国号码；识别不到再回退到当前所选区号
+  const preferred =
+    dialCodeForCountry(customerCountryCode) || newCountry.value || '+86';
   const parts = splitNewChatPhone(rawPhone, SUPPORTED_COUNTRY_CODES, preferred);
   openNewChat({
     accountId: pickWhatsAppAccountForNewChat(),
@@ -3195,7 +3201,9 @@ async function startChatFromContact(payload: { digits: string; name: string }) {
     (x) => x.id === current.value?.accountId,
   );
   const accId =
-    (currentAcc && isWa(currentAcc) ? currentAcc.id : undefined) ??
+    (currentAcc && isWa(currentAcc) && isNewChatAccountEnabled(currentAcc)
+      ? currentAcc.id
+      : undefined) ??
     pickWhatsAppAccountForNewChat();
   if (!accId) {
     message.warning('请先启用或绑定可用的 WhatsApp 号码');
@@ -3408,11 +3416,14 @@ watch(chosen, (t) => {
 async function openTemplate(newChat = false, forAccount?: number) {
   const selected = accounts.value.find((a) => a.id === accountId.value);
   const officialFirst = waAccounts.value.find(
-    (a) => a.authType !== 'evolution',
+    (a) => a.authType !== 'evolution' && isNewChatAccountEnabled(a),
   )?.id;
   const acc = newChat
     ? (forAccount ??
-      (selected && isWa(selected) && !isScanAccount(selected.id)
+      (selected &&
+      isWa(selected) &&
+      isNewChatAccountEnabled(selected) &&
+      !isScanAccount(selected.id)
         ? selected.id
         : officialFirst))
     : current.value?.accountId;

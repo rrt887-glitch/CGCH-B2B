@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 
 import {
   agendaChipState,
+  buildCreateDuplicateQuery,
   buildDuplicateNotice,
   isFilterStale,
+  isOwnerAllowedInScope,
   resolveKanbanRetryAppend,
   stableQueryKey,
   toggleArchivedStage,
@@ -60,6 +62,61 @@ describe('已暂缓视图与快捷筛选互斥', () => {
 
   it('agenda 路由进入到期需跟进时清除已暂缓', () => {
     expect(agendaChipState()).toEqual({ activeStage: null, quickChip: 'due' });
+  });
+});
+
+describe('新建客户查重请求与保存口径一致', () => {
+  it('只填公司名时用公司名作为 name，避免预检通过而保存时被名称判重拦住', () => {
+    expect(
+      buildCreateDuplicateQuery({
+        name: '  ',
+        companyName: '  Acme Trading LLC  ',
+        email: ' buyer@acme.example ',
+        whatsapp: ' +1 415 555 0100 ',
+      }),
+    ).toEqual({
+      name: 'Acme Trading LLC',
+      companyName: 'Acme Trading LLC',
+      email: 'buyer@acme.example',
+      whatsapp: '+1 415 555 0100',
+    });
+  });
+
+  it('姓名与公司都填时各按其值查重，空输入不传空串', () => {
+    expect(
+      buildCreateDuplicateQuery({
+        name: ' Alice ',
+        companyName: 'Acme',
+      }),
+    ).toEqual({
+      name: 'Alice',
+      companyName: 'Acme',
+      email: undefined,
+      whatsapp: undefined,
+    });
+    expect(buildCreateDuplicateQuery({})).toEqual({
+      name: undefined,
+      companyName: undefined,
+      email: undefined,
+      whatsapp: undefined,
+    });
+  });
+});
+
+describe('负责人筛选值在数据范围内可达', () => {
+  const subordinates = [2, 3];
+  it('全公司范围任意成员都可达；空筛选始终允许', () => {
+    expect(isOwnerAllowedInScope('all', 99, 1, subordinates)).toBe(true);
+    expect(isOwnerAllowedInScope('mine', undefined, 1, subordinates)).toBe(true);
+    expect(isOwnerAllowedInScope('sub', undefined, 1, subordinates)).toBe(true);
+  });
+
+  it('我的客户只能筛自己，下属团队只能筛下属（不含自己）', () => {
+    expect(isOwnerAllowedInScope('mine', 1, 1, subordinates)).toBe(true);
+    expect(isOwnerAllowedInScope('mine', 2, 1, subordinates)).toBe(false);
+    expect(isOwnerAllowedInScope('sub', 2, 1, subordinates)).toBe(true);
+    expect(isOwnerAllowedInScope('sub', 1, 1, subordinates)).toBe(false);
+    expect(isOwnerAllowedInScope('sub', 99, 1, subordinates)).toBe(false);
   });
 });
 

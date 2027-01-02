@@ -18,6 +18,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.annotation.Resource;
 import jakarta.validation.Valid;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.validation.annotation.Validated;
@@ -36,10 +37,11 @@ import static cn.iocoder.yudao.module.crm.enums.ErrorCodeConstants.*;
 @RestController
 @RequestMapping("/crm/tag")
 @Validated
+@Slf4j
 public class CrmTagController {
 
-    /** 单个标签名不能包含多值分隔符；客户标签多选在导入/选择器里按逗号或顿号拆成独立标签 */
-    private static final Pattern TAG_NAME_SEPARATOR = Pattern.compile("[,，、;；]");
+    /** 单个标签名不能包含多值分隔符；客户标签多选在导入/选择器里按逗号、顿号、分号或换行拆成独立标签 */
+    private static final Pattern TAG_NAME_SEPARATOR = Pattern.compile("[,，、;；\\r\\n]");
 
     @Resource
     private CrmTagMapper mapper;
@@ -115,7 +117,7 @@ public class CrmTagController {
 
     private void validate(CrmTagDO obj) {
         if (obj.getName() != null && TAG_NAME_SEPARATOR.matcher(obj.getName()).find()) {
-            throw new ServiceException(400, "标签名称不能包含逗号、顿号或分号；多个标签请分别创建");
+            throw new ServiceException(400, "标签名称不能包含逗号、顿号、分号或换行；多个标签请分别创建");
         }
         if (!CrmTagDO.PARENT_ID_ROOT.equals(obj.getParentId()) && mapper.selectById(obj.getParentId()) == null) {
             throw exception(TAG_PARENT_NOT_EXISTS);
@@ -128,29 +130,75 @@ public class CrmTagController {
 
     /**
      * 删除标签时同步清理客户 / 线索的 tag_ids 引用。
-     * 只保留其他仍然存在的标签，并保持原有顺序。
+     * 逐行按最新快照做「条件更新 + 最多重试 3 次」，避免覆盖并发新增的其他标签；
+     * 并显式保持 update_time 不变，否则清理标签会把客户顶到按更新时间排序的最前面。
      */
     private void removeTagReferences(Long tagId) {
-        List<CrmCustomerDO> customers = customerMapper.selectList(new QueryWrapper<CrmCustomerDO>()
-                .select("id", "tag_ids")
-                .apply("FIND_IN_SET({0}, tag_ids)", tagId));
-        for (CrmCustomerDO customer : customers) {
-            List<Long> tagIds = customer.getTagIds() == null ? new ArrayList<>() : new ArrayList<>(customer.getTagIds());
-            if (!tagIds.removeIf(item -> Objects.equals(item, tagId))) {
-                continue;
-            }
-            customerMapper.updateById(new CrmCustomerDO().setId(customer.getId()).setTagIds(tagIds));
+        List<Long> customerIds = customerMapper.selectList(new QueryWrapper<CrmCustomerDO>()
+                        .select("id").apply("FIND_IN_SET({0}, tag_ids)", tagId))
+                .stream().map(CrmCustomerDO::getId).filter(Objects::nonNull).toList();
+        for (Long customerId : customerIds) {
+            removeTagFromCustomer(customerId, tagId);
         }
-        List<CrmClueDO> clues = clueMapper.selectList(new QueryWrapper<CrmClueDO>()
-                .select("id", "tag_ids")
-                .apply("FIND_IN_SET({0}, tag_ids)", tagId));
-        for (CrmClueDO clue : clues) {
-            List<Long> tagIds = clue.getTagIds() == null ? new ArrayList<>() : new ArrayList<>(clue.getTagIds());
-            if (!tagIds.removeIf(item -> Objects.equals(item, tagId))) {
-                continue;
-            }
-            clueMapper.updateById(new CrmClueDO().setId(clue.getId()).setTagIds(tagIds));
+        List<Long> clueIds = clueMapper.selectList(new QueryWrapper<CrmClueDO>()
+                        .select("id").apply("FIND_IN_SET({0}, tag_ids)", tagId))
+                .stream().map(CrmClueDO::getId).filter(Objects::nonNull).toList();
+        for (Long clueId : clueIds) {
+            removeTagFromClue(clueId, tagId);
         }
+    }
+
+    private void removeTagFromCustomer(Long customerId, Long tagId) {
+        for (int attempt = 0; attempt < 3; attempt++) {
+            CrmCustomerDO current = customerMapper.selectById(customerId);
+            if (current == null || current.getTagIds() == null) {
+                return;
+            }
+            List<Long> tagIds = new ArrayList<>(current.getTagIds());
+            if (!tagIds.removeIf(item -> Objects.equals(item, tagId))) {
+                return;
+            }
+            // 仅当库里的 tag_ids 仍等于刚才读到的快照时才写入，避免覆盖并发新增/移除的其它标签
+            int updated = customerMapper.updateTagIdsIfUnchanged(
+                    customerId, joinIds(tagIds), joinIds(current.getTagIds()));
+            if (updated > 0) {
+                return;
+            }
+        }
+        log.warn("[removeTagReferences][客户({}) 标签({}) 并发更新冲突，未清理该行，留待下次保存/启动修复]",
+                customerId, tagId);
+    }
+
+    private void removeTagFromClue(Long clueId, Long tagId) {
+        for (int attempt = 0; attempt < 3; attempt++) {
+            CrmClueDO current = clueMapper.selectById(clueId);
+            if (current == null || current.getTagIds() == null) {
+                return;
+            }
+            List<Long> tagIds = new ArrayList<>(current.getTagIds());
+            if (!tagIds.removeIf(item -> Objects.equals(item, tagId))) {
+                return;
+            }
+            int updated = clueMapper.updateTagIdsIfUnchanged(
+                    clueId, joinIds(tagIds), joinIds(current.getTagIds()));
+            if (updated > 0) {
+                return;
+            }
+        }
+        log.warn("[removeTagReferences][线索({}) 标签({}) 并发更新冲突，未清理该行，留待下次保存/启动修复]",
+                clueId, tagId);
+    }
+
+    /** 与 LongListTypeHandler 的落库格式保持一致：英文逗号连接、无空格 */
+    private static String joinIds(List<Long> ids) {
+        StringBuilder sb = new StringBuilder();
+        for (Long id : ids) {
+            if (sb.length() > 0) {
+                sb.append(',');
+            }
+            sb.append(id);
+        }
+        return sb.toString();
     }
 
 }
